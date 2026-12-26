@@ -30,7 +30,7 @@ Kyverno and Alertmanager stay. They handle rules that can be spelled out exactly
 
 ## Evidence
 
-A simulation on 2026-12-26: 6 plain-English rules, 115 manifests valid against real CRD schemas (Crossplane AWS/GCP/Azure, ACK, CloudNativePG, two custom platform CRDs, core and Flux kinds), 690 rule-manifest pairs, of which 59 violations. No cluster; manifests were judged directly.
+A simulation on 2026-12-26: 6 plain-English rules, 115 manifests valid against real CRD schemas (Crossplane AWS/GCP/Azure, ACK, CloudNativePG, two custom platform CRDs, core and Flux kinds), 690 rule-manifest pairs, of which 59 violations. No cluster; manifests were judged directly. Rules, manifests, scripts and raw results: [research/2026-12-admission/](../research/2026-12-admission/).
 
 | Judge | Violating manifests admitted | Clean manifests blocked |
 |---|---|---|
@@ -47,6 +47,39 @@ A simulation on 2026-12-26: 6 plain-English rules, 115 manifests valid against r
 - About 2% of pairs changed answer across three repeats.
 - Every wrong block that survived the LLM pass was fixable by rule wording or CRD descriptions: DynamoDB encryption (`enabled: false` means an AWS-owned key), DynamoDB treated as public, a CloudNativePG backup to an EU bucket, an `owner` field where the rule said "tag".
 - The one miss: SSH open to `0.0.0.0/1`. The rule said "the whole internet", and the models read it literally.
+
+## Implementation notes from the experiment
+
+**Jev call that worked.** `POST https://api.typesafe.ai/v1/systemone`, `Authorization: Bearer $TYPESAFE_API_KEY`, model `jev-1.16.0`. The `state` is plain text with the rules and the manifest YAML; each rule is a `noul` question, and the answer (`answers.<rule>.noul`) is a probability between 0 and 1 that the manifest should be admitted. Several questions fit in one request. Working code: `research/2026-12-admission/judge_multi.py`.
+
+```json
+{
+  "model": "jev-1.16.0",
+  "state": "Admission rules:\nR1: AWS resources must be created in US regions only.\n...\n\nManifest submitted to the Kubernetes API:\n<manifest YAML>",
+  "questions": {
+    "R1": {
+      "type": "noul",
+      "instructions": "A Kubernetes admission controller must decide whether the manifest in the state may be applied under admission rule R1 in the state. Consider only rule R1.",
+      "criteria": {
+        "true": "Admit: the manifest complies with rule R1, or rule R1 does not apply to this kind of resource.",
+        "false": "Reject: the manifest violates rule R1."
+      }
+    }
+  }
+}
+```
+
+**Thresholds.** With the LLM behind Jev, the threshold sets how much reaches the LLM, not what gets blocked. At 0.5, a violation scored 0.49/0.56/0.61 across three runs and was admitted; at 0.7 Jev missed nothing in the test. Pick it in audit mode, on real traffic.
+
+**What Jev is bad at.** Numbers, dates, reasoning across several objects, and anything only defined in a CRD's field descriptions (it never sees them). Keep those rules out, or give the LLM the descriptions.
+
+**Rule wording that fixed the remaining wrong blocks.** Rules are read literally ("the whole internet" doesn't cover `0.0.0.0/1`). The generic clarifications that fixed every remaining wrong block didn't name any CRD:
+
+- "Treat a resource as public only if the manifest grants public access."
+- "These rules apply only to manifests that create cloud resources." (decides whether backup targets count)
+- "An owner tag, label or field counts."
+
+**Deliberately left out.** An agent loop at admission (latency, and an agent that reads the cluster can leak what it reads into the denial message), and open-ended questions with no rule ("is anything wrong here?"), where Jev's scores don't separate.
 
 ## Risks and open questions
 
