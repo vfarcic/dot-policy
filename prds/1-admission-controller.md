@@ -25,8 +25,13 @@ Kyverno and Alertmanager stay. They handle rules that can be spelled out exactly
 | No agent loop at admission | Webhooks time out after at most 30 s; an agent with cluster access adds latency and can leak what it reads into the denial message |
 | Verdict cache per manifest hash | Answers vary slightly between runs; without a cache, reapplying until it passes is a way through |
 | Every LLM overturn is logged | Overturns are the only way a Jev rejection becomes an admission, so they're the record of misses |
-| Exemptions, like Kyverno's PolicyException | A wrong block costs minutes instead of a stuck deployment |
+| Exemptions, like Kyverno's PolicyException: a namespaced `Exemption` kind that lists rule names and specific resources, with a required reason and an optional expiry | A wrong block costs minutes instead of a stuck deployment. The reason and expiry keep exemptions reviewable |
+| An exemption covers only its own namespace | Namespace RBAC decides who can exempt what. The cost: cluster-scoped resources can't be exempted at first |
 | Audit before enforcement | Rule wording gets fixed on real resources before anything is blocked |
+| `spec.mode` per rule: `Audit` (default) reports violations without blocking, `Enforce` also rejects at admission | Rules are enabled for blocking one at a time, and a new rule never blocks by accident |
+| `spec.severity` per rule: `low`, `medium` (default) or `high`, set by the rule author, used only for reporting | It says how much a violation matters; the decision model's score says how likely the manifest is to comply. Severity never affects admission |
+| Audit results are standard `PolicyReport` resources, plus violation counts in each Rule's status | Existing dashboards can read them, and the counts show at a glance which rules are violated |
+| Rules are tested with a CLI that runs a rule file against a folder of example manifests marked admit or reject | It needs no cluster and works in CI |
 | Go with Kubebuilder | Same stack as dot-ai-controller; the Python experiment stays as the evaluation baseline |
 | API group `policy.devopstoolkit.ai`; rules are cluster-scoped, exemptions namespaced | Rules are platform guardrails; RBAC limits who can create exemptions |
 | Decision model and LLM are both pluggable | Users pick any model, including self-hosted ones. Jev and gpt-6-luna are what we test with |

@@ -36,11 +36,20 @@ metadata:
   name: aws-us-only
 spec:
   rule: AWS resources must be created in US regions only.
+  severity: high
+  mode: Audit
   match:
     apiGroups: ["*.aws.m.upbound.io", "*.services.k8s.aws"]
     namespaces:
       exclude: ["sandbox-*"]
 ```
+
+| Field in `spec` | Default | Values |
+|---|---|---|
+| `rule` | none, required | The policy in plain English |
+| `match` | none, required | The resources it covers, see below |
+| `severity` | `medium` | `low`, `medium` or `high`: how much a violation matters. Used only for reporting; it never affects admission |
+| `mode` | `Audit` | `Audit` reports violations without blocking. `Enforce` also rejects at admission |
 
 | Field in `spec.match` | Default | Values |
 |---|---|---|

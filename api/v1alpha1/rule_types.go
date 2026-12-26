@@ -34,6 +34,30 @@ const (
 	ClusterScope MatchScope = "Cluster"
 )
 
+// Severity says how much a violation of a rule matters.
+// +kubebuilder:validation:Enum=low;medium;high
+type Severity string
+
+const (
+	// SeverityLow marks violations that matter little.
+	SeverityLow Severity = "low"
+	// SeverityMedium is the default.
+	SeverityMedium Severity = "medium"
+	// SeverityHigh marks violations that matter most.
+	SeverityHigh Severity = "high"
+)
+
+// RuleMode says what happens when a resource violates a rule.
+// +kubebuilder:validation:Enum=Audit;Enforce
+type RuleMode string
+
+const (
+	// AuditMode reports violations without blocking.
+	AuditMode RuleMode = "Audit"
+	// EnforceMode reports violations and rejects them at admission.
+	EnforceMode RuleMode = "Enforce"
+)
+
 // RuleSpec is a policy written in plain English and the resources it covers.
 type RuleSpec struct {
 	// rule is the policy in plain English, for example
@@ -47,6 +71,20 @@ type RuleSpec struct {
 	// Leases and status updates are never judged, whatever is selected here.
 	// +required
 	Match RuleMatch `json:"match"`
+
+	// severity says how much a violation of this rule matters. The rule author
+	// sets it, and it is used only for reporting: it never affects admission. It
+	// is not the decision model's score, which says how likely a manifest is to
+	// comply with the rule.
+	// +optional
+	// +kubebuilder:default=medium
+	Severity Severity `json:"severity,omitempty"`
+
+	// mode is what happens on a violation. Audit reports it without blocking.
+	// Enforce also rejects the manifest at admission.
+	// +optional
+	// +kubebuilder:default=Audit
+	Mode RuleMode `json:"mode,omitempty"`
 }
 
 // RuleMatch selects resources. A resource has to satisfy every field.
@@ -95,6 +133,8 @@ type NamespaceMatch struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster
+// +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.spec.mode`
+// +kubebuilder:printcolumn:name="Severity",type=string,JSONPath=`.spec.severity`
 // +kubebuilder:printcolumn:name="Rule",type=string,JSONPath=`.spec.rule`
 // +kubebuilder:printcolumn:name="API Groups",type=string,JSONPath=`.spec.match.apiGroups`
 // +kubebuilder:printcolumn:name="Resources",type=string,JSONPath=`.spec.match.resources`,priority=1

@@ -15,6 +15,12 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
+    - jsonPath: .spec.mode
+      name: Mode
+      type: string
+    - jsonPath: .spec.severity
+      name: Severity
+      type: string
     - jsonPath: .spec.rule
       name: Rule
       type: string
@@ -115,12 +121,33 @@ spec:
                 required:
                 - apiGroups
                 type: object
+              mode:
+                default: Audit
+                description: |-
+                  mode is what happens on a violation. Audit reports it without blocking.
+                  Enforce also rejects the manifest at admission.
+                enum:
+                - Audit
+                - Enforce
+                type: string
               rule:
                 description: |-
                   rule is the policy in plain English, for example
                   "AWS resources must be created in US regions only."
                 minLength: 1
                 pattern: \S
+                type: string
+              severity:
+                default: medium
+                description: |-
+                  severity says how much a violation of this rule matters. The rule author
+                  sets it, and it is used only for reporting: it never affects admission. It
+                  is not the decision model's score, which says how likely a manifest is to
+                  comply with the rule.
+                enum:
+                - low
+                - medium
+                - high
                 type: string
             required:
             - match

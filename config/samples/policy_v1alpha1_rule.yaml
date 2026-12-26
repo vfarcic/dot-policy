@@ -4,6 +4,10 @@ metadata:
   name: aws-us-only
 spec:
   rule: AWS resources must be created in US regions only.
+  # low, medium (default) or high. For reporting only; never affects admission.
+  severity: high
+  # Audit (default) reports violations; Enforce also rejects at admission.
+  mode: Audit
   match:
     # Required. An exact group, a "*.suffix" wildcard, "" (the core group) or "*".
     apiGroups: ["*.aws.m.upbound.io", "*.services.k8s.aws"]

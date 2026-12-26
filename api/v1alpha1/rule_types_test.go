@@ -103,7 +103,7 @@ func TestDefaults(t *testing.T) {
 		APIGroups: []string{"apps"},
 		Resources: []string{"*"},
 		Scope:     v1alpha1.AllScopes,
-	}}
+	}, Severity: v1alpha1.SeverityMedium, Mode: v1alpha1.AuditMode}
 	if !reflect.DeepEqual(rule.Spec, want) {
 		t.Errorf("spec = %+v, want %+v", rule.Spec, want)
 	}
@@ -111,6 +111,7 @@ func TestDefaults(t *testing.T) {
 
 func TestValidation(t *testing.T) {
 	match := func(fields string) string { return "spec: {rule: r, match: {" + fields + "}}" }
+	with := func(field string) string { return `spec: {rule: r, match: {apiGroups: ["*"]}, ` + field + "}" }
 	tests := map[string]struct {
 		spec  string
 		valid bool
@@ -153,6 +154,19 @@ func TestValidation(t *testing.T) {
 		"scope: unknown":    {match(`apiGroups: ["*"], scope: cluster`), false},
 		"scope: empty":      {match(`apiGroups: ["*"], scope: ""`), false},
 
+		"severity: low":     {with(`severity: low`), true},
+		"severity: medium":  {with(`severity: medium`), true},
+		"severity: high":    {with(`severity: high`), true},
+		"severity: unknown": {with(`severity: critical`), false},
+		"severity: case":    {with(`severity: High`), false},
+		"severity: empty":   {with(`severity: ""`), false},
+
+		"mode: Audit":   {with(`mode: Audit`), true},
+		"mode: Enforce": {with(`mode: Enforce`), true},
+		"mode: unknown": {with(`mode: Warn`), false},
+		"mode: case":    {with(`mode: enforce`), false},
+		"mode: empty":   {with(`mode: ""`), false},
+
 		"exclude: wildcard":  {match(`apiGroups: ["*"], namespaces: {exclude: ["sandbox-*", "*-dev"]}`), true},
 		"exclude: empty":     {match(`apiGroups: ["*"], namespaces: {exclude: [""]}`), false},
 		"exclude: uppercase": {match(`apiGroups: ["*"], namespaces: {exclude: [Prod]}`), false},
@@ -188,7 +202,7 @@ func TestSampleIsValid(t *testing.T) {
 // TestPrinterColumns checks what `kubectl get rule` shows: a wrong JSONPath
 // yields an empty cell instead of an error.
 func TestPrinterColumns(t *testing.T) {
-	obj, err := create(t, `spec: {rule: r, match: {apiGroups: [apps]}}`)
+	obj, err := create(t, `spec: {rule: r, match: {apiGroups: [apps]}, severity: high, mode: Enforce}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,6 +222,7 @@ func TestPrinterColumns(t *testing.T) {
 		got[column.Name] = table.Rows[0].Cells[i]
 	}
 	for column, want := range map[string]any{
+		"Mode": "Enforce", "Severity": "high",
 		"Rule": "r", "API Groups": `["apps"]`, "Resources": `["*"]`, "Scope": "*",
 	} {
 		if got[column] != want {
