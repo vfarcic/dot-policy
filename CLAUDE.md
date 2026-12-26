@@ -10,5 +10,8 @@ Kubernetes policies written in plain English: a fast classifier (Jev) judges eac
 ## Conventions
 
 - Pin dependencies to concrete versions, never `latest`.
-- API keys come from the environment (`TYPESAFE_API_KEY`, `OPENAI_API_KEY`); never commit them.
 - Kyverno and Alertmanager are complements, not competitors: rules that can be written exactly belong there.
+
+## Secrets
+
+`TYPESAFE_API_KEY` and `OPENAI_API_KEY` live in Google Cloud Secret Manager. `.env.vals.yaml` maps each variable to its secret; it holds references only and is committed. `USE_VALS=true devbox shell` (or `devbox run`) loads them into the environment through `vals`, using your Google Cloud credentials. Never commit or print the values.

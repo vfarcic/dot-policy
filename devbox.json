@@ -1,0 +1,28 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jetify-com/devbox/0.16.0/.schema/devbox.schema.json",
+  "packages": [
+    "git@2.56.1",
+    "gh@2.105.0",
+    "jq@1.8.2",
+    "yq-go@4.54.1",
+    "vals@0.52.0",
+    "kubectl@1.37.2",
+    "kind@0.33.0",
+    "kubernetes-helm@4.3.2",
+    "python@3.14.11",
+    "python314Packages.pyyaml@6.0.3",
+    "path:kyverno#kyverno"
+  ],
+  "shell": {
+    "init_hook": [
+      "case \":$PATH:\" in *\":$HOME/.local/bin:\"*) ;; *) export PATH=\"$HOME/.local/bin:$PATH\" ;; esac",
+      "[ -n \"$USE_VALS\" ] && eval \"$(vals env -export -f .env.vals.yaml)\" || true",
+      "[ -f .env ] && source ./.env || true"
+    ],
+    "scripts": {
+      "agent":        ["claude"],
+      "agent-big":    ["claude --model opus"],
+      "agent-medium": ["claude --model sonnet"]
+    }
+  }
+}

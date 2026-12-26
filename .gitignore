@@ -1,0 +1,9 @@
+# Local secrets
+.env
+.env.vals
+
+# Agent task files and messages
+.dot-agent-deck/
+
+# Devbox
+.devbox/
