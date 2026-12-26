@@ -1,0 +1,16 @@
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: aws-us-only
+spec:
+  rule: AWS resources must be created in US regions only.
+  match:
+    # Required. An exact group, a "*.suffix" wildcard, "" (the core group) or "*".
+    apiGroups: ["*.aws.m.upbound.io", "*.services.k8s.aws"]
+    # Plural names. Default: ["*"]
+    resources: ["*"]
+    # "*" (default), Namespaced or Cluster
+    scope: "*"
+    namespaces:
+      # Added to the system namespaces, which are always excluded by default.
+      exclude: ["sandbox-*"]

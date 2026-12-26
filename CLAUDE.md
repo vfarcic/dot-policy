@@ -4,12 +4,20 @@ Kubernetes policies written in plain English: a fast classifier (Jev) judges eac
 
 ## Where things are
 
+- `api/v1alpha1/`: the `Rule` kind. Validation and defaults are markers here; `config/crd/bases/` and `zz_generated.deepcopy.go` are generated from them.
+- `internal/match/`: decides whether a rule covers a resource. Pure Go, no cluster access.
+- `cmd/main.go`: the manager. It has no controllers or webhooks yet.
+- `config/`: Kustomize manifests, including a sample Rule in `config/samples/`. `PROJECT` is Kubebuilder's; don't edit it by hand.
 - `prds/`: one PRD per GitHub issue labeled `PRD`. Start with `prds/1-admission-controller.md`; `prds/2-scanner.md` is a placeholder for after #1.
 - `research/2026-12-admission/`: the experiment behind PRD #1 (rules, manifests, scripts, raw results, `RESULTS.md`). Use it as the baseline evaluation: new judging code should do at least as well on these manifests.
 
+## Commands
+
+`devbox run build`, `devbox run test`, `devbox run lint`, and `devbox run generate` after changing `api/`. Tests use envtest, never a real cluster, and need no API keys. There are no e2e tests yet.
+
 ## Conventions
 
-- Pin dependencies to concrete versions, never `latest`.
+- Pin dependencies to concrete versions, never `latest`. The golangci-lint version is in `Makefile`, `.custom-gcl.yml` and `devbox.json`; the Go version is in `go.mod`, `Dockerfile` and `devbox.json`. Change them together.
 - Kyverno and Alertmanager are complements, not competitors: rules that can be written exactly belong there.
 
 ## Secrets

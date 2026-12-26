@@ -7,3 +7,16 @@
 
 # Devbox
 .devbox/
+
+# Build output and downloaded tools
+bin/
+dist/
+Dockerfile.cross
+
+# Go
+*.test
+*.out
+go.work
+
+# Kubeconfigs may contain credentials
+*.kubeconfig

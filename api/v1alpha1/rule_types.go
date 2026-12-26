@@ -1,0 +1,131 @@
+/*
+Copyright The dot-policy Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+)
+
+// MatchScope selects resources by whether they live in a namespace.
+// +kubebuilder:validation:Enum="*";Namespaced;Cluster
+type MatchScope string
+
+const (
+	// AllScopes matches both namespaced and cluster-scoped resources.
+	AllScopes MatchScope = "*"
+	// NamespacedScope matches namespaced resources only.
+	NamespacedScope MatchScope = "Namespaced"
+	// ClusterScope matches cluster-scoped resources only.
+	ClusterScope MatchScope = "Cluster"
+)
+
+// RuleSpec is a policy written in plain English and the resources it covers.
+type RuleSpec struct {
+	// rule is the policy in plain English, for example
+	// "AWS resources must be created in US regions only."
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:Pattern=`\S`
+	Rule string `json:"rule"`
+
+	// match selects the resources the rule is judged against. Secrets, Events,
+	// Leases and status updates are never judged, whatever is selected here.
+	// +required
+	Match RuleMatch `json:"match"`
+}
+
+// RuleMatch selects resources. A resource has to satisfy every field.
+type RuleMatch struct {
+	// apiGroups the rule covers. Each entry is an exact group ("apps"), a
+	// wildcard for every group below a suffix ("*.aws.m.upbound.io"), or "*" for
+	// all groups. The core group is the empty string (""). There is no default.
+	// +required
+	// +listType=set
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:items:MaxLength=253
+	// +kubebuilder:validation:items:Pattern=`^(\*|(\*\.)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$`
+	APIGroups []string `json:"apiGroups"`
+
+	// resources the rule covers, as lowercase plural names ("deployments"), or
+	// "*" for all of them. Subresources can't be listed.
+	// +optional
+	// +listType=set
+	// +kubebuilder:default={"*"}
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:items:MaxLength=63
+	// +kubebuilder:validation:items:Pattern=`^(\*|[a-z]([-a-z0-9]*[a-z0-9])?)$`
+	Resources []string `json:"resources,omitempty"`
+
+	// scope limits the rule to Namespaced or Cluster resources. "*" covers both.
+	// +optional
+	// +kubebuilder:default="*"
+	Scope MatchScope `json:"scope,omitempty"`
+
+	// namespaces filters namespaced resources. It doesn't affect cluster-scoped
+	// ones. By default all namespaces are covered except system namespaces.
+	// +optional
+	Namespaces NamespaceMatch `json:"namespaces,omitzero"`
+}
+
+// NamespaceMatch filters namespaces.
+type NamespaceMatch struct {
+	// exclude lists namespaces the rule doesn't cover, in addition to the system
+	// namespaces. "*" stands for any number of characters, as in "sandbox-*".
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:items:MaxLength=63
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9*]([-a-z0-9*]*[a-z0-9*])?$`
+	Exclude []string `json:"exclude,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:resource:scope=Cluster
+// +kubebuilder:printcolumn:name="Rule",type=string,JSONPath=`.spec.rule`
+// +kubebuilder:printcolumn:name="API Groups",type=string,JSONPath=`.spec.match.apiGroups`
+// +kubebuilder:printcolumn:name="Resources",type=string,JSONPath=`.spec.match.resources`,priority=1
+// +kubebuilder:printcolumn:name="Scope",type=string,JSONPath=`.spec.match.scope`,priority=1
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+
+// Rule is a Kubernetes policy written in plain English.
+type Rule struct {
+	metav1.TypeMeta `json:",inline"`
+
+	// metadata is a standard object metadata
+	// +optional
+	metav1.ObjectMeta `json:"metadata,omitzero"`
+
+	// spec is the policy and the resources it covers
+	// +required
+	Spec RuleSpec `json:"spec"`
+}
+
+// +kubebuilder:object:root=true
+
+// RuleList contains a list of Rule
+type RuleList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitzero"`
+	Items           []Rule `json:"items"`
+}
+
+func init() {
+	SchemeBuilder.Register(func(s *runtime.Scheme) error {
+		s.AddKnownTypes(SchemeGroupVersion, &Rule{}, &RuleList{})
+		return nil
+	})
+}

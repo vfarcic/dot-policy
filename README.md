@@ -18,12 +18,51 @@ dot-policy doesn't replace Kyverno or Alertmanager. They handle what can be spel
 
 ## Status
 
-Planning. See the PRDs:
+In development: the `Rule` kind exists, but nothing judges manifests yet. See the PRDs:
 
 | PRD | Status |
 |---|---|
 | [#1 Admission controller](prds/1-admission-controller.md) | Planned |
 | [#2 Scanner](prds/2-scanner.md) | Placeholder, after #1 |
+
+## Rules
+
+A `Rule` is cluster-scoped. It holds the policy and the resources it covers ([sample](config/samples/policy_v1alpha1_rule.yaml)):
+
+```yaml
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: aws-us-only
+spec:
+  rule: AWS resources must be created in US regions only.
+  match:
+    apiGroups: ["*.aws.m.upbound.io", "*.services.k8s.aws"]
+    namespaces:
+      exclude: ["sandbox-*"]
+```
+
+| Field in `spec.match` | Default | Values |
+|---|---|---|
+| `apiGroups` | none, required | An exact group, `*.suffix` (one or more labels before the suffix, not the suffix itself), `""` for the core group, or `*` |
+| `resources` | `["*"]` | Lowercase plural names, or `*` |
+| `scope` | `*` | `*`, `Namespaced` or `Cluster` |
+| `namespaces.exclude` | none | Namespace names, with `*` for any characters. Added to the system namespaces (`kube-system`, `kube-public`, `kube-node-lease` and dot-policy's own). Doesn't affect cluster-scoped resources |
+
+`Secret` objects, Events, Leases and status updates are never covered, even with `*`.
+
+## Development
+
+[Devbox](https://www.jetify.com/devbox) provides the tools. Nothing below needs a cluster, API keys or `USE_VALS`.
+
+| Command | What it does |
+|---|---|
+| `devbox run build` | Regenerates code and manifests, builds `bin/manager` |
+| `devbox run test` | Unit tests, and tests of the CRD against a local kube-apiserver and etcd (envtest, downloaded to `bin/`) |
+| `devbox run lint` | golangci-lint. The first run builds it with the plugins in `.custom-gcl.yml`, which takes longer |
+| `devbox run generate` | Regenerates the CRD and deepcopy code. Run it after changing `api/` and commit the result; CI fails if it is out of date |
+
+`make help` lists everything else. `make install`, `deploy`, `uninstall` and `undeploy` act on the cluster your current kubeconfig context points at.
 
 ## License
 

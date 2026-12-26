@@ -1,0 +1,134 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: rules.policy.devopstoolkit.ai
+spec:
+  group: policy.devopstoolkit.ai
+  names:
+    kind: Rule
+    listKind: RuleList
+    plural: rules
+    singular: rule
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.rule
+      name: Rule
+      type: string
+    - jsonPath: .spec.match.apiGroups
+      name: API Groups
+      type: string
+    - jsonPath: .spec.match.resources
+      name: Resources
+      priority: 1
+      type: string
+    - jsonPath: .spec.match.scope
+      name: Scope
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Rule is a Kubernetes policy written in plain English.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec is the policy and the resources it covers
+            properties:
+              match:
+                description: |-
+                  match selects the resources the rule is judged against. Secrets, Events,
+                  Leases and status updates are never judged, whatever is selected here.
+                properties:
+                  apiGroups:
+                    description: |-
+                      apiGroups the rule covers. Each entry is an exact group ("apps"), a
+                      wildcard for every group below a suffix ("*.aws.m.upbound.io"), or "*" for
+                      all groups. The core group is the empty string (""). There is no default.
+                    items:
+                      maxLength: 253
+                      pattern: ^(\*|(\*\.)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
+                      type: string
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  namespaces:
+                    description: |-
+                      namespaces filters namespaced resources. It doesn't affect cluster-scoped
+                      ones. By default all namespaces are covered except system namespaces.
+                    properties:
+                      exclude:
+                        description: |-
+                          exclude lists namespaces the rule doesn't cover, in addition to the system
+                          namespaces. "*" stands for any number of characters, as in "sandbox-*".
+                        items:
+                          maxLength: 63
+                          pattern: ^[a-z0-9*]([-a-z0-9*]*[a-z0-9*])?$
+                          type: string
+                        type: array
+                        x-kubernetes-list-type: set
+                    type: object
+                  resources:
+                    default:
+                    - '*'
+                    description: |-
+                      resources the rule covers, as lowercase plural names ("deployments"), or
+                      "*" for all of them. Subresources can't be listed.
+                    items:
+                      maxLength: 63
+                      pattern: ^(\*|[a-z]([-a-z0-9]*[a-z0-9])?)$
+                      type: string
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  scope:
+                    default: '*'
+                    description: scope limits the rule to Namespaced or Cluster resources.
+                      "*" covers both.
+                    enum:
+                    - '*'
+                    - Namespaced
+                    - Cluster
+                    type: string
+                required:
+                - apiGroups
+                type: object
+              rule:
+                description: |-
+                  rule is the policy in plain English, for example
+                  "AWS resources must be created in US regions only."
+                minLength: 1
+                pattern: \S
+                type: string
+            required:
+            - match
+            - rule
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

@@ -1,0 +1,10 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: dot-policy
+    app.kubernetes.io/managed-by: kustomize
+  name: manager-role
+# Nothing in the manager reads the cluster yet. controller-gen rewrites this file
+# once the code has +kubebuilder:rbac markers.
+rules: []
