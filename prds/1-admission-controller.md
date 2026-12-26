@@ -45,7 +45,7 @@ A simulation on 2026-12-26: 6 plain-English rules, 115 manifests valid against r
 - Scores separated cleanly: valid pairs median 0.98, violations median 0.02.
 - Jev p50 latency 0.23 s, against 1.2 s for gpt-6-luna.
 - About 2% of pairs changed answer across three repeats.
-- Every wrong block that survived the LLM pass was fixable by rule wording or CRD descriptions: DynamoDB encryption (`enabled: false` means an AWS-owned key), DynamoDB treated as public, a CloudNativePG backup to an EU bucket, an `owner` field where the rule said "tag".
+- Every wrong block that survived the LLM pass looks fixable by rule wording or CRD descriptions (by analysis, not yet rerun): DynamoDB encryption (`enabled: false` means an AWS-owned key), DynamoDB treated as public, a CloudNativePG backup to an EU bucket, an `owner` field where the rule said "tag".
 - The one miss: SSH open to `0.0.0.0/1`. The rule said "the whole internet", and the models read it literally.
 
 ## Implementation notes from the experiment
@@ -73,7 +73,7 @@ A simulation on 2026-12-26: 6 plain-English rules, 115 manifests valid against r
 
 **What Jev is bad at.** Numbers, dates, reasoning across several objects, and anything only defined in a CRD's field descriptions (it never sees them). Keep those rules out, or give the LLM the descriptions.
 
-**Rule wording that fixed the remaining wrong blocks.** Rules are read literally ("the whole internet" doesn't cover `0.0.0.0/1`). The generic clarifications that fixed every remaining wrong block didn't name any CRD:
+**Rule wording for the remaining wrong blocks (untested).** Rules are read literally ("the whole internet" doesn't cover `0.0.0.0/1`). These generic clarifications, none naming a CRD, should fix the remaining wrong blocks, but the experiment hasn't been rerun with them:
 
 - "Treat a resource as public only if the manifest grants public access."
 - "These rules apply only to manifests that create cloud resources." (decides whether backup targets count)
