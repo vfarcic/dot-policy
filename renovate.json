@@ -1,0 +1,20 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":semanticCommits"
+  ],
+  "labels": ["dependencies"],
+  "platformAutomerge": false,
+  "packageRules": [
+    {
+      "description": "Automerge devbox updates below major. ignoreTests because the repo has no CI to gate on. Majors stay manual.",
+      "matchManagers": ["devbox"],
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
+      "groupName": "Devbox packages",
+      "automerge": true,
+      "automergeType": "pr",
+      "ignoreTests": true
+    }
+  ]
+}

@@ -19,7 +19,7 @@ Kyverno and Alertmanager stay. They handle rules that can be spelled out exactly
 
 | Decision | Reason |
 |---|---|
-| Each rule names the API groups it covers | Without scoping, ordinary writes (a Deployment with `AWS_REGION: eu-west-1`) were rejected and fell to the slow path |
+| Each rule must name the API groups it covers (`"*"` is allowed, but never a default) | Without scoping, ordinary writes (a Deployment with `AWS_REGION: eu-west-1`) were rejected and fell to the slow path |
 | All rules for a manifest in one Jev request | Fewer wrong rejections than one rule per request (5/47 vs 8/47 clean manifests blocked) |
 | The LLM gets the CRD field descriptions | Upjet CRDs carry the cloud defaults (DynamoDB encryption, sizes) that models otherwise guess wrong |
 | No agent loop at admission | Webhooks time out after at most 30 s; an agent with cluster access adds latency and can leak what it reads into the denial message |
@@ -27,6 +27,50 @@ Kyverno and Alertmanager stay. They handle rules that can be spelled out exactly
 | Every LLM overturn is logged | Overturns are the only way a Jev rejection becomes an admission, so they're the record of misses |
 | Exemptions, like Kyverno's PolicyException | A wrong block costs minutes instead of a stuck deployment |
 | Audit before enforcement | Rule wording gets fixed on real resources before anything is blocked |
+| Go with Kubebuilder | Same stack as dot-ai-controller; the Python experiment stays as the evaluation baseline |
+| API group `policy.devopstoolkit.ai`; rules are cluster-scoped, exemptions namespaced | Rules are platform guardrails; RBAC limits who can create exemptions |
+| Decision model and LLM are both pluggable | Users pick any model, including self-hosted ones. Jev and gpt-6-luna are what we test with |
+| Judges that are down admit | Jev alone blocked 5/47 clean manifests, so a rejection counts only once the LLM confirms it |
+
+### Rule scope
+
+```yaml
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: aws-us-only
+spec:
+  rule: AWS resources must be created in US regions only.
+  match:
+    apiGroups: ["*.aws.m.upbound.io", "*.services.k8s.aws"]  # required; "*" allowed
+    resources: ["*"]          # default
+    scope: "*"                # default; or Namespaced / Cluster
+    namespaces:               # default: all except system namespaces
+      exclude: ["sandbox-*"]
+```
+
+- The namespace filter affects namespaced resources only.
+- System namespaces are excluded by default: `kube-system`, `kube-public`, `kube-node-lease` and dot-policy's own. Users can change the list.
+- Never judged, even with `"*"`: `Secret` objects (no override), Events, Leases and status updates.
+- The webhook configuration is generated from the rules, so the API server doesn't call dot-policy for groups no rule covers. Kubernetes accepts only exact groups or `*`, so group wildcards are expanded from the installed CRDs and updated when CRDs are added.
+
+### Judges
+
+- **Decision model:** returns a score between 0 and 1 per rule. First adapter: Jev.
+- **LLM:** confirms or overturns a rejection and explains it. First adapter: OpenAI-compatible, with configurable URL and model.
+- **Threshold:** scores at or above it are admitted, lower ones go to the LLM. The default is 0.7. Scores of different models aren't comparable, so it is set with the decision model, with an optional override per rule. Expect to adjust it as we learn.
+
+### When a judge can't answer
+
+- **Decision model or LLM down:** admit, log it, count it in a metric, return an admission warning, and have audit recheck the resource. Never cache it as a pass. A rule can opt into blocking instead.
+- **dot-policy itself down:** admit by default (webhook `failurePolicy: Ignore`). Kubernetes sets this per webhook, so rules that opt into blocking need a separate webhook entry.
+- **The manifest is the cause** (too big to judge, for example): deny with a clear message. Admitting it would be a way around the rules.
+
+### What leaves the cluster
+
+- Only resources that a rule covers are sent, without `managedFields` and the last-applied annotation.
+- Values are redacted on a best-effort basis: known formats (private keys, AWS keys, JWTs), field names such as `password` or `token`, CRD fields with `format: password`, and paths users add. A `<redacted>` marker shows the judge that a value was there.
+- Redaction can't find every secret. Document that, and point users who can't accept it to self-hosted models.
 
 ## Evidence
 
@@ -69,7 +113,7 @@ A simulation on 2026-12-26: 6 plain-English rules, 115 manifests valid against r
 }
 ```
 
-**Thresholds.** With the LLM behind Jev, the threshold sets how much reaches the LLM, not what gets blocked. At 0.5, a violation scored 0.49/0.56/0.61 across three runs and was admitted; at 0.7 Jev missed nothing in the test. Pick it in audit mode, on real traffic.
+**Thresholds.** The default is 0.7. With the LLM behind Jev, the threshold sets how much reaches the LLM, not what gets blocked. At 0.5, a violation scored 0.49/0.56/0.61 across three runs and was admitted; at 0.7 Jev missed nothing in the test. Tune it in audit mode, on real traffic.
 
 **What Jev is bad at.** Numbers, dates, reasoning across several objects, and anything only defined in a CRD's field descriptions (it never sees them). Keep those rules out, or give the LLM the descriptions.
 
@@ -88,14 +132,15 @@ A simulation on 2026-12-26: 6 plain-English rules, 115 manifests valid against r
 | More rules mean more wrong blocks | API-group scoping; measure with tens of rules |
 | Rules written by other people | Audit mode on real clusters before enforcement |
 | Rules that need numbers, dates or other objects | Keep them in Kyverno or code; route "can't tell from the manifest" to the LLM instead of admitting |
-| Jev or the LLM unavailable | Failure policy per rule; exclude system namespaces |
+| Jev or the LLM unavailable | Admit by default, visibly; blocking is opt-in per rule. See [When a judge can't answer](#when-a-judge-cant-answer) |
+| Manifests contain secrets outside `Secret` objects | Rule scope limits what is sent, best-effort redaction, self-hosted models |
 | GitOps tools apply related objects in one sync | Rejections must read well in Argo CD and Flux sync status |
 | Not a compliance guarantee | Document it as a guardrail; exact rules where they're possible |
 
 ## Milestones
 
-- [ ] Rule CRD with plain-English text, API-group scope and severity
-- [ ] Judge engine: Jev for every manifest, an LLM with CRD descriptions on rejections, verdict cache, overturn log
+- [ ] Rule CRD with plain-English text, scope (API groups, resources, namespaces) and severity
+- [ ] Judge engine: pluggable decision model (Jev first) for every manifest, pluggable LLM with CRD descriptions on rejections, threshold, redaction, verdict cache, overturn log
 - [ ] Audit mode: existing resources checked against rules, violations reported with explanations
 - [ ] Rule-testing workflow: example manifests per rule, run before a rule is enabled
 - [ ] Validating webhook in enforce mode, with exemptions, timeouts and failure policy
