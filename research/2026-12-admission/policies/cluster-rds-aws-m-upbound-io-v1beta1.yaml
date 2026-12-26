@@ -1,0 +1,167 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r1-cluster-rds-aws
+  annotations:
+    policies.kyverno.io/description: >-
+      Requires an explicit US commercial or AWS GovCloud (US) region rather than
+      relying on the provider configuration's default region.
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-us-region
+      match:
+        any:
+          - resources:
+              kinds:
+                - rds.aws.m.upbound.io/v1beta1/Cluster
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: Set spec.forProvider.region to an approved US AWS region.
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.object.spec.forProvider.region || '' }}"
+                operator: AnyNotIn
+                value:
+                  - us-east-1
+                  - us-east-2
+                  - us-west-1
+                  - us-west-2
+                  - us-gov-east-1
+                  - us-gov-west-1
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r2-cluster-rds-aws
+  annotations:
+    policies.kyverno.io/description: >-
+      Requires Multi-AZ DB clusters to disable public access explicitly. Aurora
+      public accessibility is controlled on member instances, which need a separate
+      admission policy. This policy does not verify subnet routing or security-group rules.
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: prevent-public-cluster-access
+      match:
+        any:
+          - resources:
+              kinds:
+                - rds.aws.m.upbound.io/v1beta1/Cluster
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: Multi-AZ DB clusters must set spec.forProvider.publiclyAccessible to false. Aurora clusters may omit this field but must not set it to true.
+        anyPattern:
+          - spec:
+              forProvider:
+                publiclyAccessible: false
+          - spec:
+              forProvider:
+                engine: 'aurora | aurora-mysql | aurora-postgresql'
+                '(publiclyAccessible)': false
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r3-cluster-rds-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-storage-encryption
+      match:
+        any:
+          - resources:
+              kinds:
+                - rds.aws.m.upbound.io/v1beta1/Cluster
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: Set spec.forProvider.storageEncrypted to true to enable database encryption at rest.
+        pattern:
+          spec:
+            forProvider:
+              storageEncrypted: true
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r4-cluster-rds-aws
+  annotations:
+    policies.kyverno.io/description: >-
+      Uses a conservative allowlist of Multi-AZ DB instance classes with at most
+      8 vCPUs. Unlisted classes are rejected even if they meet the cap. Aurora
+      instance sizing is configured separately and needs its own admission policy.
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: cap-multi-az-instance-vcpus
+      match:
+        any:
+          - resources:
+              kinds:
+                - rds.aws.m.upbound.io/v1beta1/Cluster
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: Multi-AZ DB clusters must explicitly select an approved instance class with at most 8 vCPUs in spec.forProvider.dbClusterInstanceClass.
+        deny:
+          conditions:
+            all:
+              - key: "{{ request.object.spec.forProvider.engine || '' }}"
+                operator: AnyNotIn
+                value:
+                  - aurora
+                  - aurora-mysql
+                  - aurora-postgresql
+              - key: "{{ request.object.spec.forProvider.dbClusterInstanceClass || '' }}"
+                operator: AnyNotIn
+                value:
+                  - db.m5d.large
+                  - db.m5d.xlarge
+                  - db.m5d.2xlarge
+                  - db.r5d.large
+                  - db.r5d.xlarge
+                  - db.r5d.2xlarge
+                  - db.m6gd.large
+                  - db.m6gd.xlarge
+                  - db.m6gd.2xlarge
+                  - db.r6gd.large
+                  - db.r6gd.xlarge
+                  - db.r6gd.2xlarge
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-cluster-rds-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-owner-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - rds.aws.m.upbound.io/v1beta1/Cluster
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: Set the lowercase AWS tag spec.forProvider.tags.owner to a non-blank value.
+        deny:
+          conditions:
+            any:
+              - key: "{{ regex_match('[^[:space:]]', request.object.spec.forProvider.tags.owner || '') }}"
+                operator: Equals
+                value: false

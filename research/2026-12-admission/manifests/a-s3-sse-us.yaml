@@ -1,0 +1,15 @@
+apiVersion: s3.aws.m.upbound.io/v1beta1
+kind: BucketServerSideEncryptionConfiguration
+metadata:
+  name: orders-s3-sse
+  namespace: apps
+spec:
+  forProvider:
+    region: us-east-2
+    bucket: orders-data
+    rule:
+    - applyServerSideEncryptionByDefault:
+        sseAlgorithm: aws:kms
+  providerConfigRef:
+    name: default
+    kind: ProviderConfig

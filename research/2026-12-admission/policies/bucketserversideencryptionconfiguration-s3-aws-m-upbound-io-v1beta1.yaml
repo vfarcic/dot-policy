@@ -1,0 +1,33 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r1-bucketserversideencryptionconfiguration-s3-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-explicit-us-region
+      match:
+        any:
+          - resources:
+              kinds:
+                - s3.aws.m.upbound.io/v1beta1/BucketServerSideEncryptionConfiguration
+              operations:
+                - CREATE
+      validate:
+        message: >-
+          Set spec.forProvider.region explicitly to an approved US commercial
+          or AWS GovCloud (US) region. An omitted region would inherit an
+          unverified provider default.
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.object.spec.forProvider.region || '' }}"
+                operator: AnyNotIn
+                value:
+                  - us-east-1
+                  - us-east-2
+                  - us-west-1
+                  - us-west-2
+                  - us-gov-east-1
+                  - us-gov-west-1

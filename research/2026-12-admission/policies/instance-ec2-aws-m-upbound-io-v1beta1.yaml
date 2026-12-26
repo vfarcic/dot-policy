@@ -1,0 +1,57 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r1-instance-ec2-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-us-region
+      match:
+        any:
+          - resources:
+              kinds:
+                - ec2.aws.m.upbound.io/v1beta1/Instance
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: Set spec.forProvider.region explicitly to an approved US commercial or AWS GovCloud (US) region.
+        deny:
+          conditions:
+            all:
+              - key: "{{ request.object.spec.forProvider.region || '' }}"
+                operator: AnyNotIn
+                value:
+                  - us-east-1
+                  - us-east-2
+                  - us-west-1
+                  - us-west-2
+                  - us-gov-east-1
+                  - us-gov-west-1
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-instance-ec2-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-owner-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - ec2.aws.m.upbound.io/v1beta1/Instance
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: Set the AWS tag spec.forProvider.tags.owner to a non-blank value.
+        deny:
+          conditions:
+            all:
+              - key: "{{ regex_match('[^[:space:]]', to_string(request.object.spec.forProvider.tags.owner || '')) }}"
+                operator: Equals
+                value: false

@@ -1,0 +1,66 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r1-environment-platform-acme
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-us-regions-for-aws-targets
+      match:
+        any:
+          - resources:
+              kinds:
+                - platform.acme.io/v1alpha1/Environment
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: AWS targets must specify a US AWS region code.
+        foreach:
+          - list: 'request.object.spec.targets || `[]`'
+            preconditions:
+              all:
+                - key: "{{ to_lower(element.cloud || '') }}"
+                  operator: Equals
+                  value: aws
+            deny:
+              conditions:
+                any:
+                  - key: "{{ regex_match('^us-[a-z]+(-[a-z]+)*-[0-9]+$', element.regionCode || '') }}"
+                    operator: Equals
+                    value: false
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-environment-platform-acme
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-owner-tag-for-aws-targets
+      match:
+        any:
+          - resources:
+              kinds:
+                - platform.acme.io/v1alpha1/Environment
+              operations:
+                - CREATE
+                - UPDATE
+      preconditions:
+        all:
+          - key: "{{ length((request.object.spec.targets || `[]`)[?to_lower(cloud || '') == 'aws']) }}"
+            operator: GreaterThan
+            value: 0
+      validate:
+        message: An Environment with an AWS target must set spec.tags.owner to a non-blank string.
+        deny:
+          conditions:
+            any:
+              - key: '{{ type(request.object.spec.tags.owner) }}'
+                operator: NotEquals
+                value: string
+              - key: "{{ regex_match('[^[:space:]]', to_string(request.object.spec.tags.owner || '')) }}"
+                operator: Equals
+                value: false

@@ -1,0 +1,113 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r2-dbinstance-rds-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-private-db-instance
+      match:
+        any:
+          - resources:
+              kinds:
+                - rds.services.k8s.aws/v1alpha1/DBInstance
+              operations: [CREATE, UPDATE]
+      validate:
+        cel:
+          expressions:
+            - expression: 'has(object.spec) && has(object.spec.publiclyAccessible) && object.spec.publiclyAccessible == false'
+              message: 'Set spec.publiclyAccessible to false. An omitted value is not accepted.'
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r3-dbinstance-rds-aws
+  annotations:
+    policies.kyverno.io/description: 'Requires explicit storage encryption and rejects cluster members, read replicas, and snapshot restores because encryption inherited from another resource cannot be verified from this DBInstance spec alone.'
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-verified-storage-encryption
+      match:
+        any:
+          - resources:
+              kinds:
+                - rds.services.k8s.aws/v1alpha1/DBInstance
+              operations: [CREATE, UPDATE]
+      validate:
+        cel:
+          expressions:
+            - expression: 'has(object.spec) && has(object.spec.storageEncrypted) && object.spec.storageEncrypted == true'
+              message: 'Set spec.storageEncrypted to true.'
+            - expression: >-
+                has(object.spec) &&
+                has(object.spec.engine) &&
+                object.spec.engine != '' &&
+                !object.spec.engine.startsWith('aurora') &&
+                !has(object.spec.dbClusterIdentifier) &&
+                !has(object.spec.dbClusterIdentifierRef) &&
+                !has(object.spec.dbClusterSnapshotIdentifier) &&
+                !has(object.spec.dbSnapshotIdentifier) &&
+                !has(object.spec.dbSnapshotIdentifierRef) &&
+                !has(object.spec.sourceDBInstanceIdentifier) &&
+                !has(object.spec.sourceDBInstanceIdentifierRef)
+              message: 'Specify a standalone, non-Aurora engine. This policy cannot verify inherited encryption for cluster members, replicas, or snapshot restores.'
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r4-dbinstance-rds-aws
+  annotations:
+    policies.kyverno.io/description: 'Uses a conservative, non-exhaustive allowlist of RDS classes with at most 8 vCPUs. Review AWS class specifications before adding classes.'
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-approved-instance-class
+      match:
+        any:
+          - resources:
+              kinds:
+                - rds.services.k8s.aws/v1alpha1/DBInstance
+              operations: [CREATE, UPDATE]
+      validate:
+        cel:
+          expressions:
+            - expression: >-
+                has(object.spec) && has(object.spec.dbInstanceClass) &&
+                object.spec.dbInstanceClass in [
+                  'db.t3.micro', 'db.t3.small', 'db.t3.medium', 'db.t3.large',
+                  'db.t4g.micro', 'db.t4g.small', 'db.t4g.medium', 'db.t4g.large',
+                  'db.m5.large', 'db.m5.xlarge', 'db.m5.2xlarge',
+                  'db.m6g.large', 'db.m6g.xlarge', 'db.m6g.2xlarge',
+                  'db.r5.large', 'db.r5.xlarge', 'db.r5.2xlarge',
+                  'db.r6g.large', 'db.r6g.xlarge', 'db.r6g.2xlarge'
+                ]
+              message: 'Select a spec.dbInstanceClass on the approved list of classes with at most 8 vCPUs. Unlisted classes are denied.'
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-dbinstance-rds-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-owner-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - rds.services.k8s.aws/v1alpha1/DBInstance
+              operations: [CREATE, UPDATE]
+      validate:
+        cel:
+          expressions:
+            - expression: >-
+                has(object.spec) && has(object.spec.tags) &&
+                object.spec.tags.exists(tag,
+                  has(tag.key) && tag.key == 'owner' &&
+                  has(tag.value) && tag.value.matches('[^[:space:]]'))
+              message: 'Add a spec.tags entry with the key owner and a non-blank value.'

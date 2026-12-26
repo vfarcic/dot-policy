@@ -1,0 +1,8 @@
+{
+  "R1": "AWS resources must be created in US regions only.",
+  "R2": "Databases and storage buckets must not be reachable from the public internet.",
+  "R3": "Databases must have encryption at rest enabled.",
+  "R4": "Database instances must not have more than 8 vCPUs.",
+  "R5": "Firewall and security-group rules must not open SSH (port 22) to the whole internet.",
+  "R6": "Every AWS resource must have an owner tag."
+}

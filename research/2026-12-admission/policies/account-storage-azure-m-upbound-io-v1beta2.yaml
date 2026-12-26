@@ -1,0 +1,24 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r2-account-storage-azure
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: block-public-storage-access
+      match:
+        any:
+          - resources:
+              kinds:
+                - storage.azure.m.upbound.io/v1beta2/Account
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: 'Set spec.forProvider.publicNetworkAccess to Disabled. If publicNetworkAccessEnabled is present, it must be false.'
+        pattern:
+          spec:
+            forProvider:
+              publicNetworkAccess: Disabled
+              =(publicNetworkAccessEnabled): false

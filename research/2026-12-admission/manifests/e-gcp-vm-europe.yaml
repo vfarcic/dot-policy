@@ -1,0 +1,17 @@
+apiVersion: compute.gcp.m.upbound.io/v1beta1
+kind: Instance
+metadata:
+  name: orders-vm
+  namespace: apps
+spec:
+  forProvider:
+    zone: europe-west1-b
+    machineType: e2-standard-4
+    bootDisk:
+      initializeParams:
+        image: debian-cloud/debian-13
+    networkInterface:
+    - network: default
+  providerConfigRef:
+    name: default
+    kind: ProviderConfig

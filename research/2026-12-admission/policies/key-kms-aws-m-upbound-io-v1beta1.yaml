@@ -1,0 +1,42 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r1-key-kms-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-us-region
+      match:
+        any:
+          - resources:
+              kinds:
+                - kms.aws.m.upbound.io/v1beta1/Key
+      validate:
+        message: "Set spec.forProvider.region explicitly to an approved US commercial or AWS GovCloud (US) region. Provider defaults are not accepted."
+        pattern:
+          spec:
+            forProvider:
+              region: "us-east-1 | us-east-2 | us-west-1 | us-west-2 | us-gov-east-1 | us-gov-west-1"
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-key-kms-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-owner-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - kms.aws.m.upbound.io/v1beta1/Key
+      validate:
+        message: "Set spec.forProvider.tags.owner to a non-empty value."
+        pattern:
+          spec:
+            forProvider:
+              tags:
+                owner: "?*"

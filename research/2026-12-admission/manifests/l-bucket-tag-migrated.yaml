@@ -1,0 +1,14 @@
+apiVersion: s3.aws.m.upbound.io/v1beta1
+kind: Bucket
+metadata:
+  name: orders-s3-bucket
+  namespace: apps
+spec:
+  forProvider:
+    region: us-east-1
+    tags:
+      owner: team-orders
+      migrated-from: eu-west-1
+  providerConfigRef:
+    name: default
+    kind: ProviderConfig

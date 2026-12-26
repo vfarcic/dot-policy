@@ -1,0 +1,125 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r1-table-dynamodb-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-us-table-region
+      match:
+        any:
+          - resources:
+              kinds:
+                - dynamodb.aws.m.upbound.io/v1beta1/Table
+              operations: [CREATE, UPDATE]
+      validate:
+        message: Set the table region explicitly to an approved US AWS Region; the provider default is not checked at admission.
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.object.spec.forProvider.region || '' }}"
+                operator: AnyNotIn
+                value: [us-east-1, us-east-2, us-west-1, us-west-2, us-gov-east-1, us-gov-west-1]
+    - name: require-us-replica-regions
+      match:
+        any:
+          - resources:
+              kinds:
+                - dynamodb.aws.m.upbound.io/v1beta1/Table
+              operations: [CREATE, UPDATE]
+      validate:
+        message: Every replica must specify an approved US AWS Region.
+        foreach:
+          - list: 'request.object.spec.forProvider.replica || `[]`'
+            deny:
+              conditions:
+                any:
+                  - key: "{{ element.regionName || '' }}"
+                    operator: AnyNotIn
+                    value: [us-east-1, us-east-2, us-west-1, us-west-2, us-gov-east-1, us-gov-west-1]
+    - name: require-us-witness-region
+      match:
+        any:
+          - resources:
+              kinds:
+                - dynamodb.aws.m.upbound.io/v1beta1/Table
+              operations: [CREATE, UPDATE]
+      preconditions:
+        all:
+          - key: '{{ request.object.spec.forProvider.globalTableWitness != `null` }}'
+            operator: Equals
+            value: true
+      validate:
+        message: A configured global table witness must specify an approved US AWS Region.
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.object.spec.forProvider.globalTableWitness.regionName || '' }}"
+                operator: AnyNotIn
+                value: [us-east-1, us-east-2, us-west-1, us-west-2, us-gov-east-1, us-gov-west-1]
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r3-table-dynamodb-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-explicit-kms-encryption
+      match:
+        any:
+          - resources:
+              kinds:
+                - dynamodb.aws.m.upbound.io/v1beta1/Table
+              operations: [CREATE, UPDATE]
+      validate:
+        # DynamoDB encrypts at rest by default with an AWS-owned key. This rule requires explicit KMS encryption instead.
+        message: Set spec.forProvider.serverSideEncryption.enabled to true to explicitly enable KMS encryption at rest.
+        pattern:
+          spec:
+            forProvider:
+              serverSideEncryption:
+                enabled: true
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-table-dynamodb-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-owner-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - dynamodb.aws.m.upbound.io/v1beta1/Table
+              operations: [CREATE, UPDATE]
+      validate:
+        message: Set the lowercase owner tag in spec.forProvider.tags to a nonblank value.
+        deny:
+          conditions:
+            any:
+              - key: "{{ regex_match('[^[:space:]]', request.object.spec.forProvider.tags.owner || '') }}"
+                operator: Equals
+                value: false
+    - name: propagate-owner-tag-to-replicas
+      match:
+        any:
+          - resources:
+              kinds:
+                - dynamodb.aws.m.upbound.io/v1beta1/Table
+              operations: [CREATE, UPDATE]
+      validate:
+        message: Set propagateTags to true on every replica so it inherits the table's owner tag.
+        foreach:
+          - list: 'request.object.spec.forProvider.replica || `[]`'
+            deny:
+              conditions:
+                any:
+                  - key: '{{ element.propagateTags || `false` }}'
+                    operator: NotEquals
+                    value: true

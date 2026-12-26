@@ -1,0 +1,48 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r1-bucket-s3-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-us-region
+      match:
+        any:
+          - resources:
+              kinds:
+                - s3.aws.m.upbound.io/v1beta1/Bucket
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: "Set spec.forProvider.region explicitly to an approved US commercial or AWS GovCloud (US) region. Provider defaults cannot be verified by this policy."
+        pattern:
+          spec:
+            forProvider:
+              region: "us-east-1|us-east-2|us-west-1|us-west-2|us-gov-east-1|us-gov-west-1"
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-bucket-s3-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-owner-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - s3.aws.m.upbound.io/v1beta1/Bucket
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: "Set a non-empty owner tag in spec.forProvider.tags."
+        pattern:
+          spec:
+            forProvider:
+              tags:
+                owner: "?*"

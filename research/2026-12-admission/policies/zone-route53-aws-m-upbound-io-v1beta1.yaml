@@ -1,0 +1,25 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-zone-route53-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-owner-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - route53.aws.m.upbound.io/v1beta1/Zone
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: "Route 53 hosted zones must have a non-empty owner tag at spec.forProvider.tags.owner."
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.object.spec.forProvider.tags.owner || '' }}"
+                operator: Equals
+                value: ""

@@ -1,0 +1,72 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r2-cluster-cnpg
+  annotations:
+    policies.kyverno.io/description: >-
+      Blocks potentially public exposure through CNPG-managed Service templates.
+      This conservatively rejects even internal LoadBalancer Services. Separately
+      managed Services, gateways, and bucket access require their own controls.
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: block-external-database-service-exposure
+      match:
+        any:
+          - resources:
+              kinds:
+                - postgresql.cnpg.io/v1/Cluster
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        allowExistingViolations: false
+        message: CNPG-managed database Services must not use LoadBalancer, NodePort, or externalIPs.
+        foreach:
+          - list: 'request.object.spec.managed.services.additional || `[]`'
+            deny:
+              conditions:
+                any:
+                  - key: "{{ element.serviceTemplate.spec.type || 'ClusterIP' }}"
+                    operator: AnyIn
+                    value:
+                      - LoadBalancer
+                      - NodePort
+                  - key: '{{ length(element.serviceTemplate.spec.externalIPs || `[]`) }}'
+                    operator: GreaterThan
+                    value: 0
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r4-cluster-cnpg
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: cap-instance-cpu-at-eight
+      match:
+        any:
+          - resources:
+              kinds:
+                - postgresql.cnpg.io/v1/Cluster
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        allowExistingViolations: false
+        message: Set spec.resources.limits.cpu to a positive quantity no greater than 8 vCPUs (8000m) per PostgreSQL instance.
+        deny:
+          conditions:
+            any:
+              - key: "{{ specCpuLimit }}"
+                operator: LessThanOrEquals
+                value: '0m'
+              - key: "{{ specCpuLimit }}"
+                operator: GreaterThan
+                value: '8000m'
+      context:
+        - name: specCpuLimit
+          variable:
+            jmesPath: "request.object.spec.resources.limits.cpu || '0m'"

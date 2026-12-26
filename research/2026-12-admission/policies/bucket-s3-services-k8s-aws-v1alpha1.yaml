@@ -1,0 +1,100 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r1-bucket-s3-aws
+  annotations:
+    policies.kyverno.io/description: >-
+      Requires an explicit US S3 location constraint for general-purpose buckets.
+      Fails closed for directory buckets and for omitted constraints, including
+      us-east-1 requests that rely on the controller's region. The controller's
+      endpoint configuration is not verified by this policy.
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-us-bucket-location
+      match:
+        any:
+          - resources:
+              kinds:
+                - s3.services.k8s.aws/v1alpha1/Bucket
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: Set an explicit US location constraint for a general-purpose bucket. Directory buckets and implicit regions are not admitted.
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.object.spec.createBucketConfiguration.locationConstraint || '' }}"
+                operator: AnyNotIn
+                value:
+                  - us-east-2
+                  - us-west-1
+                  - us-west-2
+                  - us-gov-east-1
+                  - us-gov-west-1
+              - key: "{{ request.object.spec.createBucketConfiguration.bucket.type || '' }}"
+                operator: Equals
+                value: Directory
+              - key: "{{ request.object.spec.createBucketConfiguration.location.name || '' }}"
+                operator: NotEquals
+                value: ''
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r2-bucket-s3-aws
+  annotations:
+    policies.kyverno.io/description: >-
+      Requires all four S3 Block Public Access settings. These settings block
+      public grants; they do not prevent authorized clients from using public S3
+      endpoints. Network isolation requires separate controls.
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-s3-block-public-access
+      match:
+        any:
+          - resources:
+              kinds:
+                - s3.services.k8s.aws/v1alpha1/Bucket
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: Set all four spec.publicAccessBlock settings to true.
+        pattern:
+          spec:
+            publicAccessBlock:
+              blockPublicACLs: true
+              blockPublicPolicy: true
+              ignorePublicACLs: true
+              restrictPublicBuckets: true
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-bucket-s3-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-owner-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - s3.services.k8s.aws/v1alpha1/Bucket
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: Add an AWS tag with the key 'owner' to spec.tagging.tagSet.
+        deny:
+          conditions:
+            all:
+              - key: "{{ length(request.object.spec.tagging.tagSet[?key == 'owner'] || `[]`) }}"
+                operator: Equals
+                value: 0

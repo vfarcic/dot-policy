@@ -1,0 +1,145 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r1-instance-rds-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-us-region
+      match:
+        any:
+          - resources:
+              kinds:
+                - rds.aws.m.upbound.io/v1beta1/Instance
+              operations: [CREATE, UPDATE]
+      validate:
+        cel:
+          expressions:
+            # Explicit allowlist of US commercial and GovCloud regions. Do not inherit an unverified provider default.
+            - expression: >-
+                has(object.spec) && has(object.spec.forProvider) &&
+                has(object.spec.forProvider.region) &&
+                object.spec.forProvider.region in
+                ['us-east-1', 'us-east-2', 'us-west-1', 'us-west-2', 'us-gov-east-1', 'us-gov-west-1']
+              message: Set spec.forProvider.region explicitly to an approved US AWS region.
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r2-instance-rds-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: disallow-public-rds-access
+      match:
+        any:
+          - resources:
+              kinds:
+                - rds.aws.m.upbound.io/v1beta1/Instance
+              operations: [CREATE, UPDATE]
+      validate:
+        cel:
+          expressions:
+            # An omitted publiclyAccessible field defaults to false in the supplied schema.
+            - expression: >-
+                !has(object.spec) || !has(object.spec.forProvider) ||
+                !has(object.spec.forProvider.publiclyAccessible) ||
+                object.spec.forProvider.publiclyAccessible == false
+              message: spec.forProvider.publiclyAccessible must be false or omitted.
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r3-instance-rds-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-storage-encryption
+      match:
+        any:
+          - resources:
+              kinds:
+                - rds.aws.m.upbound.io/v1beta1/Instance
+              operations: [CREATE, UPDATE]
+      validate:
+        cel:
+          expressions:
+            - expression: >-
+                has(object.spec) && has(object.spec.forProvider) &&
+                has(object.spec.forProvider.storageEncrypted) &&
+                object.spec.forProvider.storageEncrypted == true
+              message: Set spec.forProvider.storageEncrypted to true.
+            # Replica and restore encryption can depend on the source. This policy cannot verify source encryption.
+            - expression: >-
+                !has(object.spec) || !has(object.spec.forProvider) ||
+                (!has(object.spec.forProvider.replicateSourceDb) &&
+                 !has(object.spec.forProvider.replicateSourceDbRef) &&
+                 !has(object.spec.forProvider.replicateSourceDbSelector) &&
+                 !has(object.spec.forProvider.snapshotIdentifier) &&
+                 !has(object.spec.forProvider.restoreToPointInTime))
+              message: Replicas and snapshot or point-in-time restores require separate verification of source encryption and are not admitted by this policy.
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r4-instance-rds-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: limit-instance-vcpus
+      match:
+        any:
+          - resources:
+              kinds:
+                - rds.aws.m.upbound.io/v1beta1/Instance
+              operations: [CREATE, UPDATE]
+      validate:
+        cel:
+          expressions:
+            # Conservative, non-exhaustive allowlist. Verify the AWS vCPU count before adding a class.
+            - expression: >-
+                has(object.spec) && has(object.spec.forProvider) &&
+                has(object.spec.forProvider.instanceClass) &&
+                object.spec.forProvider.instanceClass in [
+                  'db.t3.micro', 'db.t3.small', 'db.t3.medium', 'db.t3.large', 'db.t3.xlarge', 'db.t3.2xlarge',
+                  'db.t4g.micro', 'db.t4g.small', 'db.t4g.medium', 'db.t4g.large', 'db.t4g.xlarge', 'db.t4g.2xlarge',
+                  'db.m5.large', 'db.m5.xlarge', 'db.m5.2xlarge',
+                  'db.m6g.large', 'db.m6g.xlarge', 'db.m6g.2xlarge',
+                  'db.m6i.large', 'db.m6i.xlarge', 'db.m6i.2xlarge',
+                  'db.m7g.large', 'db.m7g.xlarge', 'db.m7g.2xlarge',
+                  'db.r5.large', 'db.r5.xlarge', 'db.r5.2xlarge',
+                  'db.r6g.large', 'db.r6g.xlarge', 'db.r6g.2xlarge',
+                  'db.r6i.large', 'db.r6i.xlarge', 'db.r6i.2xlarge',
+                  'db.r7g.large', 'db.r7g.xlarge', 'db.r7g.2xlarge'
+                ]
+              message: Set spec.forProvider.instanceClass to an allowlisted RDS class with at most 8 vCPUs. Unlisted classes are denied until verified and added.
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-instance-rds-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-owner-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - rds.aws.m.upbound.io/v1beta1/Instance
+              operations: [CREATE, UPDATE]
+      validate:
+        cel:
+          expressions:
+            - expression: >-
+                has(object.spec) && has(object.spec.forProvider) &&
+                has(object.spec.forProvider.tags) &&
+                'owner' in object.spec.forProvider.tags &&
+                type(object.spec.forProvider.tags['owner']) == string &&
+                object.spec.forProvider.tags['owner'].matches(r'\S')
+              message: Set spec.forProvider.tags.owner to a non-blank string.

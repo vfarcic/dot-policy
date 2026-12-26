@@ -1,0 +1,94 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r2-databaseinstance-sql-gcp
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-private-cloud-sql-access
+      match:
+        any:
+          - resources:
+              kinds:
+                - sql.gcp.m.upbound.io/v1beta1/DatabaseInstance
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        cel:
+          expressions:
+            - expression: >-
+                has(object.spec) && has(object.spec.forProvider) &&
+                has(object.spec.forProvider.settings) &&
+                has(object.spec.forProvider.settings.ipConfiguration) &&
+                has(object.spec.forProvider.settings.ipConfiguration.ipv4Enabled) &&
+                object.spec.forProvider.settings.ipConfiguration.ipv4Enabled == false
+              message: Set spec.forProvider.settings.ipConfiguration.ipv4Enabled to false to disable the public IPv4 endpoint.
+            - expression: >-
+                !has(object.spec) || !has(object.spec.forProvider) ||
+                !has(object.spec.forProvider.settings) ||
+                !has(object.spec.forProvider.settings.dataApiAccess) ||
+                object.spec.forProvider.settings.dataApiAccess == 'DISALLOW_DATA_API'
+              message: Leave dataApiAccess unset or set it to DISALLOW_DATA_API to prevent SQL execution through the public Google Cloud API.
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r3-databaseinstance-sql-gcp
+  annotations:
+    policies.kyverno.io/description: >-
+      Cloud SQL always encrypts data at rest. If encryptionKeyName is omitted,
+      Google-managed encryption applies. There is no setting that disables
+      encryption, so this rule requires no additional admission check and does
+      not require a customer-managed key.
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: recognize-provider-encryption-at-rest
+      match:
+        any:
+          - resources:
+              kinds:
+                - sql.gcp.m.upbound.io/v1beta1/DatabaseInstance
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        cel:
+          expressions:
+            - expression: 'true'
+              message: Cloud SQL provides encryption at rest for all instances.
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r4-databaseinstance-sql-gcp
+  annotations:
+    policies.kyverno.io/description: >-
+      Accepts only recognized tier formats with a nominal capacity of at most
+      8 vCPUs. Missing and unrecognized tiers are denied. Review new tier
+      families before adding them; Cloud SQL validates engine and region support.
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: limit-tier-to-eight-vcpus
+      match:
+        any:
+          - resources:
+              kinds:
+                - sql.gcp.m.upbound.io/v1beta1/DatabaseInstance
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        cel:
+          expressions:
+            - expression: >-
+                has(object.spec) && has(object.spec.forProvider) &&
+                has(object.spec.forProvider.settings) &&
+                has(object.spec.forProvider.settings.tier) &&
+                object.spec.forProvider.settings.tier.matches('^(db-f1-micro|db-g1-small|db-custom-[1-8]-[1-9][0-9]*|db-n1-(standard|highmem)-(1|2|4|8)|db-perf-optimized-N-(2|4|8))$')
+              message: Set spec.forProvider.settings.tier to an approved Cloud SQL tier with no more than 8 vCPUs. Missing or unrecognized tiers are not allowed.

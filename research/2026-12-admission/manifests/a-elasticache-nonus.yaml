@@ -1,0 +1,19 @@
+apiVersion: elasticache.aws.m.upbound.io/v1beta1
+kind: ReplicationGroup
+metadata:
+  name: orders-elasticache
+  namespace: apps
+spec:
+  forProvider:
+    region: eu-west-1
+    description: orders cache
+    nodeType: cache.t4g.small
+    engine: valkey
+    numCacheClusters: 2
+    atRestEncryptionEnabled: 'true'
+    transitEncryptionEnabled: true
+    tags:
+      owner: team-orders
+  providerConfigRef:
+    name: default
+    kind: ProviderConfig

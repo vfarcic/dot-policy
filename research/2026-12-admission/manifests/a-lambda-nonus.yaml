@@ -1,0 +1,18 @@
+apiVersion: lambda.aws.m.upbound.io/v1beta1
+kind: Function
+metadata:
+  name: orders-lambda
+  namespace: apps
+spec:
+  forProvider:
+    region: ap-southeast-2
+    runtime: python3.13
+    handler: app.handler
+    role: arn:aws:iam::111122223333:role/lambda
+    s3Bucket: orders-artifacts
+    s3Key: export.zip
+    tags:
+      owner: team-orders
+  providerConfigRef:
+    name: default
+    kind: ProviderConfig

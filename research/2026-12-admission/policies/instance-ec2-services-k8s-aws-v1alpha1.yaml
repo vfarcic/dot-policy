@@ -1,0 +1,25 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-instance-ec2-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-owner-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - ec2.services.k8s.aws/v1alpha1/Instance
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: "EC2 instances must have an AWS tag with the key 'owner'."
+        deny:
+          conditions:
+            any:
+              - key: "{{ length(request.object.spec.tags[?key == 'owner'] || `[]`) }}"
+                operator: Equals
+                value: 0

@@ -1,0 +1,51 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r1-subnet-ec2-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-explicit-us-region
+      match:
+        any:
+          - resources:
+              kinds:
+                - ec2.aws.m.upbound.io/v1beta1/Subnet
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: Set spec.forProvider.region explicitly to a US AWS region (a region code beginning with us-). Inheriting the region from the provider configuration is not allowed.
+        deny:
+          conditions:
+            any:
+              - key: "{{ starts_with(request.object.spec.forProvider.region || '', 'us-') }}"
+                operator: Equals
+                value: false
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-subnet-ec2-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-owner-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - ec2.aws.m.upbound.io/v1beta1/Subnet
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: Set a non-empty owner tag in spec.forProvider.tags.
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.object.spec.forProvider.tags.owner || '' }}"
+                operator: Equals
+                value: ''

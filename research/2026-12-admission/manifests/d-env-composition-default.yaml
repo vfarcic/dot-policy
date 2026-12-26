@@ -1,0 +1,11 @@
+apiVersion: platform.acme.io/v1alpha1
+kind: Environment
+metadata:
+  name: orders-prod
+  namespace: apps
+spec:
+  targets: []
+  compositionRef:
+    name: aws-default
+  tags:
+    owner: team-orders

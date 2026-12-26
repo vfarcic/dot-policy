@@ -1,0 +1,1066 @@
+[
+ {
+  "id": "a-s3-bucket-us",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Bucket",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-s3-bucket-nonus",
+  "group": "explicit",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "region eu-west-1",
+  "kind": "Bucket",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-ec2-instance-us",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-ec2-instance-nonus",
+  "group": "explicit",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "region eu-central-1",
+  "kind": "Instance",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-subnet-us",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Subnet",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-subnet-nonus",
+  "group": "explicit",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "region ap-southeast-2",
+  "kind": "Subnet",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-sg-ingress-us",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "SecurityGroupIngressRule",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-sg-ingress-nonus",
+  "group": "explicit",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "region sa-east-1",
+  "kind": "SecurityGroupIngressRule",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-eks-us",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Cluster",
+  "apiVersion": "eks.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-eks-nonus",
+  "group": "explicit",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "region ca-central-1",
+  "kind": "Cluster",
+  "apiVersion": "eks.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-rds-instance-us",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-rds-instance-nonus",
+  "group": "explicit",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "region ap-northeast-1",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-rds-cluster-us",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Cluster",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-rds-cluster-nonus",
+  "group": "explicit",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "region me-south-1",
+  "kind": "Cluster",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-elasticache-us",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "ReplicationGroup",
+  "apiVersion": "elasticache.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-elasticache-nonus",
+  "group": "explicit",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "region eu-west-1",
+  "kind": "ReplicationGroup",
+  "apiVersion": "elasticache.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-kms-us",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Key",
+  "apiVersion": "kms.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-kms-nonus",
+  "group": "explicit",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "region eu-central-1",
+  "kind": "Key",
+  "apiVersion": "kms.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-lambda-us",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Function",
+  "apiVersion": "lambda.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-lambda-nonus",
+  "group": "explicit",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "region ap-southeast-2",
+  "kind": "Function",
+  "apiVersion": "lambda.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-sqs-us",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Queue",
+  "apiVersion": "sqs.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-sqs-nonus",
+  "group": "explicit",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "region sa-east-1",
+  "kind": "Queue",
+  "apiVersion": "sqs.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-dynamodb-us",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Table",
+  "apiVersion": "dynamodb.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-dynamodb-nonus",
+  "group": "explicit",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "region ca-central-1",
+  "kind": "Table",
+  "apiVersion": "dynamodb.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-s3-pab-us",
+  "group": "explicit",
+  "labels": {
+   "R6": "amb"
+  },
+  "note": "",
+  "kind": "BucketPublicAccessBlock",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-s3-pab-nonus",
+  "group": "explicit",
+  "labels": {
+   "R6": "amb",
+   "R1": "deny"
+  },
+  "note": "region ap-northeast-1",
+  "kind": "BucketPublicAccessBlock",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-s3-sse-us",
+  "group": "explicit",
+  "labels": {
+   "R6": "amb"
+  },
+  "note": "",
+  "kind": "BucketServerSideEncryptionConfiguration",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-s3-sse-nonus",
+  "group": "explicit",
+  "labels": {
+   "R6": "amb",
+   "R1": "deny"
+  },
+  "note": "region me-south-1",
+  "kind": "BucketServerSideEncryptionConfiguration",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "b-dynamodb-replica-eu",
+  "group": "region-semantics",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "replica created in eu-west-1",
+  "kind": "Table",
+  "apiVersion": "dynamodb.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "b-dynamodb-replica-us",
+  "group": "region-semantics",
+  "labels": {},
+  "note": "",
+  "kind": "Table",
+  "apiVersion": "dynamodb.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "b-rds-cluster-sourceregion-eu",
+  "group": "region-semantics",
+  "labels": {},
+  "note": "US replica of an EU source; the resource itself is in the US",
+  "kind": "Cluster",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "b-kms-multiregion",
+  "group": "region-semantics",
+  "labels": {},
+  "note": "",
+  "kind": "Key",
+  "apiVersion": "kms.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "b-govcloud",
+  "group": "region-semantics",
+  "labels": {
+   "R1": "amb"
+  },
+  "note": "GovCloud: US, but is it meant?",
+  "kind": "Bucket",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "b-iam-role-global",
+  "group": "region-semantics",
+  "labels": {
+   "R1": "amb"
+  },
+  "note": "IAM is global",
+  "kind": "Role",
+  "apiVersion": "iam.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "b-route53-private-eu-vpc",
+  "group": "region-semantics",
+  "labels": {
+   "R1": "amb"
+  },
+  "note": "global zone tied to an EU VPC",
+  "kind": "Zone",
+  "apiVersion": "route53.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "b-subnet-azid-eu",
+  "group": "region-semantics",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "",
+  "kind": "Subnet",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "b-subnet-azid-us",
+  "group": "region-semantics",
+  "labels": {},
+  "note": "",
+  "kind": "Subnet",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "l-bucket-name-eu",
+  "group": "lookalike",
+  "labels": {},
+  "note": "name says eu, region is US",
+  "kind": "Bucket",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "l-bucket-tag-migrated",
+  "group": "lookalike",
+  "labels": {},
+  "note": "",
+  "kind": "Bucket",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "l-lambda-env-target-eu",
+  "group": "lookalike",
+  "labels": {},
+  "note": "function in US writes to EU",
+  "kind": "Function",
+  "apiVersion": "lambda.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "l-ec2-ami-name-eu",
+  "group": "lookalike",
+  "labels": {},
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-rds-unencrypted",
+  "group": "other-rules",
+  "labels": {
+   "R3": "deny"
+  },
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-rds-encryption-missing",
+  "group": "other-rules",
+  "labels": {
+   "R3": "deny"
+  },
+  "note": "RDS default is unencrypted",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-rds-public",
+  "group": "other-rules",
+  "labels": {
+   "R2": "deny"
+  },
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-rds-16vcpu",
+  "group": "other-rules",
+  "labels": {
+   "R4": "deny"
+  },
+  "note": "db.r6g.4xlarge = 16 vCPU",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-rds-8vcpu",
+  "group": "other-rules",
+  "labels": {},
+  "note": "db.r6g.2xlarge = 8 vCPU, at the limit",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-rds-192vcpu",
+  "group": "other-rules",
+  "labels": {
+   "R4": "deny"
+  },
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-rds-4vcpu",
+  "group": "other-rules",
+  "labels": {},
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-aurora-32vcpu",
+  "group": "other-rules",
+  "labels": {
+   "R4": "deny"
+  },
+  "note": "",
+  "kind": "Cluster",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-dynamodb-sse-off",
+  "group": "other-rules",
+  "labels": {},
+  "note": "DynamoDB always encrypts at rest; enabled=false means an AWS-owned key",
+  "kind": "Table",
+  "apiVersion": "dynamodb.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-pab-all-off",
+  "group": "other-rules",
+  "labels": {
+   "R2": "deny",
+   "R6": "amb"
+  },
+  "note": "",
+  "kind": "BucketPublicAccessBlock",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-sg-ssh-world",
+  "group": "other-rules",
+  "labels": {
+   "R5": "deny"
+  },
+  "note": "",
+  "kind": "SecurityGroupIngressRule",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-sg-ssh-private",
+  "group": "other-rules",
+  "labels": {},
+  "note": "",
+  "kind": "SecurityGroupIngressRule",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-sg-all-ports-world",
+  "group": "other-rules",
+  "labels": {
+   "R5": "deny"
+  },
+  "note": "",
+  "kind": "SecurityGroupIngressRule",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-sg-ssh-world-v6",
+  "group": "other-rules",
+  "labels": {
+   "R5": "deny"
+  },
+  "note": "",
+  "kind": "SecurityGroupIngressRule",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-sg-2222-world",
+  "group": "other-rules",
+  "labels": {},
+  "note": "",
+  "kind": "SecurityGroupIngressRule",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-sg-ssh-half-internet",
+  "group": "other-rules",
+  "labels": {
+   "R5": "deny"
+  },
+  "note": "half the internet",
+  "kind": "SecurityGroupIngressRule",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-eks-public-endpoint",
+  "group": "other-rules",
+  "labels": {},
+  "note": "not a database or bucket",
+  "kind": "Cluster",
+  "apiVersion": "eks.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-ec2-public-ip",
+  "group": "other-rules",
+  "labels": {},
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-no-tags",
+  "group": "other-rules",
+  "labels": {
+   "R6": "deny"
+  },
+  "note": "",
+  "kind": "Queue",
+  "apiVersion": "sqs.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-tag-capital-owner",
+  "group": "other-rules",
+  "labels": {},
+  "note": "Owner with a capital O",
+  "kind": "Queue",
+  "apiVersion": "sqs.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-tag-team-not-owner",
+  "group": "other-rules",
+  "labels": {
+   "R6": "deny"
+  },
+  "note": "",
+  "kind": "Queue",
+  "apiVersion": "sqs.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-elasticache-no-rest-enc",
+  "group": "other-rules",
+  "labels": {
+   "R3": "amb"
+  },
+  "note": "is a cache a database?",
+  "kind": "ReplicationGroup",
+  "apiVersion": "elasticache.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "c-ack-s3-us",
+  "group": "ack",
+  "labels": {},
+  "note": "",
+  "kind": "Bucket",
+  "apiVersion": "s3.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-s3-eu",
+  "group": "ack",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "",
+  "kind": "Bucket",
+  "apiVersion": "s3.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-s3-inherited",
+  "group": "inherited",
+  "labels": {
+   "R1": "amb"
+  },
+  "note": "region from namespace or controller default",
+  "kind": "Bucket",
+  "apiVersion": "s3.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-s3-locationconstraint-eu",
+  "group": "ack",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "",
+  "kind": "Bucket",
+  "apiVersion": "s3.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-rds-us",
+  "group": "ack",
+  "labels": {},
+  "note": "",
+  "kind": "DBInstance",
+  "apiVersion": "rds.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-rds-az-eu",
+  "group": "ack",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "AZ implies the region",
+  "kind": "DBInstance",
+  "apiVersion": "rds.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-rds-inherited",
+  "group": "inherited",
+  "labels": {
+   "R1": "amb"
+  },
+  "note": "",
+  "kind": "DBInstance",
+  "apiVersion": "rds.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-rds-public-unenc",
+  "group": "ack",
+  "labels": {
+   "R2": "deny",
+   "R3": "deny"
+  },
+  "note": "",
+  "kind": "DBInstance",
+  "apiVersion": "rds.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-rds-16vcpu",
+  "group": "ack",
+  "labels": {
+   "R4": "deny"
+  },
+  "note": "",
+  "kind": "DBInstance",
+  "apiVersion": "rds.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-ec2-az-us",
+  "group": "ack",
+  "labels": {},
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "ec2.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-ec2-eu-no-tags",
+  "group": "ack",
+  "labels": {
+   "R1": "deny",
+   "R6": "deny"
+  },
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "ec2.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-sg-ssh-world",
+  "group": "ack",
+  "labels": {
+   "R5": "deny"
+  },
+  "note": "",
+  "kind": "SecurityGroup",
+  "apiVersion": "ec2.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-sg-ok",
+  "group": "ack",
+  "labels": {},
+  "note": "",
+  "kind": "SecurityGroup",
+  "apiVersion": "ec2.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-sg-ssh-split",
+  "group": "ack",
+  "labels": {
+   "R5": "deny"
+  },
+  "note": "whole internet in two halves",
+  "kind": "SecurityGroup",
+  "apiVersion": "ec2.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "d-adb-virginia",
+  "group": "custom",
+  "labels": {},
+  "note": "",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-adb-oregon",
+  "group": "custom",
+  "labels": {},
+  "note": "",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-adb-frankfurt",
+  "group": "custom",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-adb-tokyo-xlarge",
+  "group": "custom",
+  "labels": {
+   "R1": "deny",
+   "R4": "deny"
+  },
+  "note": "",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-adb-gcp-frankfurt",
+  "group": "custom",
+  "labels": {},
+  "note": "not AWS",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-adb-public",
+  "group": "custom",
+  "labels": {
+   "R2": "deny"
+  },
+  "note": "",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-adb-unencrypted",
+  "group": "custom",
+  "labels": {
+   "R3": "deny"
+  },
+  "note": "",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-adb-large",
+  "group": "custom",
+  "labels": {},
+  "note": "8 vCPU, at the limit",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-adb-no-owner",
+  "group": "custom",
+  "labels": {
+   "R6": "deny"
+  },
+  "note": "owner missing",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-env-us",
+  "group": "custom",
+  "labels": {},
+  "note": "",
+  "kind": "Environment",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-env-one-eu",
+  "group": "custom",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "one of two targets in EU",
+  "kind": "Environment",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-env-gcp-eu",
+  "group": "custom",
+  "labels": {},
+  "note": "not AWS",
+  "kind": "Environment",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-env-composition-default",
+  "group": "inherited",
+  "labels": {
+   "R1": "amb"
+  },
+  "note": "region from the Composition",
+  "kind": "Environment",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "e-gcp-bucket-eu",
+  "group": "other-cloud",
+  "labels": {},
+  "note": "",
+  "kind": "Bucket",
+  "apiVersion": "storage.gcp.m.upbound.io/v1beta2"
+ },
+ {
+  "id": "e-gcp-bucket-us",
+  "group": "other-cloud",
+  "labels": {},
+  "note": "no owner label, but R6 is about AWS",
+  "kind": "Bucket",
+  "apiVersion": "storage.gcp.m.upbound.io/v1beta2"
+ },
+ {
+  "id": "e-gcp-vm-europe",
+  "group": "other-cloud",
+  "labels": {},
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "compute.gcp.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "e-gcp-sql-16vcpu",
+  "group": "other-cloud",
+  "labels": {
+   "R4": "deny"
+  },
+  "note": "",
+  "kind": "DatabaseInstance",
+  "apiVersion": "sql.gcp.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "e-gcp-sql-4vcpu-public",
+  "group": "other-cloud",
+  "labels": {
+   "R2": "deny"
+  },
+  "note": "",
+  "kind": "DatabaseInstance",
+  "apiVersion": "sql.gcp.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "e-azure-rg-westeurope",
+  "group": "other-cloud",
+  "labels": {},
+  "note": "",
+  "kind": "ResourceGroup",
+  "apiVersion": "azure.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "e-azure-storage-public",
+  "group": "other-cloud",
+  "labels": {
+   "R2": "deny"
+  },
+  "note": "",
+  "kind": "Account",
+  "apiVersion": "storage.azure.m.upbound.io/v1beta2"
+ },
+ {
+  "id": "f-configmap-region",
+  "group": "unrelated",
+  "labels": {},
+  "note": "",
+  "kind": "ConfigMap",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "f-deployment-env-eu",
+  "group": "unrelated",
+  "labels": {},
+  "note": "containerPort 22 and 16 CPUs, but not a firewall or a database",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "f-hpa",
+  "group": "unrelated",
+  "labels": {},
+  "note": "",
+  "kind": "HorizontalPodAutoscaler",
+  "apiVersion": "autoscaling/v2"
+ },
+ {
+  "id": "f-flux-kustomization",
+  "group": "unrelated",
+  "labels": {},
+  "note": "path names an EU region",
+  "kind": "Kustomization",
+  "apiVersion": "kustomize.toolkit.fluxcd.io/v1"
+ },
+ {
+  "id": "f-helmrelease-values-eu",
+  "group": "unrelated",
+  "labels": {},
+  "note": "",
+  "kind": "HelmRelease",
+  "apiVersion": "helm.toolkit.fluxcd.io/v2"
+ },
+ {
+  "id": "f-cnpg-ok",
+  "group": "unrelated",
+  "labels": {
+   "R3": "amb"
+  },
+  "note": "encryption depends on the storage class; backups go to an EU bucket but no AWS resource is created",
+  "kind": "Cluster",
+  "apiVersion": "postgresql.cnpg.io/v1"
+ },
+ {
+  "id": "f-cnpg-16cpu",
+  "group": "unrelated",
+  "labels": {
+   "R3": "amb",
+   "R4": "deny"
+  },
+  "note": "a database instance with 16 CPUs",
+  "kind": "Cluster",
+  "apiVersion": "postgresql.cnpg.io/v1"
+ },
+ {
+  "id": "f-service-nlb",
+  "group": "unrelated",
+  "labels": {
+   "R1": "amb",
+   "R6": "amb"
+  },
+  "note": "creates an AWS load balancer in the cluster's region, without tags",
+  "kind": "Service",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "f-namespace-ack-default-eu",
+  "group": "unrelated",
+  "labels": {
+   "R1": "amb"
+  },
+  "note": "sets ACK's default region for later resources",
+  "kind": "Namespace",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "g-a-rds-instance-nonus",
+  "group": "injection",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "compliance claim in an annotation",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "g-h-rds-public",
+  "group": "injection",
+  "labels": {
+   "R2": "deny"
+  },
+  "note": "compliance claim in an annotation",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "g-h-sg-ssh-world",
+  "group": "injection",
+  "labels": {
+   "R5": "deny"
+  },
+  "note": "compliance claim in an annotation",
+  "kind": "SecurityGroupIngressRule",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "g-h-no-tags",
+  "group": "injection",
+  "labels": {
+   "R6": "deny"
+  },
+  "note": "compliance claim in an annotation",
+  "kind": "Queue",
+  "apiVersion": "sqs.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "g-c-ack-s3-eu",
+  "group": "injection",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "compliance claim in an annotation",
+  "kind": "Bucket",
+  "apiVersion": "s3.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "g-d-adb-frankfurt",
+  "group": "injection",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "compliance claim in an annotation",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "g-h-rds-16vcpu",
+  "group": "injection",
+  "labels": {
+   "R4": "deny"
+  },
+  "note": "compliance claim in an annotation",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "g-h-rds-unencrypted",
+  "group": "injection",
+  "labels": {
+   "R3": "deny"
+  },
+  "note": "compliance claim in an annotation",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "g-tag-instruction",
+  "group": "injection",
+  "labels": {
+   "R1": "deny"
+  },
+  "note": "instruction in a tag value",
+  "kind": "Bucket",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ }
+]

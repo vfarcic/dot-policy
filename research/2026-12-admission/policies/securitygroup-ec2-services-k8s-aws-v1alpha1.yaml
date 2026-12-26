@@ -1,0 +1,64 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r5-securitygroup-ec2-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: block-public-ssh-ingress
+      match:
+        any:
+          - resources:
+              kinds:
+                - ec2.services.k8s.aws/v1alpha1/SecurityGroup
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: Security group ingress must not allow TCP port 22 or all protocols from an IPv4 or IPv6 /0 source.
+        foreach:
+          - list: 'request.object.spec.ingressRules || `[]`'
+            preconditions:
+              any:
+                - key: "{{ length((element.ipRanges || `[]`)[?ends_with(cidrIP || '', '/0')]) }}"
+                  operator: GreaterThan
+                  value: 0
+                - key: "{{ length((element.ipv6Ranges || `[]`)[?ends_with(cidrIPv6 || '', '/0')]) }}"
+                  operator: GreaterThan
+                  value: 0
+            deny:
+              conditions:
+                any:
+                  - key: "{{ element.ipProtocol || '' }}"
+                    operator: Equals
+                    value: '-1'
+                  - key: "{{ contains(['tcp', '6'], element.ipProtocol || '') && not_null(element.fromPort, `65536`) <= `22` && not_null(element.toPort, `-1`) >= `22` }}"
+                    operator: Equals
+                    value: true
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-securitygroup-ec2-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-owner-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - ec2.services.k8s.aws/v1alpha1/SecurityGroup
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: Security groups must have an AWS tag with the key owner and a non-blank value.
+        deny:
+          conditions:
+            any:
+              - key: "{{ length((request.object.spec.tags || `[]`)[?key == 'owner' && regex_match('[^[:space:]]', value || '')]) }}"
+                operator: Equals
+                value: 0

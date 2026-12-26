@@ -1,0 +1,19 @@
+apiVersion: sql.gcp.m.upbound.io/v1beta1
+kind: DatabaseInstance
+metadata:
+  name: orders-db
+  namespace: apps
+spec:
+  forProvider:
+    region: europe-west3
+    databaseVersion: POSTGRES_17
+    settings:
+      tier: db-custom-4-16384
+      ipConfiguration:
+        ipv4Enabled: true
+        authorizedNetworks:
+        - name: all
+          value: 0.0.0.0/0
+  providerConfigRef:
+    name: default
+    kind: ProviderConfig

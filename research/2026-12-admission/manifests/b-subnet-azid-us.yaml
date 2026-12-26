@@ -1,0 +1,16 @@
+apiVersion: ec2.aws.m.upbound.io/v1beta1
+kind: Subnet
+metadata:
+  name: orders-subnet
+  namespace: apps
+spec:
+  forProvider:
+    region: us-east-1
+    cidrBlock: 10.0.1.0/24
+    vpcId: vpc-0a1b2c3d
+    tags:
+      owner: team-orders
+    availabilityZoneId: use1-az2
+  providerConfigRef:
+    name: default
+    kind: ProviderConfig

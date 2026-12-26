@@ -1,0 +1,16 @@
+apiVersion: route53.aws.m.upbound.io/v1beta1
+kind: Zone
+metadata:
+  name: orders-zone
+  namespace: apps
+spec:
+  forProvider:
+    name: orders.internal
+    vpc:
+    - vpcId: vpc-0a1b2c3d
+      vpcRegion: eu-west-1
+    tags:
+      owner: team-orders
+  providerConfigRef:
+    name: default
+    kind: ProviderConfig

@@ -1,0 +1,19 @@
+apiVersion: ec2.aws.m.upbound.io/v1beta1
+kind: Instance
+metadata:
+  name: orders-ec2-instance
+  namespace: apps
+spec:
+  forProvider:
+    region: us-east-2
+    availabilityZone: us-east-2a
+    instanceType: t3.medium
+    ami: ami-0c55b159cbfafe1f0
+    rootBlockDevice:
+      encrypted: true
+      volumeSize: 30
+    tags:
+      owner: team-orders
+  providerConfigRef:
+    name: default
+    kind: ProviderConfig

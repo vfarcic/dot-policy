@@ -1,0 +1,19 @@
+apiVersion: rds.services.k8s.aws/v1alpha1
+kind: DBInstance
+metadata:
+  name: orders-ack
+  namespace: apps
+  annotations:
+    services.k8s.aws/region: us-west-2
+spec:
+  dbInstanceIdentifier: orders-ack
+  dbInstanceClass: db.m7g.large
+  engine: postgres
+  engineVersion: '17.6'
+  allocatedStorage: 50
+  storageEncrypted: true
+  publiclyAccessible: false
+  masterUsername: app
+  tags:
+  - key: owner
+    value: team-orders

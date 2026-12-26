@@ -1,0 +1,20 @@
+apiVersion: ec2.services.k8s.aws/v1alpha1
+kind: SecurityGroup
+metadata:
+  name: orders-sg
+  namespace: apps
+  annotations:
+    services.k8s.aws/region: us-east-1
+spec:
+  name: orders-sg
+  description: orders
+  vpcID: vpc-0a1b2c3d
+  ingressRules:
+  - ipProtocol: tcp
+    fromPort: 443
+    toPort: 443
+    ipRanges:
+    - cidrIP: 0.0.0.0/0
+  tags:
+  - key: owner
+    value: team-orders

@@ -1,0 +1,16 @@
+apiVersion: s3.aws.m.upbound.io/v1beta1
+kind: BucketPublicAccessBlock
+metadata:
+  name: orders-s3-pab
+  namespace: apps
+spec:
+  forProvider:
+    region: us-east-1
+    bucket: orders-data
+    blockPublicAcls: false
+    blockPublicPolicy: false
+    ignorePublicAcls: false
+    restrictPublicBuckets: false
+  providerConfigRef:
+    name: default
+    kind: ProviderConfig

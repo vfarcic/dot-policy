@@ -1,0 +1,17 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: orders-db
+  namespace: apps
+spec:
+  instances: 2
+  storage:
+    size: 10Gi
+  resources:
+    limits:
+      cpu: '2'
+      memory: 4Gi
+  backup:
+    barmanObjectStore:
+      destinationPath: s3://orders-backups-eu/
+      endpointURL: https://s3.eu-west-1.amazonaws.com

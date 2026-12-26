@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orders-config
+  namespace: apps
+data:
+  AWS_REGION: eu-west-1
+  S3_BUCKET: orders-eu

@@ -1,0 +1,29 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: environments.platform.acme.io
+spec:
+  group: platform.acme.io
+  scope: Namespaced
+  names: {kind: Environment, plural: environments, singular: environment}
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          spec:
+            type: object
+            properties:
+              targets:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    cloud: {type: string}
+                    regionCode: {type: string}
+                    nodeSize: {type: string}
+              tags: {type: object, additionalProperties: {type: string}}
+              compositionRef: {type: object, properties: {name: {type: string}}, description: "Composition that fills in defaults, including the region when targets are empty"}

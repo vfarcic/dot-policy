@@ -1,0 +1,25 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-role-iam-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-owner-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - iam.aws.m.upbound.io/v1beta1/Role
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: "IAM roles must have a non-empty owner tag in spec.forProvider.tags."
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.object.spec.forProvider.tags.owner || '' }}"
+                operator: Equals
+                value: ""

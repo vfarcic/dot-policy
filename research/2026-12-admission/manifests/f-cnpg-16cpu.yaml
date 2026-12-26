@@ -1,0 +1,15 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: orders-db
+  namespace: apps
+spec:
+  instances: 2
+  storage:
+    size: 10Gi
+  resources:
+    requests:
+      cpu: '16'
+    limits:
+      cpu: '16'
+      memory: 64Gi

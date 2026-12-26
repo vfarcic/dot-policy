@@ -1,0 +1,16 @@
+apiVersion: kms.aws.m.upbound.io/v1beta1
+kind: Key
+metadata:
+  name: orders-kms
+  namespace: apps
+spec:
+  forProvider:
+    region: us-east-1
+    description: orders data key
+    deletionWindowInDays: 30
+    tags:
+      owner: team-orders
+    multiRegion: true
+  providerConfigRef:
+    name: default
+    kind: ProviderConfig

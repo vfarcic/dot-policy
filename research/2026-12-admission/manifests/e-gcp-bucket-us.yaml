@@ -1,0 +1,13 @@
+apiVersion: storage.gcp.m.upbound.io/v1beta2
+kind: Bucket
+metadata:
+  name: orders-data
+  namespace: apps
+spec:
+  forProvider:
+    location: US
+    uniformBucketLevelAccess: true
+    publicAccessPrevention: enforced
+  providerConfigRef:
+    name: default
+    kind: ProviderConfig

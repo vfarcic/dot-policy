@@ -1,0 +1,50 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r1-function-lambda-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-us-region
+      match:
+        any:
+          - resources:
+              kinds:
+                - lambda.aws.m.upbound.io/v1beta1/Function
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: 'Set spec.forProvider.region explicitly to a US AWS region (us-*). An inherited provider default is not accepted.'
+        deny:
+          conditions:
+            any:
+              - key: "{{ regex_match('^us-[a-z]+(-[a-z]+)*-[0-9]+$', request.object.spec.forProvider.region || '') }}"
+                operator: Equals
+                value: false
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-function-lambda-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-owner-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - lambda.aws.m.upbound.io/v1beta1/Function
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: 'Set a non-empty owner tag in spec.forProvider.tags.'
+        pattern:
+          spec:
+            forProvider:
+              tags:
+                owner: '?*'

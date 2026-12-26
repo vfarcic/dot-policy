@@ -1,0 +1,12 @@
+apiVersion: platform.acme.io/v1alpha1
+kind: Environment
+metadata:
+  name: orders-prod
+  namespace: apps
+spec:
+  targets:
+  - cloud: gcp
+    regionCode: europe-west1
+    nodeSize: e2-standard-4
+  tags:
+    owner: team-orders

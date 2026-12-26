@@ -1,0 +1,87 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r2-appdatabase-platform-acme
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: disallow-public-access
+      match:
+        any:
+          - resources:
+              kinds:
+                - platform.acme.io/v1alpha1/AppDatabase
+      validate:
+        message: "AppDatabase must explicitly set spec.publicAccess to false."
+        pattern:
+          spec:
+            publicAccess: false
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r3-appdatabase-platform-acme
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-encryption-at-rest
+      match:
+        any:
+          - resources:
+              kinds:
+                - platform.acme.io/v1alpha1/AppDatabase
+      validate:
+        message: "AppDatabase must set spec.encrypted to true."
+        pattern:
+          spec:
+            encrypted: true
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r4-appdatabase-platform-acme
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: limit-size-to-eight-vcpus
+      match:
+        any:
+          - resources:
+              kinds:
+                - platform.acme.io/v1alpha1/AppDatabase
+      validate:
+        message: "AppDatabase must set spec.size to small, medium, or large (at most 8 vCPUs)."
+        pattern:
+          spec:
+            size: "small|medium|large"
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-appdatabase-platform-acme
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-aws-owner
+      match:
+        any:
+          - resources:
+              kinds:
+                - platform.acme.io/v1alpha1/AppDatabase
+      preconditions:
+        all:
+          - key: "{{ to_lower(request.object.spec.cloud || '') }}"
+            operator: Equals
+            value: aws
+      validate:
+        message: "AWS AppDatabase resources must set a nonblank spec.owner for the owner tag."
+        deny:
+          conditions:
+            any:
+              - key: "{{ regex_match('^[[:space:]]*$', request.object.spec.owner || '') }}"
+                operator: Equals
+                value: true

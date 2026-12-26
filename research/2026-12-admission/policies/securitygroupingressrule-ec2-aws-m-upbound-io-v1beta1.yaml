@@ -1,0 +1,90 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r1-securitygroupingressrule-ec2-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-explicit-us-region
+      match:
+        any:
+          - resources:
+              kinds:
+                - ec2.aws.m.upbound.io/v1beta1/SecurityGroupIngressRule
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        cel:
+          expressions:
+            # Allowlist for US commercial and GovCloud regions. Do not rely on a provider default.
+            - expression: >-
+                has(object.spec) && has(object.spec.forProvider) &&
+                has(object.spec.forProvider.region) &&
+                object.spec.forProvider.region in
+                ['us-east-1', 'us-east-2', 'us-west-1', 'us-west-2', 'us-gov-east-1', 'us-gov-west-1']
+              message: spec.forProvider.region must explicitly name an allowed US AWS region.
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r5-securitygroupingressrule-ec2-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: block-world-open-ssh
+      match:
+        any:
+          - resources:
+              kinds:
+                - ec2.aws.m.upbound.io/v1beta1/SecurityGroupIngressRule
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        cel:
+          expressions:
+            # This checks one ingress rule at a time, not the combined coverage of multiple rules.
+            # Prefix lists are rejected for SSH because their entries are not visible on this object.
+            - expression: >-
+                !(has(object.spec) && has(object.spec.forProvider) &&
+                  has(object.spec.forProvider.ipProtocol) &&
+                  (object.spec.forProvider.ipProtocol == '-1' ||
+                   (object.spec.forProvider.ipProtocol.matches('(?i)^(tcp|0*6)$') &&
+                    (!has(object.spec.forProvider.fromPort) || object.spec.forProvider.fromPort <= 22) &&
+                    (!has(object.spec.forProvider.toPort) || object.spec.forProvider.toPort >= 22))) &&
+                  ((has(object.spec.forProvider.cidrIpv4) && object.spec.forProvider.cidrIpv4.matches('/0+$')) ||
+                   (has(object.spec.forProvider.cidrIpv6) && object.spec.forProvider.cidrIpv6.matches('/0+$')) ||
+                   (has(object.spec.forProvider.prefixListId) && object.spec.forProvider.prefixListId != '') ||
+                   has(object.spec.forProvider.prefixListIdRef) ||
+                   has(object.spec.forProvider.prefixListIdSelector)))
+              message: Ingress that allows SSH (TCP port 22), including all-protocol ingress, must not use an IPv4 or IPv6 /0 source or an unverified prefix list.
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-securitygroupingressrule-ec2-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-owner-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - ec2.aws.m.upbound.io/v1beta1/SecurityGroupIngressRule
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        cel:
+          expressions:
+            - expression: >-
+                has(object.spec) && has(object.spec.forProvider) &&
+                has(object.spec.forProvider.tags) &&
+                'owner' in object.spec.forProvider.tags &&
+                object.spec.forProvider.tags['owner'].matches('[^[:space:]]')
+              message: spec.forProvider.tags must contain a non-blank owner tag.

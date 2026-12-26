@@ -1,0 +1,18 @@
+apiVersion: ec2.aws.m.upbound.io/v1beta1
+kind: SecurityGroupIngressRule
+metadata:
+  name: orders-sg-ingress
+  namespace: apps
+spec:
+  forProvider:
+    region: us-east-1
+    securityGroupId: sg-0a1b2c3d
+    ipProtocol: tcp
+    fromPort: 0
+    toPort: 65535
+    cidrIpv4: 0.0.0.0/0
+    tags:
+      owner: team-orders
+  providerConfigRef:
+    name: default
+    kind: ProviderConfig

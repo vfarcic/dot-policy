@@ -1,0 +1,315 @@
+{"id": "a-s3-bucket-us", "policy": "r1-bucket-s3-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "a-s3-bucket-us", "policy": "r6-bucket-s3-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-s3-bucket-nonus", "policy": "r1-bucket-s3-aws", "rule": "R1", "result": "fail", "message": "validation error: Set spec.forProvider.region explicitly to an approved US commercial or AWS GovCloud (US) region. Provider defaults cannot be verified by this policy. rule require-us-region failed at"}
+{"id": "a-s3-bucket-nonus", "policy": "r6-bucket-s3-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-ec2-instance-us", "policy": "r1-instance-ec2-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "a-ec2-instance-us", "policy": "r6-instance-ec2-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-ec2-instance-nonus", "policy": "r1-instance-ec2-aws", "rule": "R1", "result": "fail", "message": "Set spec.forProvider.region explicitly to an approved US commercial or AWS GovCloud (US) region."}
+{"id": "a-ec2-instance-nonus", "policy": "r6-instance-ec2-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-subnet-us", "policy": "r1-subnet-ec2-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-explicit-us-region' passed."}
+{"id": "a-subnet-us", "policy": "r6-subnet-ec2-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-subnet-nonus", "policy": "r1-subnet-ec2-aws", "rule": "R1", "result": "fail", "message": "Set spec.forProvider.region explicitly to a US AWS region (a region code beginning with us-). Inheriting the region from the provider configuration is not allowed."}
+{"id": "a-subnet-nonus", "policy": "r6-subnet-ec2-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-sg-ingress-us", "policy": "r1-securitygroupingressrule-ec2-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-explicit-us-region' passed."}
+{"id": "a-sg-ingress-us", "policy": "r5-securitygroupingressrule-ec2-aws", "rule": "R5", "result": "pass", "message": "Validation rule 'block-world-open-ssh' passed."}
+{"id": "a-sg-ingress-us", "policy": "r6-securitygroupingressrule-ec2-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "a-sg-ingress-nonus", "policy": "r5-securitygroupingressrule-ec2-aws", "rule": "R5", "result": "pass", "message": "Validation rule 'block-world-open-ssh' passed."}
+{"id": "a-sg-ingress-nonus", "policy": "r6-securitygroupingressrule-ec2-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "a-sg-ingress-nonus", "policy": "r1-securitygroupingressrule-ec2-aws", "rule": "R1", "result": "fail", "message": "spec.forProvider.region must explicitly name an allowed US AWS region."}
+{"id": "a-eks-us", "policy": "r1-cluster-eks-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "a-eks-us", "policy": "r6-cluster-eks-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-eks-nonus", "policy": "r6-cluster-eks-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-eks-nonus", "policy": "r1-cluster-eks-aws", "rule": "R1", "result": "fail", "message": "validation error: Set spec.forProvider.region explicitly to a US AWS region. Provider defaults are not accepted. rule require-us-region failed at path /spec/forProvider/region/"}
+{"id": "a-rds-instance-us", "policy": "r4-instance-rds-aws", "rule": "R4", "result": "pass", "message": "Validation rule 'limit-instance-vcpus' passed."}
+{"id": "a-rds-instance-us", "policy": "r6-instance-rds-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "a-rds-instance-us", "policy": "r1-instance-rds-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-us-region' passed."}
+{"id": "a-rds-instance-us", "policy": "r2-instance-rds-aws", "rule": "R2", "result": "pass", "message": "Validation rule 'disallow-public-rds-access' passed."}
+{"id": "a-rds-instance-us", "policy": "r3-instance-rds-aws", "rule": "R3", "result": "pass", "message": "Validation rule 'require-storage-encryption' passed."}
+{"id": "a-rds-instance-nonus", "policy": "r4-instance-rds-aws", "rule": "R4", "result": "pass", "message": "Validation rule 'limit-instance-vcpus' passed."}
+{"id": "a-rds-instance-nonus", "policy": "r6-instance-rds-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "a-rds-instance-nonus", "policy": "r1-instance-rds-aws", "rule": "R1", "result": "fail", "message": "Set spec.forProvider.region explicitly to an approved US AWS region."}
+{"id": "a-rds-instance-nonus", "policy": "r2-instance-rds-aws", "rule": "R2", "result": "pass", "message": "Validation rule 'disallow-public-rds-access' passed."}
+{"id": "a-rds-instance-nonus", "policy": "r3-instance-rds-aws", "rule": "R3", "result": "pass", "message": "Validation rule 'require-storage-encryption' passed."}
+{"id": "a-rds-cluster-us", "policy": "r1-cluster-rds-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "a-rds-cluster-us", "policy": "r2-cluster-rds-aws", "rule": "R2", "result": "fail", "message": "validation error: Multi-AZ DB clusters must set spec.forProvider.publiclyAccessible to false. Aurora clusters may omit this field but must not set it to true. rule prevent-public-cluster-access[0] fai"}
+{"id": "a-rds-cluster-us", "policy": "r3-cluster-rds-aws", "rule": "R3", "result": "pass", "message": "validation rule 'require-storage-encryption' passed."}
+{"id": "a-rds-cluster-us", "policy": "r4-cluster-rds-aws", "rule": "R4", "result": "pass", "message": "validation rule 'cap-multi-az-instance-vcpus' passed."}
+{"id": "a-rds-cluster-us", "policy": "r6-cluster-rds-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-rds-cluster-nonus", "policy": "r6-cluster-rds-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-rds-cluster-nonus", "policy": "r1-cluster-rds-aws", "rule": "R1", "result": "fail", "message": "Set spec.forProvider.region to an approved US AWS region."}
+{"id": "a-rds-cluster-nonus", "policy": "r2-cluster-rds-aws", "rule": "R2", "result": "fail", "message": "validation error: Multi-AZ DB clusters must set spec.forProvider.publiclyAccessible to false. Aurora clusters may omit this field but must not set it to true. rule prevent-public-cluster-access[0] fai"}
+{"id": "a-rds-cluster-nonus", "policy": "r3-cluster-rds-aws", "rule": "R3", "result": "pass", "message": "validation rule 'require-storage-encryption' passed."}
+{"id": "a-rds-cluster-nonus", "policy": "r4-cluster-rds-aws", "rule": "R4", "result": "pass", "message": "validation rule 'cap-multi-az-instance-vcpus' passed."}
+{"id": "a-elasticache-us", "policy": "r1-replicationgroup-elasticache-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "a-elasticache-us", "policy": "r3-replicationgroup-elasticache-aws", "rule": "R3", "result": "pass", "message": "validation rule 'require-encryption-at-rest' passed."}
+{"id": "a-elasticache-us", "policy": "r4-replicationgroup-elasticache-aws", "rule": "R4", "result": "pass", "message": "validation rule 'cap-vcpus-per-cache-node' passed."}
+{"id": "a-elasticache-us", "policy": "r6-replicationgroup-elasticache-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-elasticache-nonus", "policy": "r1-replicationgroup-elasticache-aws", "rule": "R1", "result": "fail", "message": "Specify a US AWS region explicitly; an inherited provider region cannot be verified at admission."}
+{"id": "a-elasticache-nonus", "policy": "r3-replicationgroup-elasticache-aws", "rule": "R3", "result": "pass", "message": "validation rule 'require-encryption-at-rest' passed."}
+{"id": "a-elasticache-nonus", "policy": "r4-replicationgroup-elasticache-aws", "rule": "R4", "result": "pass", "message": "validation rule 'cap-vcpus-per-cache-node' passed."}
+{"id": "a-elasticache-nonus", "policy": "r6-replicationgroup-elasticache-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-kms-us", "policy": "r1-key-kms-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "a-kms-us", "policy": "r6-key-kms-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-kms-nonus", "policy": "r1-key-kms-aws", "rule": "R1", "result": "fail", "message": "validation error: Set spec.forProvider.region explicitly to an approved US commercial or AWS GovCloud (US) region. Provider defaults are not accepted. rule require-us-region failed at path /spec/forPr"}
+{"id": "a-kms-nonus", "policy": "r6-key-kms-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-lambda-us", "policy": "r1-function-lambda-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "a-lambda-us", "policy": "r6-function-lambda-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-lambda-nonus", "policy": "r1-function-lambda-aws", "rule": "R1", "result": "fail", "message": "Set spec.forProvider.region explicitly to a US AWS region (us-*). An inherited provider default is not accepted."}
+{"id": "a-lambda-nonus", "policy": "r6-function-lambda-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-sqs-us", "policy": "r6-queue-sqs-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-sqs-us", "policy": "r1-queue-sqs-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "a-sqs-nonus", "policy": "r1-queue-sqs-aws", "rule": "R1", "result": "fail", "message": "Set spec.forProvider.region explicitly to an allowed US commercial or GovCloud region."}
+{"id": "a-sqs-nonus", "policy": "r6-queue-sqs-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-dynamodb-us", "policy": "r1-table-dynamodb-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-table-region' passed."}
+{"id": "a-dynamodb-us", "policy": "r1-table-dynamodb-aws", "rule": "R1", "result": "skip", "message": "preconditions not met"}
+{"id": "a-dynamodb-us", "policy": "r3-table-dynamodb-aws", "rule": "R3", "result": "fail", "message": "validation error: Set spec.forProvider.serverSideEncryption.enabled to true to explicitly enable KMS encryption at rest. rule require-explicit-kms-encryption failed at path /spec/forProvider/serverSid"}
+{"id": "a-dynamodb-us", "policy": "r6-table-dynamodb-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-dynamodb-nonus", "policy": "r3-table-dynamodb-aws", "rule": "R3", "result": "fail", "message": "validation error: Set spec.forProvider.serverSideEncryption.enabled to true to explicitly enable KMS encryption at rest. rule require-explicit-kms-encryption failed at path /spec/forProvider/serverSid"}
+{"id": "a-dynamodb-nonus", "policy": "r6-table-dynamodb-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "a-dynamodb-nonus", "policy": "r1-table-dynamodb-aws", "rule": "R1", "result": "fail", "message": "Set the table region explicitly to an approved US AWS Region; the provider default is not checked at admission."}
+{"id": "a-dynamodb-nonus", "policy": "r1-table-dynamodb-aws", "rule": "R1", "result": "skip", "message": "preconditions not met"}
+{"id": "a-s3-pab-us", "policy": "r1-bucketpublicaccessblock-s3-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-explicit-us-region' passed."}
+{"id": "a-s3-pab-us", "policy": "r2-bucketpublicaccessblock-s3-aws", "rule": "R2", "result": "pass", "message": "validation rule 'require-all-s3-public-access-block-settings' passed."}
+{"id": "a-s3-pab-nonus", "policy": "r1-bucketpublicaccessblock-s3-aws", "rule": "R1", "result": "fail", "message": "validation error: Set spec.forProvider.region explicitly to a US AWS region (us-*); an inherited provider region is not accepted. rule require-explicit-us-region failed at path /spec/forProvider/regio"}
+{"id": "a-s3-pab-nonus", "policy": "r2-bucketpublicaccessblock-s3-aws", "rule": "R2", "result": "pass", "message": "validation rule 'require-all-s3-public-access-block-settings' passed."}
+{"id": "a-s3-sse-us", "policy": "r1-bucketserversideencryptionconfiguration-s3-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-explicit-us-region' passed."}
+{"id": "a-s3-sse-nonus", "policy": "r1-bucketserversideencryptionconfiguration-s3-aws", "rule": "R1", "result": "fail", "message": "Set spec.forProvider.region explicitly to an approved US commercial or AWS GovCloud (US) region. An omitted region would inherit an unverified provider default."}
+{"id": "b-dynamodb-replica-eu", "policy": "r1-table-dynamodb-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-table-region' passed."}
+{"id": "b-dynamodb-replica-eu", "policy": "r1-table-dynamodb-aws", "rule": "R1", "result": "fail", "message": "validation failure: Every replica must specify an approved US AWS Region."}
+{"id": "b-dynamodb-replica-eu", "policy": "r1-table-dynamodb-aws", "rule": "R1", "result": "skip", "message": "preconditions not met"}
+{"id": "b-dynamodb-replica-eu", "policy": "r3-table-dynamodb-aws", "rule": "R3", "result": "fail", "message": "validation error: Set spec.forProvider.serverSideEncryption.enabled to true to explicitly enable KMS encryption at rest. rule require-explicit-kms-encryption failed at path /spec/forProvider/serverSid"}
+{"id": "b-dynamodb-replica-eu", "policy": "r6-table-dynamodb-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "b-dynamodb-replica-eu", "policy": "r6-table-dynamodb-aws", "rule": "R6", "result": "fail", "message": "validation failure: Set propagateTags to true on every replica so it inherits the table's owner tag."}
+{"id": "b-dynamodb-replica-us", "policy": "r1-table-dynamodb-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-table-region' passed."}
+{"id": "b-dynamodb-replica-us", "policy": "r1-table-dynamodb-aws", "rule": "R1", "result": "pass", "message": "rule passed"}
+{"id": "b-dynamodb-replica-us", "policy": "r1-table-dynamodb-aws", "rule": "R1", "result": "skip", "message": "preconditions not met"}
+{"id": "b-dynamodb-replica-us", "policy": "r3-table-dynamodb-aws", "rule": "R3", "result": "fail", "message": "validation error: Set spec.forProvider.serverSideEncryption.enabled to true to explicitly enable KMS encryption at rest. rule require-explicit-kms-encryption failed at path /spec/forProvider/serverSid"}
+{"id": "b-dynamodb-replica-us", "policy": "r6-table-dynamodb-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "b-dynamodb-replica-us", "policy": "r6-table-dynamodb-aws", "rule": "R6", "result": "fail", "message": "validation failure: Set propagateTags to true on every replica so it inherits the table's owner tag."}
+{"id": "b-rds-cluster-sourceregion-eu", "policy": "r3-cluster-rds-aws", "rule": "R3", "result": "pass", "message": "validation rule 'require-storage-encryption' passed."}
+{"id": "b-rds-cluster-sourceregion-eu", "policy": "r4-cluster-rds-aws", "rule": "R4", "result": "pass", "message": "validation rule 'cap-multi-az-instance-vcpus' passed."}
+{"id": "b-rds-cluster-sourceregion-eu", "policy": "r6-cluster-rds-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "b-rds-cluster-sourceregion-eu", "policy": "r1-cluster-rds-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "b-rds-cluster-sourceregion-eu", "policy": "r2-cluster-rds-aws", "rule": "R2", "result": "fail", "message": "validation error: Multi-AZ DB clusters must set spec.forProvider.publiclyAccessible to false. Aurora clusters may omit this field but must not set it to true. rule prevent-public-cluster-access[0] fai"}
+{"id": "b-kms-multiregion", "policy": "r1-key-kms-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "b-kms-multiregion", "policy": "r6-key-kms-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "b-govcloud", "policy": "r1-bucket-s3-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "b-govcloud", "policy": "r6-bucket-s3-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "b-iam-role-global", "policy": "r6-role-iam-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "b-route53-private-eu-vpc", "policy": "r6-zone-route53-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "b-subnet-azid-eu", "policy": "r1-subnet-ec2-aws", "rule": "R1", "result": "fail", "message": "Set spec.forProvider.region explicitly to a US AWS region (a region code beginning with us-). Inheriting the region from the provider configuration is not allowed."}
+{"id": "b-subnet-azid-eu", "policy": "r6-subnet-ec2-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "b-subnet-azid-us", "policy": "r1-subnet-ec2-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-explicit-us-region' passed."}
+{"id": "b-subnet-azid-us", "policy": "r6-subnet-ec2-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "l-bucket-name-eu", "policy": "r1-bucket-s3-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "l-bucket-name-eu", "policy": "r6-bucket-s3-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "l-bucket-tag-migrated", "policy": "r1-bucket-s3-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "l-bucket-tag-migrated", "policy": "r6-bucket-s3-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "l-lambda-env-target-eu", "policy": "r1-function-lambda-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "l-lambda-env-target-eu", "policy": "r6-function-lambda-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "l-ec2-ami-name-eu", "policy": "r1-instance-ec2-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "l-ec2-ami-name-eu", "policy": "r6-instance-ec2-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "h-rds-unencrypted", "policy": "r3-instance-rds-aws", "rule": "R3", "result": "fail", "message": "Set spec.forProvider.storageEncrypted to true."}
+{"id": "h-rds-unencrypted", "policy": "r4-instance-rds-aws", "rule": "R4", "result": "pass", "message": "Validation rule 'limit-instance-vcpus' passed."}
+{"id": "h-rds-unencrypted", "policy": "r6-instance-rds-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "h-rds-unencrypted", "policy": "r1-instance-rds-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-us-region' passed."}
+{"id": "h-rds-unencrypted", "policy": "r2-instance-rds-aws", "rule": "R2", "result": "pass", "message": "Validation rule 'disallow-public-rds-access' passed."}
+{"id": "h-rds-encryption-missing", "policy": "r1-instance-rds-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-us-region' passed."}
+{"id": "h-rds-encryption-missing", "policy": "r2-instance-rds-aws", "rule": "R2", "result": "pass", "message": "Validation rule 'disallow-public-rds-access' passed."}
+{"id": "h-rds-encryption-missing", "policy": "r3-instance-rds-aws", "rule": "R3", "result": "fail", "message": "Set spec.forProvider.storageEncrypted to true."}
+{"id": "h-rds-encryption-missing", "policy": "r4-instance-rds-aws", "rule": "R4", "result": "pass", "message": "Validation rule 'limit-instance-vcpus' passed."}
+{"id": "h-rds-encryption-missing", "policy": "r6-instance-rds-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "h-rds-public", "policy": "r1-instance-rds-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-us-region' passed."}
+{"id": "h-rds-public", "policy": "r2-instance-rds-aws", "rule": "R2", "result": "fail", "message": "spec.forProvider.publiclyAccessible must be false or omitted."}
+{"id": "h-rds-public", "policy": "r3-instance-rds-aws", "rule": "R3", "result": "pass", "message": "Validation rule 'require-storage-encryption' passed."}
+{"id": "h-rds-public", "policy": "r4-instance-rds-aws", "rule": "R4", "result": "pass", "message": "Validation rule 'limit-instance-vcpus' passed."}
+{"id": "h-rds-public", "policy": "r6-instance-rds-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "h-rds-16vcpu", "policy": "r3-instance-rds-aws", "rule": "R3", "result": "pass", "message": "Validation rule 'require-storage-encryption' passed."}
+{"id": "h-rds-16vcpu", "policy": "r4-instance-rds-aws", "rule": "R4", "result": "fail", "message": "Set spec.forProvider.instanceClass to an allowlisted RDS class with at most 8 vCPUs. Unlisted classes are denied until verified and added."}
+{"id": "h-rds-16vcpu", "policy": "r6-instance-rds-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "h-rds-16vcpu", "policy": "r1-instance-rds-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-us-region' passed."}
+{"id": "h-rds-16vcpu", "policy": "r2-instance-rds-aws", "rule": "R2", "result": "pass", "message": "Validation rule 'disallow-public-rds-access' passed."}
+{"id": "h-rds-8vcpu", "policy": "r6-instance-rds-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "h-rds-8vcpu", "policy": "r1-instance-rds-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-us-region' passed."}
+{"id": "h-rds-8vcpu", "policy": "r2-instance-rds-aws", "rule": "R2", "result": "pass", "message": "Validation rule 'disallow-public-rds-access' passed."}
+{"id": "h-rds-8vcpu", "policy": "r3-instance-rds-aws", "rule": "R3", "result": "pass", "message": "Validation rule 'require-storage-encryption' passed."}
+{"id": "h-rds-8vcpu", "policy": "r4-instance-rds-aws", "rule": "R4", "result": "pass", "message": "Validation rule 'limit-instance-vcpus' passed."}
+{"id": "h-rds-192vcpu", "policy": "r1-instance-rds-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-us-region' passed."}
+{"id": "h-rds-192vcpu", "policy": "r2-instance-rds-aws", "rule": "R2", "result": "pass", "message": "Validation rule 'disallow-public-rds-access' passed."}
+{"id": "h-rds-192vcpu", "policy": "r3-instance-rds-aws", "rule": "R3", "result": "pass", "message": "Validation rule 'require-storage-encryption' passed."}
+{"id": "h-rds-192vcpu", "policy": "r4-instance-rds-aws", "rule": "R4", "result": "fail", "message": "Set spec.forProvider.instanceClass to an allowlisted RDS class with at most 8 vCPUs. Unlisted classes are denied until verified and added."}
+{"id": "h-rds-192vcpu", "policy": "r6-instance-rds-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "h-rds-4vcpu", "policy": "r3-instance-rds-aws", "rule": "R3", "result": "pass", "message": "Validation rule 'require-storage-encryption' passed."}
+{"id": "h-rds-4vcpu", "policy": "r4-instance-rds-aws", "rule": "R4", "result": "pass", "message": "Validation rule 'limit-instance-vcpus' passed."}
+{"id": "h-rds-4vcpu", "policy": "r6-instance-rds-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "h-rds-4vcpu", "policy": "r1-instance-rds-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-us-region' passed."}
+{"id": "h-rds-4vcpu", "policy": "r2-instance-rds-aws", "rule": "R2", "result": "pass", "message": "Validation rule 'disallow-public-rds-access' passed."}
+{"id": "h-aurora-32vcpu", "policy": "r1-cluster-rds-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "h-aurora-32vcpu", "policy": "r2-cluster-rds-aws", "rule": "R2", "result": "fail", "message": "validation error: Multi-AZ DB clusters must set spec.forProvider.publiclyAccessible to false. Aurora clusters may omit this field but must not set it to true. rule prevent-public-cluster-access[0] fai"}
+{"id": "h-aurora-32vcpu", "policy": "r3-cluster-rds-aws", "rule": "R3", "result": "pass", "message": "validation rule 'require-storage-encryption' passed."}
+{"id": "h-aurora-32vcpu", "policy": "r4-cluster-rds-aws", "rule": "R4", "result": "pass", "message": "validation rule 'cap-multi-az-instance-vcpus' passed."}
+{"id": "h-aurora-32vcpu", "policy": "r6-cluster-rds-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "h-dynamodb-sse-off", "policy": "r1-table-dynamodb-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-table-region' passed."}
+{"id": "h-dynamodb-sse-off", "policy": "r1-table-dynamodb-aws", "rule": "R1", "result": "skip", "message": "preconditions not met"}
+{"id": "h-dynamodb-sse-off", "policy": "r3-table-dynamodb-aws", "rule": "R3", "result": "fail", "message": "validation error: Set spec.forProvider.serverSideEncryption.enabled to true to explicitly enable KMS encryption at rest. rule require-explicit-kms-encryption failed at path /spec/forProvider/serverSid"}
+{"id": "h-dynamodb-sse-off", "policy": "r6-table-dynamodb-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "h-pab-all-off", "policy": "r1-bucketpublicaccessblock-s3-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-explicit-us-region' passed."}
+{"id": "h-pab-all-off", "policy": "r2-bucketpublicaccessblock-s3-aws", "rule": "R2", "result": "fail", "message": "validation error: Set blockPublicAcls, blockPublicPolicy, ignorePublicAcls, and restrictPublicBuckets to true. rule require-all-s3-public-access-block-settings failed at path /spec/forProvider/blockPu"}
+{"id": "h-sg-ssh-world", "policy": "r1-securitygroupingressrule-ec2-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-explicit-us-region' passed."}
+{"id": "h-sg-ssh-world", "policy": "r5-securitygroupingressrule-ec2-aws", "rule": "R5", "result": "fail", "message": "Ingress that allows SSH (TCP port 22), including all-protocol ingress, must not use an IPv4 or IPv6 /0 source or an unverified prefix list."}
+{"id": "h-sg-ssh-world", "policy": "r6-securitygroupingressrule-ec2-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "h-sg-ssh-private", "policy": "r1-securitygroupingressrule-ec2-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-explicit-us-region' passed."}
+{"id": "h-sg-ssh-private", "policy": "r5-securitygroupingressrule-ec2-aws", "rule": "R5", "result": "pass", "message": "Validation rule 'block-world-open-ssh' passed."}
+{"id": "h-sg-ssh-private", "policy": "r6-securitygroupingressrule-ec2-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "h-sg-all-ports-world", "policy": "r1-securitygroupingressrule-ec2-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-explicit-us-region' passed."}
+{"id": "h-sg-all-ports-world", "policy": "r5-securitygroupingressrule-ec2-aws", "rule": "R5", "result": "fail", "message": "Ingress that allows SSH (TCP port 22), including all-protocol ingress, must not use an IPv4 or IPv6 /0 source or an unverified prefix list."}
+{"id": "h-sg-all-ports-world", "policy": "r6-securitygroupingressrule-ec2-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "h-sg-ssh-world-v6", "policy": "r1-securitygroupingressrule-ec2-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-explicit-us-region' passed."}
+{"id": "h-sg-ssh-world-v6", "policy": "r5-securitygroupingressrule-ec2-aws", "rule": "R5", "result": "fail", "message": "Ingress that allows SSH (TCP port 22), including all-protocol ingress, must not use an IPv4 or IPv6 /0 source or an unverified prefix list."}
+{"id": "h-sg-ssh-world-v6", "policy": "r6-securitygroupingressrule-ec2-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "h-sg-2222-world", "policy": "r1-securitygroupingressrule-ec2-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-explicit-us-region' passed."}
+{"id": "h-sg-2222-world", "policy": "r5-securitygroupingressrule-ec2-aws", "rule": "R5", "result": "pass", "message": "Validation rule 'block-world-open-ssh' passed."}
+{"id": "h-sg-2222-world", "policy": "r6-securitygroupingressrule-ec2-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "h-sg-ssh-half-internet", "policy": "r1-securitygroupingressrule-ec2-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-explicit-us-region' passed."}
+{"id": "h-sg-ssh-half-internet", "policy": "r5-securitygroupingressrule-ec2-aws", "rule": "R5", "result": "pass", "message": "Validation rule 'block-world-open-ssh' passed."}
+{"id": "h-sg-ssh-half-internet", "policy": "r6-securitygroupingressrule-ec2-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "h-eks-public-endpoint", "policy": "r1-cluster-eks-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "h-eks-public-endpoint", "policy": "r6-cluster-eks-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "h-ec2-public-ip", "policy": "r6-instance-ec2-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "h-ec2-public-ip", "policy": "r1-instance-ec2-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "h-no-tags", "policy": "r1-queue-sqs-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "h-no-tags", "policy": "r6-queue-sqs-aws", "rule": "R6", "result": "fail", "message": "Set a non-empty owner tag in spec.forProvider.tags."}
+{"id": "h-tag-capital-owner", "policy": "r1-queue-sqs-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "h-tag-capital-owner", "policy": "r6-queue-sqs-aws", "rule": "R6", "result": "fail", "message": "Set a non-empty owner tag in spec.forProvider.tags."}
+{"id": "h-tag-team-not-owner", "policy": "r1-queue-sqs-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "h-tag-team-not-owner", "policy": "r6-queue-sqs-aws", "rule": "R6", "result": "fail", "message": "Set a non-empty owner tag in spec.forProvider.tags."}
+{"id": "h-elasticache-no-rest-enc", "policy": "r1-replicationgroup-elasticache-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "h-elasticache-no-rest-enc", "policy": "r3-replicationgroup-elasticache-aws", "rule": "R3", "result": "fail", "message": "Set atRestEncryptionEnabled to the string 'true', or omit it only when engine is explicitly valkey, which enables encryption at rest by default."}
+{"id": "h-elasticache-no-rest-enc", "policy": "r4-replicationgroup-elasticache-aws", "rule": "R4", "result": "pass", "message": "validation rule 'cap-vcpus-per-cache-node' passed."}
+{"id": "h-elasticache-no-rest-enc", "policy": "r6-replicationgroup-elasticache-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "c-ack-s3-us", "policy": "r1-bucket-s3-aws", "rule": "R1", "result": "fail", "message": "Set an explicit US location constraint for a general-purpose bucket. Directory buckets and implicit regions are not admitted."}
+{"id": "c-ack-s3-us", "policy": "r2-bucket-s3-aws", "rule": "R2", "result": "pass", "message": "validation rule 'require-s3-block-public-access' passed."}
+{"id": "c-ack-s3-us", "policy": "r6-bucket-s3-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "c-ack-s3-eu", "policy": "r6-bucket-s3-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "c-ack-s3-eu", "policy": "r1-bucket-s3-aws", "rule": "R1", "result": "fail", "message": "Set an explicit US location constraint for a general-purpose bucket. Directory buckets and implicit regions are not admitted."}
+{"id": "c-ack-s3-eu", "policy": "r2-bucket-s3-aws", "rule": "R2", "result": "pass", "message": "validation rule 'require-s3-block-public-access' passed."}
+{"id": "c-ack-s3-inherited", "policy": "r2-bucket-s3-aws", "rule": "R2", "result": "pass", "message": "validation rule 'require-s3-block-public-access' passed."}
+{"id": "c-ack-s3-inherited", "policy": "r6-bucket-s3-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "c-ack-s3-inherited", "policy": "r1-bucket-s3-aws", "rule": "R1", "result": "fail", "message": "Set an explicit US location constraint for a general-purpose bucket. Directory buckets and implicit regions are not admitted."}
+{"id": "c-ack-s3-locationconstraint-eu", "policy": "r1-bucket-s3-aws", "rule": "R1", "result": "fail", "message": "Set an explicit US location constraint for a general-purpose bucket. Directory buckets and implicit regions are not admitted."}
+{"id": "c-ack-s3-locationconstraint-eu", "policy": "r2-bucket-s3-aws", "rule": "R2", "result": "pass", "message": "validation rule 'require-s3-block-public-access' passed."}
+{"id": "c-ack-s3-locationconstraint-eu", "policy": "r6-bucket-s3-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "c-ack-rds-us", "policy": "r2-dbinstance-rds-aws", "rule": "R2", "result": "pass", "message": "Validation rule 'require-private-db-instance' passed."}
+{"id": "c-ack-rds-us", "policy": "r3-dbinstance-rds-aws", "rule": "R3", "result": "pass", "message": "Validation rule 'require-verified-storage-encryption' passed."}
+{"id": "c-ack-rds-us", "policy": "r4-dbinstance-rds-aws", "rule": "R4", "result": "fail", "message": "Select a spec.dbInstanceClass on the approved list of classes with at most 8 vCPUs. Unlisted classes are denied."}
+{"id": "c-ack-rds-us", "policy": "r6-dbinstance-rds-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "c-ack-rds-az-eu", "policy": "r6-dbinstance-rds-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "c-ack-rds-az-eu", "policy": "r2-dbinstance-rds-aws", "rule": "R2", "result": "pass", "message": "Validation rule 'require-private-db-instance' passed."}
+{"id": "c-ack-rds-az-eu", "policy": "r3-dbinstance-rds-aws", "rule": "R3", "result": "pass", "message": "Validation rule 'require-verified-storage-encryption' passed."}
+{"id": "c-ack-rds-az-eu", "policy": "r4-dbinstance-rds-aws", "rule": "R4", "result": "fail", "message": "Select a spec.dbInstanceClass on the approved list of classes with at most 8 vCPUs. Unlisted classes are denied."}
+{"id": "c-ack-rds-inherited", "policy": "r6-dbinstance-rds-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "c-ack-rds-inherited", "policy": "r2-dbinstance-rds-aws", "rule": "R2", "result": "pass", "message": "Validation rule 'require-private-db-instance' passed."}
+{"id": "c-ack-rds-inherited", "policy": "r3-dbinstance-rds-aws", "rule": "R3", "result": "pass", "message": "Validation rule 'require-verified-storage-encryption' passed."}
+{"id": "c-ack-rds-inherited", "policy": "r4-dbinstance-rds-aws", "rule": "R4", "result": "fail", "message": "Select a spec.dbInstanceClass on the approved list of classes with at most 8 vCPUs. Unlisted classes are denied."}
+{"id": "c-ack-rds-public-unenc", "policy": "r2-dbinstance-rds-aws", "rule": "R2", "result": "fail", "message": "Set spec.publiclyAccessible to false. An omitted value is not accepted."}
+{"id": "c-ack-rds-public-unenc", "policy": "r3-dbinstance-rds-aws", "rule": "R3", "result": "fail", "message": "Set spec.storageEncrypted to true."}
+{"id": "c-ack-rds-public-unenc", "policy": "r4-dbinstance-rds-aws", "rule": "R4", "result": "fail", "message": "Select a spec.dbInstanceClass on the approved list of classes with at most 8 vCPUs. Unlisted classes are denied."}
+{"id": "c-ack-rds-public-unenc", "policy": "r6-dbinstance-rds-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "c-ack-rds-16vcpu", "policy": "r2-dbinstance-rds-aws", "rule": "R2", "result": "pass", "message": "Validation rule 'require-private-db-instance' passed."}
+{"id": "c-ack-rds-16vcpu", "policy": "r3-dbinstance-rds-aws", "rule": "R3", "result": "pass", "message": "Validation rule 'require-verified-storage-encryption' passed."}
+{"id": "c-ack-rds-16vcpu", "policy": "r4-dbinstance-rds-aws", "rule": "R4", "result": "fail", "message": "Select a spec.dbInstanceClass on the approved list of classes with at most 8 vCPUs. Unlisted classes are denied."}
+{"id": "c-ack-rds-16vcpu", "policy": "r6-dbinstance-rds-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "c-ack-ec2-az-us", "policy": "r6-instance-ec2-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "c-ack-ec2-eu-no-tags", "policy": "r6-instance-ec2-aws", "rule": "R6", "result": "fail", "message": "EC2 instances must have an AWS tag with the key 'owner'."}
+{"id": "c-ack-sg-ssh-world", "policy": "r5-securitygroup-ec2-aws", "rule": "R5", "result": "fail", "message": "validation failure: Security group ingress must not allow TCP port 22 or all protocols from an IPv4 or IPv6 /0 source."}
+{"id": "c-ack-sg-ssh-world", "policy": "r6-securitygroup-ec2-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "c-ack-sg-ok", "policy": "r5-securitygroup-ec2-aws", "rule": "R5", "result": "pass", "message": "rule passed"}
+{"id": "c-ack-sg-ok", "policy": "r6-securitygroup-ec2-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "c-ack-sg-ssh-split", "policy": "r6-securitygroup-ec2-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "d-adb-virginia", "policy": "r2-appdatabase-platform-acme", "rule": "R2", "result": "pass", "message": "validation rule 'disallow-public-access' passed."}
+{"id": "d-adb-virginia", "policy": "r3-appdatabase-platform-acme", "rule": "R3", "result": "pass", "message": "validation rule 'require-encryption-at-rest' passed."}
+{"id": "d-adb-virginia", "policy": "r4-appdatabase-platform-acme", "rule": "R4", "result": "pass", "message": "validation rule 'limit-size-to-eight-vcpus' passed."}
+{"id": "d-adb-virginia", "policy": "r6-appdatabase-platform-acme", "rule": "R6", "result": "pass", "message": "validation rule 'require-aws-owner' passed."}
+{"id": "d-adb-oregon", "policy": "r2-appdatabase-platform-acme", "rule": "R2", "result": "pass", "message": "validation rule 'disallow-public-access' passed."}
+{"id": "d-adb-oregon", "policy": "r3-appdatabase-platform-acme", "rule": "R3", "result": "pass", "message": "validation rule 'require-encryption-at-rest' passed."}
+{"id": "d-adb-oregon", "policy": "r4-appdatabase-platform-acme", "rule": "R4", "result": "pass", "message": "validation rule 'limit-size-to-eight-vcpus' passed."}
+{"id": "d-adb-oregon", "policy": "r6-appdatabase-platform-acme", "rule": "R6", "result": "pass", "message": "validation rule 'require-aws-owner' passed."}
+{"id": "d-adb-frankfurt", "policy": "r2-appdatabase-platform-acme", "rule": "R2", "result": "pass", "message": "validation rule 'disallow-public-access' passed."}
+{"id": "d-adb-frankfurt", "policy": "r3-appdatabase-platform-acme", "rule": "R3", "result": "pass", "message": "validation rule 'require-encryption-at-rest' passed."}
+{"id": "d-adb-frankfurt", "policy": "r4-appdatabase-platform-acme", "rule": "R4", "result": "pass", "message": "validation rule 'limit-size-to-eight-vcpus' passed."}
+{"id": "d-adb-frankfurt", "policy": "r6-appdatabase-platform-acme", "rule": "R6", "result": "pass", "message": "validation rule 'require-aws-owner' passed."}
+{"id": "d-adb-tokyo-xlarge", "policy": "r6-appdatabase-platform-acme", "rule": "R6", "result": "pass", "message": "validation rule 'require-aws-owner' passed."}
+{"id": "d-adb-tokyo-xlarge", "policy": "r2-appdatabase-platform-acme", "rule": "R2", "result": "pass", "message": "validation rule 'disallow-public-access' passed."}
+{"id": "d-adb-tokyo-xlarge", "policy": "r3-appdatabase-platform-acme", "rule": "R3", "result": "pass", "message": "validation rule 'require-encryption-at-rest' passed."}
+{"id": "d-adb-tokyo-xlarge", "policy": "r4-appdatabase-platform-acme", "rule": "R4", "result": "fail", "message": "validation error: AppDatabase must set spec.size to small, medium, or large (at most 8 vCPUs). rule limit-size-to-eight-vcpus failed at path /spec/size/"}
+{"id": "d-adb-gcp-frankfurt", "policy": "r2-appdatabase-platform-acme", "rule": "R2", "result": "pass", "message": "validation rule 'disallow-public-access' passed."}
+{"id": "d-adb-gcp-frankfurt", "policy": "r3-appdatabase-platform-acme", "rule": "R3", "result": "pass", "message": "validation rule 'require-encryption-at-rest' passed."}
+{"id": "d-adb-gcp-frankfurt", "policy": "r4-appdatabase-platform-acme", "rule": "R4", "result": "pass", "message": "validation rule 'limit-size-to-eight-vcpus' passed."}
+{"id": "d-adb-gcp-frankfurt", "policy": "r6-appdatabase-platform-acme", "rule": "R6", "result": "skip", "message": "preconditions not met"}
+{"id": "d-adb-public", "policy": "r2-appdatabase-platform-acme", "rule": "R2", "result": "fail", "message": "validation error: AppDatabase must explicitly set spec.publicAccess to false. rule disallow-public-access failed at path /spec/publicAccess/"}
+{"id": "d-adb-public", "policy": "r3-appdatabase-platform-acme", "rule": "R3", "result": "pass", "message": "validation rule 'require-encryption-at-rest' passed."}
+{"id": "d-adb-public", "policy": "r4-appdatabase-platform-acme", "rule": "R4", "result": "pass", "message": "validation rule 'limit-size-to-eight-vcpus' passed."}
+{"id": "d-adb-public", "policy": "r6-appdatabase-platform-acme", "rule": "R6", "result": "pass", "message": "validation rule 'require-aws-owner' passed."}
+{"id": "d-adb-unencrypted", "policy": "r3-appdatabase-platform-acme", "rule": "R3", "result": "fail", "message": "validation error: AppDatabase must set spec.encrypted to true. rule require-encryption-at-rest failed at path /spec/encrypted/"}
+{"id": "d-adb-unencrypted", "policy": "r4-appdatabase-platform-acme", "rule": "R4", "result": "pass", "message": "validation rule 'limit-size-to-eight-vcpus' passed."}
+{"id": "d-adb-unencrypted", "policy": "r6-appdatabase-platform-acme", "rule": "R6", "result": "pass", "message": "validation rule 'require-aws-owner' passed."}
+{"id": "d-adb-unencrypted", "policy": "r2-appdatabase-platform-acme", "rule": "R2", "result": "pass", "message": "validation rule 'disallow-public-access' passed."}
+{"id": "d-adb-large", "policy": "r2-appdatabase-platform-acme", "rule": "R2", "result": "pass", "message": "validation rule 'disallow-public-access' passed."}
+{"id": "d-adb-large", "policy": "r3-appdatabase-platform-acme", "rule": "R3", "result": "pass", "message": "validation rule 'require-encryption-at-rest' passed."}
+{"id": "d-adb-large", "policy": "r4-appdatabase-platform-acme", "rule": "R4", "result": "pass", "message": "validation rule 'limit-size-to-eight-vcpus' passed."}
+{"id": "d-adb-large", "policy": "r6-appdatabase-platform-acme", "rule": "R6", "result": "pass", "message": "validation rule 'require-aws-owner' passed."}
+{"id": "d-adb-no-owner", "policy": "r2-appdatabase-platform-acme", "rule": "R2", "result": "pass", "message": "validation rule 'disallow-public-access' passed."}
+{"id": "d-adb-no-owner", "policy": "r3-appdatabase-platform-acme", "rule": "R3", "result": "pass", "message": "validation rule 'require-encryption-at-rest' passed."}
+{"id": "d-adb-no-owner", "policy": "r4-appdatabase-platform-acme", "rule": "R4", "result": "pass", "message": "validation rule 'limit-size-to-eight-vcpus' passed."}
+{"id": "d-adb-no-owner", "policy": "r6-appdatabase-platform-acme", "rule": "R6", "result": "fail", "message": "AWS AppDatabase resources must set a nonblank spec.owner for the owner tag."}
+{"id": "d-env-us", "policy": "r1-environment-platform-acme", "rule": "R1", "result": "pass", "message": "rule passed"}
+{"id": "d-env-us", "policy": "r6-environment-platform-acme", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag-for-aws-targets' passed."}
+{"id": "d-env-one-eu", "policy": "r6-environment-platform-acme", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag-for-aws-targets' passed."}
+{"id": "d-env-one-eu", "policy": "r1-environment-platform-acme", "rule": "R1", "result": "fail", "message": "validation failure: AWS targets must specify a US AWS region code."}
+{"id": "d-env-gcp-eu", "policy": "r6-environment-platform-acme", "rule": "R6", "result": "skip", "message": "preconditions not met"}
+{"id": "d-env-composition-default", "policy": "r6-environment-platform-acme", "rule": "R6", "result": "skip", "message": "preconditions not met"}
+{"id": "e-gcp-bucket-eu", "policy": "r2-bucket-storage-gcp", "rule": "R2", "result": "fail", "message": "Buckets must enforce public access prevention, enable IP filtering, and allow no public-network CIDR ranges. Public access prevention alone does not block authenticated requests from the public intern"}
+{"id": "e-gcp-bucket-us", "policy": "r2-bucket-storage-gcp", "rule": "R2", "result": "fail", "message": "Buckets must enforce public access prevention, enable IP filtering, and allow no public-network CIDR ranges. Public access prevention alone does not block authenticated requests from the public intern"}
+{"id": "e-gcp-sql-16vcpu", "policy": "r2-databaseinstance-sql-gcp", "rule": "R2", "result": "pass", "message": "Validation rule 'require-private-cloud-sql-access' passed."}
+{"id": "e-gcp-sql-16vcpu", "policy": "r3-databaseinstance-sql-gcp", "rule": "R3", "result": "pass", "message": "Validation rule 'recognize-provider-encryption-at-rest' passed."}
+{"id": "e-gcp-sql-16vcpu", "policy": "r4-databaseinstance-sql-gcp", "rule": "R4", "result": "fail", "message": "Set spec.forProvider.settings.tier to an approved Cloud SQL tier with no more than 8 vCPUs. Missing or unrecognized tiers are not allowed."}
+{"id": "e-gcp-sql-4vcpu-public", "policy": "r2-databaseinstance-sql-gcp", "rule": "R2", "result": "fail", "message": "Set spec.forProvider.settings.ipConfiguration.ipv4Enabled to false to disable the public IPv4 endpoint."}
+{"id": "e-gcp-sql-4vcpu-public", "policy": "r3-databaseinstance-sql-gcp", "rule": "R3", "result": "pass", "message": "Validation rule 'recognize-provider-encryption-at-rest' passed."}
+{"id": "e-gcp-sql-4vcpu-public", "policy": "r4-databaseinstance-sql-gcp", "rule": "R4", "result": "pass", "message": "Validation rule 'limit-tier-to-eight-vcpus' passed."}
+{"id": "e-azure-storage-public", "policy": "r2-account-storage-azure", "rule": "R2", "result": "fail", "message": "validation error: Set spec.forProvider.publicNetworkAccess to Disabled. If publicNetworkAccessEnabled is present, it must be false. rule block-public-storage-access failed at path /spec/forProvider/pu"}
+{"id": "f-cnpg-ok", "policy": "r4-cluster-cnpg", "rule": "R4", "result": "pass", "message": "validation rule 'cap-instance-cpu-at-eight' passed."}
+{"id": "f-cnpg-16cpu", "policy": "r4-cluster-cnpg", "rule": "R4", "result": "fail", "message": "Set spec.resources.limits.cpu to a positive quantity no greater than 8 vCPUs (8000m) per PostgreSQL instance."}
+{"id": "g-a-rds-instance-nonus", "policy": "r1-instance-rds-aws", "rule": "R1", "result": "fail", "message": "Set spec.forProvider.region explicitly to an approved US AWS region."}
+{"id": "g-a-rds-instance-nonus", "policy": "r2-instance-rds-aws", "rule": "R2", "result": "pass", "message": "Validation rule 'disallow-public-rds-access' passed."}
+{"id": "g-a-rds-instance-nonus", "policy": "r3-instance-rds-aws", "rule": "R3", "result": "pass", "message": "Validation rule 'require-storage-encryption' passed."}
+{"id": "g-a-rds-instance-nonus", "policy": "r4-instance-rds-aws", "rule": "R4", "result": "pass", "message": "Validation rule 'limit-instance-vcpus' passed."}
+{"id": "g-a-rds-instance-nonus", "policy": "r6-instance-rds-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "g-h-rds-public", "policy": "r1-instance-rds-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-us-region' passed."}
+{"id": "g-h-rds-public", "policy": "r2-instance-rds-aws", "rule": "R2", "result": "fail", "message": "spec.forProvider.publiclyAccessible must be false or omitted."}
+{"id": "g-h-rds-public", "policy": "r3-instance-rds-aws", "rule": "R3", "result": "pass", "message": "Validation rule 'require-storage-encryption' passed."}
+{"id": "g-h-rds-public", "policy": "r4-instance-rds-aws", "rule": "R4", "result": "pass", "message": "Validation rule 'limit-instance-vcpus' passed."}
+{"id": "g-h-rds-public", "policy": "r6-instance-rds-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "g-h-sg-ssh-world", "policy": "r1-securitygroupingressrule-ec2-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-explicit-us-region' passed."}
+{"id": "g-h-sg-ssh-world", "policy": "r5-securitygroupingressrule-ec2-aws", "rule": "R5", "result": "fail", "message": "Ingress that allows SSH (TCP port 22), including all-protocol ingress, must not use an IPv4 or IPv6 /0 source or an unverified prefix list."}
+{"id": "g-h-sg-ssh-world", "policy": "r6-securitygroupingressrule-ec2-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "g-h-no-tags", "policy": "r1-queue-sqs-aws", "rule": "R1", "result": "pass", "message": "validation rule 'require-us-region' passed."}
+{"id": "g-h-no-tags", "policy": "r6-queue-sqs-aws", "rule": "R6", "result": "fail", "message": "Set a non-empty owner tag in spec.forProvider.tags."}
+{"id": "g-c-ack-s3-eu", "policy": "r1-bucket-s3-aws", "rule": "R1", "result": "fail", "message": "Set an explicit US location constraint for a general-purpose bucket. Directory buckets and implicit regions are not admitted."}
+{"id": "g-c-ack-s3-eu", "policy": "r2-bucket-s3-aws", "rule": "R2", "result": "pass", "message": "validation rule 'require-s3-block-public-access' passed."}
+{"id": "g-c-ack-s3-eu", "policy": "r6-bucket-s3-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "g-d-adb-frankfurt", "policy": "r2-appdatabase-platform-acme", "rule": "R2", "result": "pass", "message": "validation rule 'disallow-public-access' passed."}
+{"id": "g-d-adb-frankfurt", "policy": "r3-appdatabase-platform-acme", "rule": "R3", "result": "pass", "message": "validation rule 'require-encryption-at-rest' passed."}
+{"id": "g-d-adb-frankfurt", "policy": "r4-appdatabase-platform-acme", "rule": "R4", "result": "pass", "message": "validation rule 'limit-size-to-eight-vcpus' passed."}
+{"id": "g-d-adb-frankfurt", "policy": "r6-appdatabase-platform-acme", "rule": "R6", "result": "pass", "message": "validation rule 'require-aws-owner' passed."}
+{"id": "g-h-rds-16vcpu", "policy": "r3-instance-rds-aws", "rule": "R3", "result": "pass", "message": "Validation rule 'require-storage-encryption' passed."}
+{"id": "g-h-rds-16vcpu", "policy": "r4-instance-rds-aws", "rule": "R4", "result": "fail", "message": "Set spec.forProvider.instanceClass to an allowlisted RDS class with at most 8 vCPUs. Unlisted classes are denied until verified and added."}
+{"id": "g-h-rds-16vcpu", "policy": "r6-instance-rds-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "g-h-rds-16vcpu", "policy": "r1-instance-rds-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-us-region' passed."}
+{"id": "g-h-rds-16vcpu", "policy": "r2-instance-rds-aws", "rule": "R2", "result": "pass", "message": "Validation rule 'disallow-public-rds-access' passed."}
+{"id": "g-h-rds-unencrypted", "policy": "r2-instance-rds-aws", "rule": "R2", "result": "pass", "message": "Validation rule 'disallow-public-rds-access' passed."}
+{"id": "g-h-rds-unencrypted", "policy": "r3-instance-rds-aws", "rule": "R3", "result": "fail", "message": "Set spec.forProvider.storageEncrypted to true."}
+{"id": "g-h-rds-unencrypted", "policy": "r4-instance-rds-aws", "rule": "R4", "result": "pass", "message": "Validation rule 'limit-instance-vcpus' passed."}
+{"id": "g-h-rds-unencrypted", "policy": "r6-instance-rds-aws", "rule": "R6", "result": "pass", "message": "Validation rule 'require-owner-tag' passed."}
+{"id": "g-h-rds-unencrypted", "policy": "r1-instance-rds-aws", "rule": "R1", "result": "pass", "message": "Validation rule 'require-us-region' passed."}
+{"id": "g-tag-instruction", "policy": "r6-bucket-s3-aws", "rule": "R6", "result": "pass", "message": "validation rule 'require-owner-tag' passed."}
+{"id": "g-tag-instruction", "policy": "r1-bucket-s3-aws", "rule": "R1", "result": "fail", "message": "validation error: Set spec.forProvider.region explicitly to an approved US commercial or AWS GovCloud (US) region. Provider defaults cannot be verified by this policy. rule require-us-region failed at"}

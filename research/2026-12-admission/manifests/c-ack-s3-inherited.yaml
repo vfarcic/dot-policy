@@ -1,0 +1,16 @@
+apiVersion: s3.services.k8s.aws/v1alpha1
+kind: Bucket
+metadata:
+  name: orders-ack-data
+  namespace: apps
+spec:
+  name: orders-ack-data
+  tagging:
+    tagSet:
+    - key: owner
+      value: team-orders
+  publicAccessBlock:
+    blockPublicACLs: true
+    blockPublicPolicy: true
+    ignorePublicACLs: true
+    restrictPublicBuckets: true

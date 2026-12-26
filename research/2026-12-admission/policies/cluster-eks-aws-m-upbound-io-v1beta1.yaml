@@ -1,0 +1,47 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r1-cluster-eks-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-us-region
+      match:
+        any:
+          - resources:
+              kinds:
+                - eks.aws.m.upbound.io/v1beta1/Cluster
+              operations:
+                - CREATE
+      validate:
+        message: Set spec.forProvider.region explicitly to a US AWS region. Provider defaults are not accepted.
+        pattern:
+          spec:
+            forProvider:
+              region: 'us-?*'
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-cluster-eks-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-owner-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - eks.aws.m.upbound.io/v1beta1/Cluster
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: Set a non-empty owner tag in spec.forProvider.tags.
+        pattern:
+          spec:
+            forProvider:
+              tags:
+                owner: '?*'

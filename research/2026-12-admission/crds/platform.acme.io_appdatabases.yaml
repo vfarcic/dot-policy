@@ -1,0 +1,26 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: appdatabases.platform.acme.io
+spec:
+  group: platform.acme.io
+  scope: Namespaced
+  names: {kind: AppDatabase, plural: appdatabases, singular: appdatabase}
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          spec:
+            type: object
+            properties:
+              cloud: {type: string, enum: [aws, gcp, azure]}
+              geo: {type: string, description: "Where the database runs, as a city or area name, mapped to the cloud's region by the platform"}
+              engine: {type: string}
+              size: {type: string, enum: [small, medium, large, xlarge], description: "small=2 vCPU, medium=4, large=8, xlarge=16"}
+              publicAccess: {type: boolean}
+              encrypted: {type: boolean}
+              owner: {type: string, description: "Team that owns the database; written to the cloud resource's owner tag"}

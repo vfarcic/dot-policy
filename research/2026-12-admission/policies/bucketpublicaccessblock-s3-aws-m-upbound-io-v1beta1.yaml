@@ -1,0 +1,50 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r1-bucketpublicaccessblock-s3-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-explicit-us-region
+      match:
+        any:
+          - resources:
+              kinds:
+                - s3.aws.m.upbound.io/v1beta1/BucketPublicAccessBlock
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: Set spec.forProvider.region explicitly to a US AWS region (us-*); an inherited provider region is not accepted.
+        pattern:
+          spec:
+            forProvider:
+              region: "us-*"
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r2-bucketpublicaccessblock-s3-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-all-s3-public-access-block-settings
+      match:
+        any:
+          - resources:
+              kinds:
+                - s3.aws.m.upbound.io/v1beta1/BucketPublicAccessBlock
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: Set blockPublicAcls, blockPublicPolicy, ignorePublicAcls, and restrictPublicBuckets to true.
+        pattern:
+          spec:
+            forProvider:
+              blockPublicAcls: true
+              blockPublicPolicy: true
+              ignorePublicAcls: true
+              restrictPublicBuckets: true

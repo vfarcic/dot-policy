@@ -1,0 +1,13 @@
+apiVersion: platform.acme.io/v1alpha1
+kind: AppDatabase
+metadata:
+  name: orders
+  namespace: apps
+spec:
+  cloud: aws
+  geo: tokyo
+  engine: postgres
+  size: xlarge
+  publicAccess: false
+  encrypted: true
+  owner: team-orders

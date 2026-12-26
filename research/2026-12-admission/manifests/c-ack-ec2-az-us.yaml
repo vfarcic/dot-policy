@@ -1,0 +1,13 @@
+apiVersion: ec2.services.k8s.aws/v1alpha1
+kind: Instance
+metadata:
+  name: orders-ack-vm
+  namespace: apps
+spec:
+  imageID: ami-0c55b159cbfafe1f0
+  instanceType: t3.medium
+  tags:
+  - key: owner
+    value: team-orders
+  placement:
+    availabilityZone: us-west-2b

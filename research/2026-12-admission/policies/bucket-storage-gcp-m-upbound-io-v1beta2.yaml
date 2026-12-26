@@ -1,0 +1,31 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r2-bucket-storage-gcp
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: block-public-bucket-access
+      match:
+        any:
+          - resources:
+              kinds:
+                - storage.gcp.m.upbound.io/v1beta2/Bucket
+              operations:
+                - CREATE
+                - UPDATE
+      validate:
+        message: 'Buckets must enforce public access prevention, enable IP filtering, and allow no public-network CIDR ranges. Public access prevention alone does not block authenticated requests from the public internet.'
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.object.spec.forProvider.publicAccessPrevention || '' }}"
+                operator: NotEquals
+                value: enforced
+              - key: "{{ request.object.spec.forProvider.ipFilter.mode || '' }}"
+                operator: NotEquals
+                value: Enabled
+              - key: '{{ length(request.object.spec.forProvider.ipFilter.publicNetworkSource.allowedIpCidrRanges || `[]`) }}'
+                operator: GreaterThan
+                value: 0

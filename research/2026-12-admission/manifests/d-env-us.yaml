@@ -1,0 +1,15 @@
+apiVersion: platform.acme.io/v1alpha1
+kind: Environment
+metadata:
+  name: orders-prod
+  namespace: apps
+spec:
+  targets:
+  - cloud: aws
+    regionCode: us-east-1
+    nodeSize: m7g.large
+  - cloud: aws
+    regionCode: us-west-2
+    nodeSize: m7g.large
+  tags:
+    owner: team-orders

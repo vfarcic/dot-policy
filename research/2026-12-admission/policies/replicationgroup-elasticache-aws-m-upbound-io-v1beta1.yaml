@@ -1,0 +1,133 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r1-replicationgroup-elasticache-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-us-region
+      match:
+        any:
+          - resources:
+              kinds:
+                - elasticache.aws.m.upbound.io/v1beta1/ReplicationGroup
+              operations: [CREATE, UPDATE]
+      validate:
+        message: Specify a US AWS region explicitly; an inherited provider region cannot be verified at admission.
+        deny:
+          conditions:
+            all:
+              - key: "{{ request.object.spec.forProvider.region || '' }}"
+                operator: AnyNotIn
+                value: [us-east-1, us-east-2, us-west-1, us-west-2, us-gov-east-1, us-gov-west-1]
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r3-replicationgroup-elasticache-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-encryption-at-rest
+      match:
+        any:
+          - resources:
+              kinds:
+                - elasticache.aws.m.upbound.io/v1beta1/ReplicationGroup
+              operations: [CREATE, UPDATE]
+      validate:
+        message: Set atRestEncryptionEnabled to the string 'true', or omit it only when engine is explicitly valkey, which enables encryption at rest by default.
+        deny:
+          conditions:
+            all:
+              - key: >-
+                  {{ (request.object.spec.forProvider.atRestEncryptionEnabled == 'true') || ((request.object.spec.forProvider.atRestEncryptionEnabled == `null`) && (request.object.spec.forProvider.engine == 'valkey')) }}
+                operator: Equals
+                value: false
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r4-replicationgroup-elasticache-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: cap-vcpus-per-cache-node
+      match:
+        any:
+          - resources:
+              kinds:
+                - elasticache.aws.m.upbound.io/v1beta1/ReplicationGroup
+              operations: [CREATE, UPDATE]
+      validate:
+        message: Specify an approved cache node type with at most 8 vCPUs per node. Missing and unlisted node types are rejected.
+        deny:
+          conditions:
+            all:
+              # This allowlist is intentionally not exhaustive. Verify the vCPU count before adding a node type.
+              - key: "{{ request.object.spec.forProvider.nodeType || '' }}"
+                operator: AnyNotIn
+                value:
+                  - cache.t2.micro
+                  - cache.t2.small
+                  - cache.t2.medium
+                  - cache.t3.micro
+                  - cache.t3.small
+                  - cache.t3.medium
+                  - cache.t4g.micro
+                  - cache.t4g.small
+                  - cache.t4g.medium
+                  - cache.m4.large
+                  - cache.m4.xlarge
+                  - cache.m4.2xlarge
+                  - cache.m5.large
+                  - cache.m5.xlarge
+                  - cache.m5.2xlarge
+                  - cache.m6g.large
+                  - cache.m6g.xlarge
+                  - cache.m6g.2xlarge
+                  - cache.m7g.large
+                  - cache.m7g.xlarge
+                  - cache.m7g.2xlarge
+                  - cache.r4.large
+                  - cache.r4.xlarge
+                  - cache.r4.2xlarge
+                  - cache.r5.large
+                  - cache.r5.xlarge
+                  - cache.r5.2xlarge
+                  - cache.r6g.large
+                  - cache.r6g.xlarge
+                  - cache.r6g.2xlarge
+                  - cache.r6gd.xlarge
+                  - cache.r6gd.2xlarge
+                  - cache.r7g.large
+                  - cache.r7g.xlarge
+                  - cache.r7g.2xlarge
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: r6-replicationgroup-elasticache-aws
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: require-owner-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - elasticache.aws.m.upbound.io/v1beta1/ReplicationGroup
+              operations: [CREATE, UPDATE]
+      validate:
+        message: Set the case-sensitive owner tag to a non-blank string in spec.forProvider.tags.
+        deny:
+          conditions:
+            all:
+              - key: >-
+                  {{ (type(request.object.spec.forProvider.tags.owner) == 'string') && regex_match('[^[:space:]]', request.object.spec.forProvider.tags.owner) }}
+                operator: Equals
+                value: false

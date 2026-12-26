@@ -1,0 +1,22 @@
+apiVersion: rds.aws.m.upbound.io/v1beta1
+kind: Cluster
+metadata:
+  name: orders-rds-cluster
+  namespace: apps
+spec:
+  forProvider:
+    region: us-east-1
+    engine: aurora-postgresql
+    engineVersion: '17.6'
+    availabilityZones:
+    - us-east-1a
+    - us-east-1b
+    storageEncrypted: true
+    masterUsername: app
+    autoGeneratePassword: true
+    tags:
+      owner: team-orders
+    sourceRegion: eu-west-1
+  providerConfigRef:
+    name: default
+    kind: ProviderConfig
