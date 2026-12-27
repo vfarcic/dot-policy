@@ -19,7 +19,9 @@ package webhook
 import (
 	"container/list"
 	"context"
+	"maps"
 	"sync"
+	"time"
 )
 
 const (
@@ -62,7 +64,13 @@ type pool struct {
 	byUser map[string]int64
 	// waiting has the *claims in the order in which they came.
 	waiting *list.List
+	// lastTurn says when a user was served last, for as long as it can matter.
+	lastTurn map[string]time.Time
+	swept    time.Time
 }
+
+// turnsKept is longer than anybody waits. After that, a user is as good as a new one.
+const turnsKept = time.Minute
 
 // isSmall says which claims can pass big ones. There is always room left for one.
 func (p *pool) isSmall(c *claim) bool { return c.bytes <= p.size/10 }
@@ -78,7 +86,7 @@ type claim struct {
 }
 
 func newPool(size, perUser int64) *pool {
-	return &pool{size: size, perUser: perUser, byUser: map[string]int64{}, waiting: list.New()}
+	return &pool{size: size, perUser: perUser, byUser: map[string]int64{}, waiting: list.New(), lastTurn: map[string]time.Time{}}
 }
 
 // acquire waits until the memory is there. It returns nil if ctx ends first. More than a
@@ -147,13 +155,27 @@ func (p *pool) grant() {
 		if p.isSmall(c) {
 			p.small += c.bytes
 		}
+		p.served(c.user)
 		close(c.granted)
 	}
 }
 
+// served remembers whose turn it was, and forgets the old ones once in a while.
+func (p *pool) served(user string) {
+	now := time.Now()
+	p.lastTurn[user] = now
+	if now.Sub(p.swept) < turnsKept {
+		return
+	}
+	p.swept = now
+	maps.DeleteFunc(p.lastTurn, func(_ string, last time.Time) bool { return now.Sub(last) >= turnsKept })
+}
+
 // next returns the small and the big claim whose turn it is: of the user who has the
-// least, and of those the one that came first. Users who have to wait for their own share
-// aren't in anybody's way.
+// least, of those the one whose last turn is longest ago, and then the one that came first.
+// Without the second, whoever has just given memory back would be equal to everybody else,
+// and a long queue would stay ahead of those who come later. Users who have to wait for
+// their own share aren't in anybody's way.
 func (p *pool) next() (small, big *list.Element) {
 	for element := p.waiting.Front(); element != nil; element = element.Next() {
 		c := element.Value.(*claim)
@@ -164,9 +186,17 @@ func (p *pool) next() (small, big *list.Element) {
 		if p.isSmall(c) {
 			best = &small
 		}
-		if *best == nil || p.byUser[c.user] < p.byUser[(*best).Value.(*claim).user] {
+		if *best == nil || p.isBefore(c.user, (*best).Value.(*claim).user) {
 			*best = element
 		}
 	}
 	return small, big
+}
+
+// isBefore reports whether it is a's turn rather than b's.
+func (p *pool) isBefore(a, b string) bool {
+	if p.byUser[a] != p.byUser[b] {
+		return p.byUser[a] < p.byUser[b]
+	}
+	return p.lastTurn[a].Before(p.lastTurn[b])
 }

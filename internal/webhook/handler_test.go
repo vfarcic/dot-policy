@@ -30,6 +30,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -548,6 +549,49 @@ func TestPool(t *testing.T) {
 	if p.used != 0 || p.small != 0 || len(p.byUser) != 0 {
 		t.Errorf("%d is in use", p.used)
 	}
+}
+
+// TestPoolTurns: those who queue a lot don't stay ahead of those who come later, although
+// they hold nothing at the moment when it is decided.
+func TestPoolTurns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPool(100, 50)
+		var mu sync.Mutex
+		var turns []string
+		var wg sync.WaitGroup
+		use := func(user string) {
+			wg.Go(func() {
+				release := p.acquire(t.Context(), user, 50) // one at a time
+				mu.Lock()
+				turns = append(turns, user)
+				mu.Unlock()
+				time.Sleep(time.Second)
+				release()
+			})
+			synctest.Wait()
+		}
+		for range 20 {
+			use("a")
+			use("b")
+		}
+		time.Sleep(time.Second / 2)
+		use("late")
+		use("late")
+		wg.Wait()
+		first := slices.Index(turns, "late")
+		if second := first + 1 + slices.Index(turns[first+1:], "late"); first > 2 || second > 5 {
+			t.Errorf("turns %d and %d of %q", first, second, turns)
+		}
+
+		// The record doesn't grow with everybody who was ever here.
+		for i := range 1000 {
+			p.acquire(t.Context(), fmt.Sprint("user ", i), 1)()
+			time.Sleep(time.Second)
+		}
+		if n := len(p.lastTurn); n > 2*int(turnsKept/time.Second)+1 {
+			t.Errorf("%d users are remembered", n)
+		}
+	})
 }
 
 type slowDiscovery struct {
