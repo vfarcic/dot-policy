@@ -80,6 +80,8 @@ func parse(args []string) (options, error) {
 	flags.StringVar(&o.jev.Model, "jev-model", jev.DefaultModel, "")
 	flags.DurationVar(&o.jev.Timeout, "jev-timeout", jev.DefaultTimeout, "")
 	flags.StringVar(&o.llm.URL, "llm-url", openai.DefaultURL, "")
+	flags.BoolVar(&o.jev.AllowHTTP, "allow-http", false,
+		"accept http URLs although API keys are set, which are then sent unencrypted")
 	flags.StringVar(&o.llm.Model, "llm-model", openai.DefaultModel, "")
 	flags.DurationVar(&o.llm.Timeout, "llm-timeout", openai.DefaultTimeout, "")
 	flags.StringVar(&o.llm.ReasoningEffort, "llm-effort", "", "reasoning effort; the model's default if empty")
@@ -92,6 +94,7 @@ func parse(args []string) (options, error) {
 	if flags.NArg() > 0 || o.repeats < 1 || o.workers < 1 || o.maxCalls < 1 || o.limit < 0 {
 		return o, errors.New("unexpected argument, or a number that is too low")
 	}
+	o.llm.AllowHTTP = o.jev.AllowHTTP
 	return o, nil
 }
 
@@ -203,7 +206,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	calls := map[judge.Component][]judge.Call{}
 	engine, err := judge.New(judge.Config{
 		DecisionModel: decisionModel, LLM: llm, Schemas: schemas, Threshold: o.threshold,
-		CacheSize: -1, // every repeat has to be judged
+		CacheSize:     -1, // every repeat has to be judged
+		MaxConcurrent: o.workers,
 		Hooks: judge.Hooks{Called: func(c judge.Call) {
 			mu.Lock()
 			defer mu.Unlock()

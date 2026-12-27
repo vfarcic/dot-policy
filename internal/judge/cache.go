@@ -19,47 +19,67 @@ package judge
 import (
 	"container/list"
 	"context"
+	"errors"
 	"sync"
+	"time"
+	"unsafe"
 )
 
 type cacheKey [32]byte
 
-// cache keeps the results used last, and lets identical simultaneous requests
-// share one judgment. It lives in memory: a restart empties it, and replicas
-// don't share it.
+// cache keeps the results used last, lets identical simultaneous requests share
+// one judgment, and limits how many judgments run at the same time. It lives in
+// memory: a restart empties it, and replicas don't share it.
 type cache struct {
-	size int // 0 keeps nothing but still shares judgments in progress
+	size     int // 0 keeps nothing but still shares judgments in progress
+	maxBytes int
+	slots    chan struct{} // one per running judgment
 
 	mu      sync.Mutex
 	entries map[cacheKey]*list.Element
 	recent  *list.List // of cacheEntry, most recently used first
+	bytes   int        // of all entries
 	flights map[cacheKey]*flight
 }
 
 type cacheEntry struct {
 	key      cacheKey
 	verdicts []Verdict
+	bytes    int
 }
 
+// flight is a judgment that is waiting for a slot or running.
 type flight struct {
 	done     chan struct{}
 	verdicts []Verdict // set before done is closed
+
+	// Guarded by the cache's mu.
+	callers int
+	running bool
+	abandon context.CancelFunc
 }
 
-func newCache(size int) *cache {
+func newCache(size, maxBytes, maxConcurrent int) *cache {
 	return &cache{
-		size:    size,
-		entries: map[cacheKey]*list.Element{},
-		recent:  list.New(),
-		flights: map[cacheKey]*flight{},
+		size:     size,
+		maxBytes: maxBytes,
+		slots:    make(chan struct{}, maxConcurrent),
+		entries:  map[cacheKey]*list.Element{},
+		recent:   list.New(),
+		flights:  map[cacheKey]*flight{},
 	}
 }
 
 // do returns the verdicts for key, calling judge only if they are neither known
-// nor being worked on. judge runs in its own goroutine, so that a caller who
-// stops waiting doesn't take the answer away from the others. It must not panic.
-// The verdicts are shared and must not be modified. err is ctx's.
-func (c *cache) do(ctx context.Context, key cacheKey, judge func() []Verdict) (verdicts []Verdict, cached bool, err error) {
+// nor being worked on. The verdicts are shared and must not be modified. err is
+// ctx's.
+//
+// judge runs in its own goroutine with its own context, which ends at deadline, so
+// that a caller who stops waiting doesn't take the answer away from the others. It
+// must not panic. If no slot was free before the deadline, its context has already
+// ended. If no caller was left before there was a slot, it isn't called.
+func (c *cache) do(ctx context.Context, key cacheKey, deadline time.Time, judge func(context.Context) []Verdict) (
+	verdicts []Verdict, cached bool, err error) {
 	c.mu.Lock()
 	if element, ok := c.entries[key]; ok {
 		c.recent.MoveToFront(element)
@@ -68,36 +88,82 @@ func (c *cache) do(ctx context.Context, key cacheKey, judge func() []Verdict) (v
 	}
 	f, ok := c.flights[key]
 	if !ok {
-		f = &flight{done: make(chan struct{})}
+		judging, abandon := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+		f = &flight{done: make(chan struct{}), abandon: abandon}
 		c.flights[key] = f
-		go func() {
-			f.verdicts = judge()
-			c.finish(key, f.verdicts)
-			close(f.done)
-		}()
+		go c.fly(judging, key, f, judge)
 	}
+	f.callers++
 	c.mu.Unlock()
 
 	select {
 	case <-f.done:
 		return f.verdicts, false, nil
 	case <-ctx.Done():
+		c.leave(key, f)
 		return nil, false, ctx.Err()
 	}
 }
 
-func (c *cache) finish(key cacheKey, verdicts []Verdict) {
+func (c *cache) fly(ctx context.Context, key cacheKey, f *flight, judge func(context.Context) []Verdict) {
+	defer close(f.done)
+	defer f.abandon()
+	select {
+	case c.slots <- struct{}{}:
+		defer func() { <-c.slots }()
+	case <-ctx.Done():
+	}
+	c.mu.Lock()
+	abandoned := errors.Is(ctx.Err(), context.Canceled)
+	f.running = !abandoned
+	c.mu.Unlock()
+	if abandoned {
+		return // leave has already removed it
+	}
+	f.verdicts = judge(ctx)
+	c.finish(key, f)
+}
+
+// leave drops a judgment that hasn't started when its last caller is gone: nobody
+// would see the answer that others wait and pay for.
+func (c *cache) leave(key cacheKey, f *flight) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.flights, key)
-	if c.size == 0 || !cacheable(verdicts) {
+	f.callers--
+	if f.callers == 0 && !f.running {
+		f.abandon()
+		delete(c.flights, key) // the next caller must not join it
+	}
+}
+
+func (c *cache) finish(key cacheKey, f *flight) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.flights[key] == f { // leave may have made room for another one
+		delete(c.flights, key)
+	}
+	bytes := entryBytes(f.verdicts)
+	if c.size == 0 || bytes > c.maxBytes || !cacheable(f.verdicts) {
 		return
 	}
-	c.entries[key] = c.recent.PushFront(cacheEntry{key, verdicts})
-	if c.recent.Len() > c.size {
+	c.entries[key] = c.recent.PushFront(cacheEntry{key, f.verdicts, bytes})
+	c.bytes += bytes
+	for c.recent.Len() > c.size || c.bytes > c.maxBytes {
 		oldest := c.recent.Remove(c.recent.Back()).(cacheEntry)
 		delete(c.entries, oldest.key)
+		c.bytes -= oldest.bytes
 	}
+}
+
+// entryBytes estimates the memory an entry takes. Only judged verdicts are kept,
+// so their Failure is empty.
+func entryBytes(verdicts []Verdict) int {
+	const entry = 300 // the key twice, the list element and the map's share
+	bytes := entry
+	for _, v := range verdicts {
+		bytes += int(unsafe.Sizeof(v)) + len(v.Rule) + len(v.Explanation)
+	}
+	return bytes
 }
 
 // cacheable is false unless every rule was judged.

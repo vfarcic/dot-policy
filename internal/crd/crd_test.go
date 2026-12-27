@@ -120,20 +120,20 @@ spec.users[].name (string)
 spec.users[].role (string)
 spec.backup (object)
 spec.region (string): Where it runs`)
-	if got := Describe(obj, s, 10_000); got != want {
+	if got := Describe(t.Context(), obj, s, 10_000); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 
 	// Descriptions of fields that aren't set go first.
-	short := Describe(obj, s, len(want)-1)
+	short := Describe(t.Context(), obj, s, len(want)-1)
 	if !strings.Contains(short, "l is 8") || !strings.HasSuffix(short, "spec.region (string)") {
 		t.Errorf("shortened to\n%s", short)
 	}
-	truncated := Describe(obj, s, 100)
+	truncated := Describe(t.Context(), obj, s, 100)
 	if len(truncated) > 100 || !strings.HasSuffix(truncated, omitted) {
 		t.Errorf("truncated to %d bytes:\n%s", len(truncated), truncated)
 	}
-	if got := Describe(obj, nil, 100); got != "" {
+	if got := Describe(t.Context(), obj, nil, 100); got != "" {
 		t.Errorf("without a schema: %q", got)
 	}
 }

@@ -48,7 +48,7 @@ func review(t *testing.T, r judge.ReviewRequest, reply string) (request, judge.R
 		_, _ = w.Write([]byte(reply))
 	}))
 	defer server.Close()
-	model, err := New(Config{URL: server.URL + "/v1", Model: "m", ReasoningEffort: effort})
+	model, err := New(Config{URL: server.URL + "/v1", AllowHTTP: true, Model: "m", ReasoningEffort: effort})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,8 @@ func TestInvalidAnswers(t *testing.T) {
 		want  judge.Reason
 	}{
 		"no choices":     {`{}`, judge.ReasonInvalidAnswer},
-		"cut off":        {completion("length", good), judge.ReasonInvalidAnswer},
+		"cut off":        {completion("length", good), judge.ReasonCutOff},
+		"other ending":   {completion("tool_calls", good), judge.ReasonInvalidAnswer},
 		"filtered":       {completion("content_filter", good), judge.ReasonRefused},
 		"refused":        {`{"choices": [{"finish_reason": "stop", "message": {"refusal": "I can't"}}]}`, judge.ReasonRefused},
 		"empty":          {completion("stop", ""), judge.ReasonInvalidAnswer},
@@ -162,8 +163,11 @@ func TestConfig(t *testing.T) {
 		t.Errorf("a self-hosted model without an API key was rejected: %v", err)
 	}
 	t.Setenv(KeyEnv, key)
+	if _, err := New(Config{URL: "http://llm.internal/v1"}); err == nil {
+		t.Error("http with an API key was accepted")
+	}
 	ids := map[string]bool{}
-	for _, config := range []Config{{}, {Model: "x"}, {ReasoningEffort: effort}, {MaxTokens: 1}, {URL: "http://x"}} {
+	for _, config := range []Config{{}, {Model: "x"}, {ReasoningEffort: effort}, {MaxTokens: 1}, {URL: "https://x"}} {
 		model, err := New(config)
 		if err != nil {
 			t.Fatal(err)

@@ -97,9 +97,10 @@ type Verdict struct {
 	Scored    bool
 	Threshold float64
 	// Explanation is for the person who submitted the manifest. It is written by
-	// the LLM, which reads untrusted input, unless a judge didn't answer.
+	// the LLM, which reads untrusted input, unless a judge didn't answer. It may
+	// quote the manifest, so don't log it.
 	Explanation string
-	// Failure is set for CouldNotJudge only.
+	// Failure is set for CouldNotJudge, ManifestTooBig and RulesTooBig.
 	Failure Failure
 }
 
@@ -108,6 +109,9 @@ type Result struct {
 	Verdicts []Verdict
 	// Cached says that the verdicts come from an earlier judgment.
 	Cached bool
+	// Redacted lists the fields whose values were hidden from the judges, or that
+	// held such a value in a string, as paths without values: at most 100.
+	Redacted []string
 }
 
 // Component names the part of the engine that failed.
@@ -136,11 +140,18 @@ const (
 	// ReasonRejected means the judge didn't accept the request, because of a
 	// wrong API key or model name for example.
 	ReasonRejected Reason = "Rejected"
-	// ReasonInvalidAnswer means the answer was incomplete or malformed.
+	// ReasonInvalidAnswer means the answer was malformed or lacked something.
 	ReasonInvalidAnswer Reason = "InvalidAnswer"
-	// ReasonRefused means the LLM declined to answer or its answer was filtered.
-	// The manifest's content may be the cause.
+	// ReasonCutOff means the answer reached the token limit. The manifest's content
+	// may be the cause.
+	ReasonCutOff Reason = "CutOff"
+	// ReasonRefused means the judge declined to answer, or a content filter blocked
+	// the request or the answer. The manifest's content may be the cause.
 	ReasonRefused Reason = "Refused"
+	// ReasonManifestTooBig goes with the outcome ManifestTooBig.
+	ReasonManifestTooBig Reason = "ManifestTooBig"
+	// ReasonRulesTooBig goes with the outcome RulesTooBig.
+	ReasonRulesTooBig Reason = "RulesTooBig"
 	// ReasonCanceled means the caller stopped waiting.
 	ReasonCanceled Reason = "Canceled"
 	// ReasonInternal means the engine failed.
@@ -154,8 +165,9 @@ type Failure struct {
 	Message   string
 }
 
-// Error is what a judge returns when it can't answer. Its message must not
-// contain API keys or what the judge replied, which may repeat the manifest.
+// Error is what a judge returns when it can't answer. Its message is logged, so it
+// must not contain API keys or what the judge replied, which may repeat the
+// manifest. The message of any other error from a judge is dropped.
 type Error struct {
 	Reason  Reason
 	Message string
@@ -251,14 +263,15 @@ type Resource struct {
 
 // Overturn is a low score that the LLM found to be wrong.
 type Overturn struct {
-	Rule        string
-	Resource    Resource
-	Score       float64
-	Threshold   float64
+	Rule      string
+	Resource  Resource
+	Score     float64
+	Threshold float64
+	// Explanation is the LLM's. It may quote the manifest, so it isn't logged.
 	Explanation string
 }
 
-// Call is one request to a judge.
+// Call is one request to a judge. The adapter may have retried it.
 type Call struct {
 	Component Component
 	Duration  time.Duration
@@ -270,12 +283,12 @@ type Call struct {
 // Hooks let the caller keep metrics. They are optional, may be called
 // concurrently, and must return quickly.
 type Hooks struct {
-	// Overturned is called for every overturn, which is also logged. Verdicts
-	// from the cache don't repeat it.
+	// Overturned is called for every overturn, which is also logged, without its
+	// explanation. Verdicts from the cache don't repeat it.
 	Overturned func(Overturn)
 	// Called is called after every request to a judge.
 	Called func(Call)
-	// Failed is called for every rule that couldn't be judged, which is also
-	// logged.
+	// Failed is called for every rule that couldn't be judged, also because the
+	// manifest or the rules are too big. It is also logged.
 	Failed func(rule string, resource Resource, failure Failure)
 }

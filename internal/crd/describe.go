@@ -18,6 +18,7 @@ package crd
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -41,14 +42,14 @@ const (
 // sets, then those it could have set next to them, whose descriptions often say
 // what the default is. Fields inside objects that obj doesn't set are left out.
 // The result has at most maxBytes bytes, and depends on obj's keys but never
-// contains its values. It is empty without a schema.
-func Describe(obj map[string]any, schema *apiextensionsv1.JSONSchemaProps, maxBytes int) string {
+// contains its values. It is empty without a schema, and useless once ctx is done.
+func Describe(ctx context.Context, obj map[string]any, schema *apiextensionsv1.JSONSchemaProps, maxBytes int) string {
 	if schema == nil {
 		return ""
 	}
 	var lines []string
 	for _, unsetDescription := range unsetDescriptions {
-		lines = fieldLines(obj, schema, unsetDescription)
+		lines = fieldLines(ctx, obj, schema, unsetDescription)
 		if size(lines) <= maxBytes {
 			break
 		}
@@ -72,8 +73,8 @@ func size(lines []string) int {
 	return total
 }
 
-func fieldLines(obj map[string]any, schema *apiextensionsv1.JSONSchemaProps, unsetDescription int) []string {
-	d := describer{fields: map[string]field{}, unsetDescription: unsetDescription}
+func fieldLines(ctx context.Context, obj map[string]any, schema *apiextensionsv1.JSONSchemaProps, unsetDescription int) []string {
+	d := describer{ctx: ctx, fields: map[string]field{}, unsetDescription: unsetDescription}
 	if text := clean(schema.Description, maxDescription); text != "" {
 		d.fields["(kind)"] = field{line: "(kind): " + text, set: true}
 	}
@@ -107,6 +108,7 @@ type field struct {
 }
 
 type describer struct {
+	ctx              context.Context
 	fields           map[string]field
 	unsetDescription int // characters
 }
@@ -124,8 +126,12 @@ func (d describer) visit(path string, value any, schema *apiextensionsv1.JSONSch
 	switch value := value.(type) {
 	case map[string]any:
 		for key := range schema.Properties {
+			below := path + "." + key
+			if _, known := d.fields[below]; known && value[key] == nil {
+				continue // as for every item of a long list
+			}
 			property := schema.Properties[key]
-			d.visit(path+"."+key, value[key], &property)
+			d.visit(below, value[key], &property)
 		}
 		if schema.AdditionalProperties != nil && schema.AdditionalProperties.Schema != nil {
 			for key, item := range value {
@@ -139,6 +145,9 @@ func (d describer) visit(path string, value any, schema *apiextensionsv1.JSONSch
 			return
 		}
 		for _, item := range value {
+			if d.ctx.Err() != nil {
+				return
+			}
 			d.visit(path+"[]", item, schema.Items.Schema)
 		}
 	}

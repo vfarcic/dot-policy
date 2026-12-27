@@ -23,6 +23,7 @@ import (
 	"maps"
 	"math"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -46,14 +47,18 @@ type fakeModel struct {
 	id    string
 	score func(context.Context, judge.ScoreRequest) (judge.ScoreResponse, error)
 	calls atomic.Int32
-	last  judge.ScoreRequest
+
+	mu   sync.Mutex // for tests that judge several manifests at once
+	last judge.ScoreRequest
 }
 
 func (f *fakeModel) ID() string { return f.id }
 
 func (f *fakeModel) Score(ctx context.Context, r judge.ScoreRequest) (judge.ScoreResponse, error) {
 	f.calls.Add(1)
+	f.mu.Lock()
 	f.last = r
+	f.mu.Unlock()
 	return f.score(ctx, r)
 }
 
@@ -235,6 +240,7 @@ func TestInvalidConfig(t *testing.T) {
 		"threshold": func(c *judge.Config) { c.Threshold = 70 },
 		"NaN":       func(c *judge.Config) { c.Threshold = math.NaN() },
 		"limit":     func(c *judge.Config) { c.MaxManifestBytes = -1 },
+		"parallel":  func(c *judge.Config) { c.MaxConcurrent = -1 },
 		"path":      func(c *judge.Config) { c.RedactPaths = []string{"a..b"} },
 	} {
 		config := judge.Config{DecisionModel: scores(nil), LLM: reviews()}
@@ -275,7 +281,7 @@ func TestFailures(t *testing.T) {
 		"score too high":     {model(map[string]float64{"R1": 1.01, "R2": 1}, nil), llm(nil), []judge.Outcome{fail, fail}, judge.ComponentDecisionModel, judge.ReasonInvalidAnswer},
 		"negative score":     {model(map[string]float64{"R1": -1, "R2": 1}, nil), llm(nil), []judge.Outcome{fail, fail}, judge.ComponentDecisionModel, judge.ReasonInvalidAnswer},
 		"NaN score":          {model(map[string]float64{"R1": math.NaN(), "R2": 1}, nil), llm(nil), []judge.Outcome{fail, fail}, judge.ComponentDecisionModel, judge.ReasonInvalidAnswer},
-		"model, too large":   {model(nil, judge.ErrTooLarge), llm(nil), []judge.Outcome{big, big}, "", ""},
+		"model, too large":   {model(nil, judge.ErrTooLarge), llm(nil), []judge.Outcome{big, big}, judge.ComponentDecisionModel, judge.ReasonManifestTooBig},
 		"LLM down":           {model(low, nil), llm(down), []judge.Outcome{fail, pass}, judge.ComponentLLM, judge.ReasonUnavailable},
 		"no review":          {model(low, nil), llm(nil), []judge.Outcome{fail, pass}, judge.ComponentLLM, judge.ReasonInvalidAnswer},
 		"no explanation":     {model(low, nil), llm(nil, judge.Review{RuleID: "R1", Explanation: "\n\u200b"}), []judge.Outcome{fail, pass}, judge.ComponentLLM, judge.ReasonInvalidAnswer},
@@ -283,7 +289,7 @@ func TestFailures(t *testing.T) {
 			[]judge.Outcome{fail, pass}, judge.ComponentLLM, judge.ReasonInvalidAnswer},
 		"unasked review": {model(low, nil), llm(nil, judge.Review{RuleID: "R1", Explanation: "x"}, judge.Review{RuleID: "R2", Explanation: "x"}),
 			[]judge.Outcome{fail, pass}, judge.ComponentLLM, judge.ReasonInvalidAnswer},
-		"LLM, too large": {model(low, nil), llm(judge.ErrTooLarge), []judge.Outcome{big, pass}, "", ""},
+		"LLM, too large": {model(low, nil), llm(judge.ErrTooLarge), []judge.Outcome{big, pass}, judge.ComponentLLM, judge.ReasonManifestTooBig},
 		"panic": {&fakeModel{score: func(context.Context, judge.ScoreRequest) (judge.ScoreResponse, error) { panic("x") }}, llm(nil),
 			[]judge.Outcome{fail, fail}, judge.ComponentEngine, judge.ReasonInternal},
 	}
@@ -311,7 +317,7 @@ func TestFailures(t *testing.T) {
 			}
 			want := 0
 			for _, outcome := range tt.want {
-				if outcome == fail {
+				if outcome != pass {
 					want += 2
 				}
 			}
@@ -337,7 +343,13 @@ func TestSchemaFailureSendsNothing(t *testing.T) {
 
 func TestTooBig(t *testing.T) {
 	model := scores(map[string]float64{"a": 1})
-	engine := newEngine(t, model, reviews(), func(c *judge.Config) { c.MaxManifestBytes, c.MaxRuleTokens = 200, 300 })
+	var logs []string
+	var failures []judge.Failure
+	engine := newEngine(t, model, reviews(), func(c *judge.Config) {
+		c.MaxManifestBytes, c.MaxRuleTokens = 200, 300
+		c.Logger = funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{})
+		c.Hooks.Failed = func(_ string, _ judge.Resource, f judge.Failure) { failures = append(failures, f) }
+	})
 	big := `{apiVersion: v1, kind: ConfigMap, data: {a: ` + strings.Repeat("x", 200) + `}}`
 	many := rules(strings.Repeat("long ", 50), strings.Repeat("rule ", 50))
 	for name, tt := range map[string]struct {
@@ -348,14 +360,24 @@ func TestTooBig(t *testing.T) {
 		"manifest": {big, rules("a"), judge.ManifestTooBig},
 		"rules":    {configMap, many, judge.RulesTooBig},
 		// Otherwise a big manifest would get past whoever has many rules.
-		"both":              {big, many, judge.ManifestTooBig},
+		"both": {big, many, judge.ManifestTooBig},
+		// Redaction would make it small enough, but it is the cost of redaction
+		// that has to be bounded.
+		"secret":            {strings.Replace(big, "{a:", "{password:", 1), rules("a"), judge.ManifestTooBig},
 		"non-English rules": {configMap, rules(strings.Repeat("規", 150)), judge.RulesTooBig},
 	} {
 		t.Run(name, func(t *testing.T) {
+			logs, failures = nil, nil
 			for _, v := range mustJudge(t, engine, tt.manifest, tt.rules).Verdicts {
-				if v.Outcome != tt.want || v.Outcome.Complies() || v.Explanation == "" {
+				if v.Outcome != tt.want || v.Outcome.Complies() || v.Explanation == "" || string(v.Failure.Reason) != string(tt.want) {
 					t.Errorf("verdict = %+v, want %s", v, tt.want)
 				}
+			}
+			if len(failures) != len(tt.rules) || string(failures[0].Reason) != string(tt.want) {
+				t.Errorf("the hook got %+v", failures)
+			}
+			if len(logs) != len(tt.rules) || !strings.Contains(logs[0], string(tt.want)) || strings.Contains(logs[0], "xxx") {
+				t.Errorf("logged %q", logs)
 			}
 		})
 	}
@@ -436,6 +458,87 @@ spec:
 	}
 }
 
+// TestSmallLLMContext checks that a manifest isn't blamed for the size of its CRD's
+// descriptions.
+func TestSmallLLMContext(t *testing.T) {
+	for limit, want := range map[int]judge.Outcome{1000: judge.Violated, 200: judge.Violated, 10: judge.ManifestTooBig} {
+		llm := reviews()
+		answer := llm.review
+		llm.review = func(ctx context.Context, r judge.ReviewRequest) (judge.ReviewResponse, error) {
+			if len(r.Manifest)+len(r.Fields) > limit {
+				return judge.ReviewResponse{}, judge.ErrTooLarge
+			}
+			return answer(ctx, r)
+		}
+		called := 0
+		engine := newEngine(t, scores(nil), llm, func(c *judge.Config) {
+			c.Schemas = schemaFunc(func(schema.GroupVersionKind) (*apiextensionsv1.JSONSchemaProps, error) {
+				return &apiextensionsv1.JSONSchemaProps{Description: strings.Repeat("long ", 60)}, nil
+			})
+			c.Hooks.Called = func(c judge.Call) {
+				if c.Component == judge.ComponentLLM {
+					called++
+				}
+			}
+		})
+		if got := mustJudge(t, engine, configMap, rules("a")).Verdicts[0].Outcome; got != want {
+			t.Errorf("limit %d: %s, want %s", limit, got, want)
+		}
+		if wantCalls := map[int]int{1000: 1, 200: 2, 10: 2}[limit]; called != wantCalls || (llm.last.Fields == "") != (called == 2) {
+			t.Errorf("limit %d: %d calls, the last with fields %q", limit, called, llm.last.Fields)
+		}
+	}
+}
+
+func TestRedactedPathsAreReturned(t *testing.T) {
+	const manifest = `{apiVersion: v1, kind: ConfigMap, data: {password: hunter2, region: eu-west-1}}`
+	engine := newEngine(t, scores(map[string]float64{"a": 1}), reviews(), nil)
+	for range 2 { // the second time from the cache
+		if got := mustJudge(t, engine, manifest, rules("a")).Redacted; !slices.Equal(got, []string{"data.password"}) {
+			t.Errorf("got %q", got)
+		}
+	}
+}
+
+// TestExpandingManifest goes through the whole engine with a small manifest that
+// would become megabytes: internal/redact tests the ways to do that.
+func TestExpandingManifest(t *testing.T) {
+	doc := "a: &a \"" + strings.Repeat("long text ", 500) + "\"\npassword: hunter2\nb: [" + strings.Repeat("*a, ", 900) + "]\n"
+	nested := map[string]any{"password": "hunter2"}
+	for range 1000 {
+		nested = map[string]any{"a": nested}
+	}
+	for want, spec := range map[judge.Outcome]any{judge.Passed: doc, judge.ManifestTooBig: nested} {
+		model := scores(map[string]float64{"a": 1})
+		engine := newEngine(t, model, reviews(), nil)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		result, err := engine.Judge(t.Context(), judge.Input{
+			Object: map[string]any{"apiVersion": "v1", "kind": "X", "spec": spec}, Rules: rules("a"),
+		})
+		runtime.ReadMemStats(&after)
+		if err != nil || result.Verdicts[0].Outcome != want {
+			t.Errorf("got %v, %v, want %s", outcomes(result), err, want)
+		}
+		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; mb > 60 {
+			t.Errorf("%s: allocated %d MiB", want, mb)
+		}
+		if strings.Contains(model.last.Manifest, "hunter2") {
+			t.Error("a secret was sent")
+		}
+	}
+}
+
+func TestEndedContextSendsNothing(t *testing.T) {
+	model := scores(map[string]float64{"a": 1})
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	result, err := newEngine(t, model, reviews(), nil).Judge(ctx, judge.Input{Object: object(t, configMap), Rules: rules("a")})
+	if err != nil || result.Verdicts[0].Failure.Reason != judge.ReasonTimeout || model.calls.Load() != 0 {
+		t.Errorf("got %+v, %v after %d calls", result, err, model.calls.Load())
+	}
+}
+
 func TestSecretsStayOutOfTexts(t *testing.T) {
 	const manifest = `{apiVersion: v1, kind: ConfigMap, metadata: {name: cm}, data: {password: hunter2}}`
 	var logs strings.Builder
@@ -447,7 +550,7 @@ func TestSecretsStayOutOfTexts(t *testing.T) {
 		}}
 	}
 	for name, llm := range map[string]*fakeLLM{
-		"violated": leak(true, nil), "overturned": leak(false, nil), "failed": leak(false, errors.New("echo hunter2")),
+		"violated": leak(true, nil), "overturned": leak(false, nil), "failed": leak(false, &judge.Error{Reason: judge.ReasonUnavailable, Message: "echo hunter2"}),
 	} {
 		engine := newEngine(t, scores(nil), llm, func(c *judge.Config) {
 			c.Logger = funcr.New(func(prefix, args string) { logs.WriteString(prefix + args + "\n") }, funcr.Options{})
@@ -466,11 +569,51 @@ func TestSecretsStayOutOfTexts(t *testing.T) {
 	}
 }
 
+// TestLogsDontQuoteTheManifest covers what isn't recognized as a secret: a judge
+// may repeat it, in an explanation or in an error that isn't a judge.Error.
+func TestLogsDontQuoteTheManifest(t *testing.T) {
+	const quote = "region is eu-west-1"
+	overturn := reviews()
+	overturn.review = func(context.Context, judge.ReviewRequest) (judge.ReviewResponse, error) {
+		return judge.ReviewResponse{Reviews: []judge.Review{{RuleID: "R1", Explanation: quote}}}, nil
+	}
+	broken := &fakeLLM{review: func(context.Context, judge.ReviewRequest) (judge.ReviewResponse, error) {
+		return judge.ReviewResponse{}, errors.New(quote)
+	}}
+	brokenModel := &fakeModel{score: func(context.Context, judge.ScoreRequest) (judge.ScoreResponse, error) {
+		return judge.ScoreResponse{}, errors.New(quote)
+	}}
+	for name, tt := range map[string]struct {
+		model *fakeModel
+		llm   *fakeLLM
+	}{
+		"overturned": {scores(nil), overturn}, "confirmed": {scores(nil), reviews()},
+		"LLM error": {scores(nil), broken}, "model error": {brokenModel, reviews()},
+	} {
+		var logs strings.Builder
+		engine := newEngine(t, tt.model, tt.llm, func(c *judge.Config) {
+			c.Logger = funcr.New(func(_, args string) { logs.WriteString(args + "\n") }, funcr.Options{Verbosity: 10})
+		})
+		mustJudge(t, engine, configMap, rules("a"))
+		if strings.Contains(logs.String(), "eu-west-1") {
+			t.Errorf("%s: the log has manifest contents: %s", name, logs.String())
+		}
+	}
+}
+
 func TestOverturnsAreLogged(t *testing.T) {
+	const quote = "about data.region: eu-west-1"
 	var logs []string
 	var hooked []judge.Overturn
 	calls := map[judge.Component]int{}
-	engine := newEngine(t, scores(map[string]float64{"wrong": 0.25}), reviews("wrong"), func(c *judge.Config) {
+	llm := reviews("wrong")
+	answer := llm.review
+	llm.review = func(ctx context.Context, r judge.ReviewRequest) (judge.ReviewResponse, error) {
+		response, err := answer(ctx, r)
+		response.Reviews[1].Explanation = quote // rules are sorted: right, wrong
+		return response, err
+	}
+	engine := newEngine(t, scores(map[string]float64{"wrong": 0.25}), llm, func(c *judge.Config) {
 		c.Logger = funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{})
 		c.Hooks.Overturned = func(o judge.Overturn) { hooked = append(hooked, o) }
 		c.Hooks.Called = func(c judge.Call) { calls[c.Component]++ }
@@ -480,7 +623,7 @@ func TestOverturnsAreLogged(t *testing.T) {
 	}
 	want := []judge.Overturn{{
 		Rule: "rule-wrong", Resource: judge.Resource{Version: "v1", Kind: "ConfigMap", Namespace: "apps", Name: "cm"},
-		Score: 0.25, Threshold: 0.7, Explanation: "about wrong",
+		Score: 0.25, Threshold: 0.7, Explanation: quote,
 	}}
 	if !reflect.DeepEqual(hooked, want) {
 		t.Errorf("hook got %+v, want %+v", hooked, want)
@@ -488,12 +631,12 @@ func TestOverturnsAreLogged(t *testing.T) {
 	if len(logs) != 1 {
 		t.Fatalf("logged %q, want one line", logs)
 	}
-	for _, part := range []string{`"rule"="rule-wrong"`, `"kind"="ConfigMap"`, `"namespace"="apps"`, `"name"="cm"`, `"score"=0.25`, `"explanation"="about wrong"`} {
+	for _, part := range []string{`"rule"="rule-wrong"`, `"kind"="ConfigMap"`, `"namespace"="apps"`, `"name"="cm"`, `"score"=0.25`} {
 		if !strings.Contains(logs[0], part) {
 			t.Errorf("the log lacks %s: %s", part, logs[0])
 		}
 	}
-	if strings.Contains(logs[0], "eu-west-1") {
+	if strings.Contains(logs[0], "eu-west-1") || strings.Contains(logs[0], "explanation") {
 		t.Errorf("the log has manifest contents: %s", logs[0])
 	}
 	if want := map[judge.Component]int{judge.ComponentDecisionModel: 1, judge.ComponentLLM: 1}; !maps.Equal(calls, want) {
@@ -566,6 +709,101 @@ func TestCacheIsBounded(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestCacheIsBoundedByBytes(t *testing.T) {
+	long := strings.Repeat("x", 900)
+	llm := &fakeLLM{review: func(context.Context, judge.ReviewRequest) (judge.ReviewResponse, error) {
+		return judge.ReviewResponse{Reviews: []judge.Review{{RuleID: "R1", Violated: true, Explanation: long}}}, nil
+	}}
+	cached := func(cacheBytes int) (count int) {
+		engine := newEngine(t, scores(nil), llm, func(c *judge.Config) { c.CacheBytes = cacheBytes })
+		for range 2 {
+			count = 0
+			for i := range 10 {
+				manifest := fmt.Sprintf(`{apiVersion: v1, kind: ConfigMap, metadata: {name: cm%d}}`, i)
+				if mustJudge(t, engine, manifest, rules("a")).Cached {
+					count++
+				}
+			}
+		}
+		return count
+	}
+	if got := cached(1 << 20); got != 10 {
+		t.Errorf("%d of 10 entries fit 1 MiB", got)
+	}
+	if got := cached(500); got != 0 {
+		t.Errorf("%d entries bigger than the limit were kept", got)
+	}
+	// Ten entries of over 900 bytes don't fit, and they are asked for in the order
+	// in which they were dropped.
+	if got := cached(5000); got != 0 {
+		t.Errorf("%d entries were still there", got)
+	}
+}
+
+func TestConcurrencyLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var running, most atomic.Int32
+		model := &fakeModel{}
+		model.score = func(context.Context, judge.ScoreRequest) (judge.ScoreResponse, error) {
+			if now := running.Add(1); now > most.Load() {
+				most.Store(now) // rises by one at a time, so nothing higher is lost
+			}
+			defer running.Add(-1)
+			time.Sleep(10 * time.Second)
+			return judge.ScoreResponse{Scores: map[string]float64{"R1": 1}}, nil
+		}
+		engine := newEngine(t, model, reviews(), func(c *judge.Config) { c.MaxConcurrent, c.Timeout = 2, 25*time.Second })
+		judgeOne := func(ctx context.Context, name string) judge.Verdict {
+			result, err := engine.Judge(ctx, judge.Input{
+				Object: object(t, `{apiVersion: v1, kind: ConfigMap, metadata: {name: `+name+`}}`), Rules: rules("a"),
+			})
+			if err != nil {
+				t.Error(err)
+				return judge.Verdict{}
+			}
+			return result.Verdicts[0]
+		}
+		var wg sync.WaitGroup
+		started := time.Now()
+		for i := range 4 { // two run at once, two after them
+			wg.Go(func() {
+				if v := judgeOne(t.Context(), fmt.Sprint("first", i)); v.Outcome != judge.Passed {
+					t.Errorf("got %+v", v)
+				}
+			})
+		}
+		synctest.Wait()
+		wg.Go(func() { // gives up while waiting, so it is never judged
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			v := judgeOne(ctx, "impatient")
+			if v.Outcome != judge.CouldNotJudge || v.Failure.Reason != judge.ReasonTimeout || time.Since(started) != 5*time.Second {
+				t.Errorf("after %v: %+v", time.Since(started), v)
+			}
+		})
+		wg.Wait()
+		if most.Load() != 2 || model.calls.Load() != 4 || time.Since(started) != 20*time.Second {
+			t.Errorf("%d at once, %d judged in %v", most.Load(), model.calls.Load(), time.Since(started))
+		}
+
+		// The engine's own timeout ends while waiting.
+		model.score = func(ctx context.Context, _ judge.ScoreRequest) (judge.ScoreResponse, error) {
+			<-ctx.Done()
+			return judge.ScoreResponse{}, ctx.Err()
+		}
+		for i := range 2 {
+			wg.Go(func() { judgeOne(t.Context(), fmt.Sprint("slow", i)) })
+		}
+		synctest.Wait()
+		calls := model.calls.Load()
+		v := judgeOne(t.Context(), "late")
+		if v.Failure.Component != judge.ComponentEngine || v.Failure.Reason != judge.ReasonTimeout || model.calls.Load() != calls {
+			t.Errorf("got %+v after %d calls", v, model.calls.Load()-calls)
+		}
+		wg.Wait()
+	})
 }
 
 func TestSimultaneousRequestsShareOneJudgment(t *testing.T) {

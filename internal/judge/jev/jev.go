@@ -46,7 +46,10 @@ const (
 
 // Config configures the adapter. Empty fields mean the defaults.
 type Config struct {
-	URL       string // without /systemone
+	URL string // without /systemone
+	// AllowHTTP accepts an http URL, which sends the API key and the manifests
+	// unencrypted.
+	AllowHTTP bool
 	Model     string
 	Timeout   time.Duration
 	Transport http.RoundTripper
@@ -71,7 +74,10 @@ func New(config Config) (*Model, error) {
 	if config.Timeout == 0 {
 		config.Timeout = DefaultTimeout
 	}
-	client, err := api.New(config.URL, "/systemone", KeyEnv, config.Timeout, config.Transport)
+	client, err := api.New(api.Config{
+		URL: config.URL, Path: "/systemone", KeyEnv: KeyEnv, AllowHTTP: config.AllowHTTP,
+		Timeout: config.Timeout, Transport: config.Transport,
+	})
 	if err != nil {
 		return nil, err
 	}

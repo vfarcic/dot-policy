@@ -41,7 +41,7 @@ func score(t *testing.T, manifest, reply string) (request, judge.ScoreResponse, 
 		_, _ = w.Write([]byte(reply))
 	}))
 	defer server.Close()
-	model, err := New(Config{URL: server.URL + "/v1", Model: "m"})
+	model, err := New(Config{URL: server.URL + "/v1", AllowHTTP: true, Model: "m"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +114,9 @@ func TestConfig(t *testing.T) {
 		t.Error("a missing API key was accepted")
 	}
 	t.Setenv(KeyEnv, "key-value")
+	if _, err := New(Config{URL: "http://jev.internal"}); err == nil {
+		t.Error("http was accepted")
+	}
 	base, err := New(Config{})
 	if err != nil {
 		t.Fatal(err)

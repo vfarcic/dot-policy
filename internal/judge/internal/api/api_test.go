@@ -20,10 +20,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/vfarcic/dot-policy/internal/judge"
@@ -36,27 +38,110 @@ const (
 
 func TestNew(t *testing.T) {
 	for _, url := range []string{"", "api.example.com", "ftp://example.com", "https://user:pw@example.com", "https://example.com?key=x", "http://\x00"} {
-		_, err := New(url, "/x", keyEnv, time.Second, nil)
+		_, err := New(Config{URL: url, KeyEnv: keyEnv, Timeout: time.Second})
 		if err == nil {
 			t.Errorf("%q was accepted", url)
 		} else if strings.Contains(err.Error(), "pw") {
 			t.Errorf("the error repeats credentials: %v", err)
 		}
 	}
-	if _, err := New("https://example.com", "/x", keyEnv, 0, nil); err == nil {
+	if _, err := New(Config{URL: "https://example.com", KeyEnv: keyEnv}); err == nil {
 		t.Error("no timeout was accepted")
 	}
-	if c, err := New("https://example.com/v1/", "/x", keyEnv, time.Second, nil); err != nil || c.URL() != "https://example.com/v1/x" || c.HasKey() {
+	if c, err := New(Config{URL: "https://example.com/v1/", Path: "/x", KeyEnv: keyEnv, Timeout: time.Second}); err != nil || c.URL() != "https://example.com/v1/x" || c.HasKey() {
 		t.Errorf("got %v, %v", c, err)
 	}
 }
+
+func TestPlainHTTP(t *testing.T) {
+	config := Config{URL: "http://llm.internal", KeyEnv: keyEnv, Timeout: time.Second}
+	if _, err := New(config); err != nil {
+		t.Errorf("rejected without a key: %v", err)
+	}
+	t.Setenv(keyEnv, key)
+	if _, err := New(config); err == nil || strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), keyEnv) {
+		t.Errorf("err = %v", err)
+	}
+	config.URL = "HTTP://llm.internal"
+	if _, err := New(config); err == nil {
+		t.Error("an uppercase scheme was accepted")
+	}
+	config.AllowHTTP = true
+	if _, err := New(config); err != nil {
+		t.Errorf("rejected although allowed: %v", err)
+	}
+}
+
+// TestRetry checks what is repeated, and that it stays within the timeout.
+func TestRetry(t *testing.T) {
+	tests := map[string]struct {
+		statuses   []int
+		retryAfter string
+		slow       time.Duration // for the first answer
+		requests   int
+		want       judge.Reason // empty means success
+		took       time.Duration
+	}{
+		"overloaded once":      {[]int{429, 200}, "", 0, 2, "", retryDelay},
+		"failed once":          {[]int{503, 200}, "", 0, 2, "", retryDelay},
+		"failed twice":         {[]int{500, 502, 200}, "", 0, 2, judge.ReasonUnavailable, retryDelay},
+		"the server says when": {[]int{429, 200}, "3", 0, 2, "", 3 * time.Second},
+		"another failure":      {[]int{503, 401}, "", 0, 2, judge.ReasonRejected, retryDelay},
+		"odd header":           {[]int{429, 200}, "soon", 0, 2, "", retryDelay},
+		"too late":             {[]int{429, 200}, "10", 0, 1, judge.ReasonUnavailable, 0},
+		"no time":              {[]int{503, 200}, "", 6 * time.Second, 1, judge.ReasonUnavailable, 6 * time.Second},
+		"not worth it":         {[]int{400, 200}, "", 0, 1, judge.ReasonRejected, 0},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				requests := 0
+				client, err := New(Config{
+					URL: "https://example.com", KeyEnv: keyEnv, Timeout: 10 * time.Second,
+					Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+						if body, _ := io.ReadAll(r.Body); string(body) != `"sent"` {
+							t.Errorf("request %d has the body %q", requests, body)
+						}
+						if requests == 0 {
+							time.Sleep(tt.slow)
+						}
+						recorder := httptest.NewRecorder()
+						recorder.Header().Set("Retry-After", tt.retryAfter)
+						recorder.WriteHeader(tt.statuses[requests])
+						_, _ = recorder.WriteString(`{}`)
+						requests++
+						return recorder.Result(), nil
+					}),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				started := time.Now()
+				var into map[string]any
+				err = client.Post(t.Context(), "sent", &into)
+				if tt.want != "" {
+					checkReason(t, err, tt.want)
+				} else if err != nil {
+					t.Error(err)
+				}
+				if requests != tt.requests || time.Since(started) != tt.took {
+					t.Errorf("%d requests in %v, want %d in %v", requests, time.Since(started), tt.requests, tt.took)
+				}
+			})
+		})
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func post(t *testing.T, ctx context.Context, timeout time.Duration, handler http.HandlerFunc) error {
 	t.Helper()
 	t.Setenv(keyEnv, key+"\n")
 	server := httptest.NewServer(handler)
 	defer server.Close()
-	client, err := New(server.URL, "/x", keyEnv, timeout, nil)
+	client, err := New(Config{URL: server.URL, Path: "/x", KeyEnv: keyEnv, AllowHTTP: true, Timeout: timeout})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,6 +166,7 @@ func TestPost(t *testing.T) {
 		t.Error(err)
 	}
 
+	const filtered = "content filter"
 	echo := `, "message": "bad key ` + key + `, input sent"`
 	tests := map[string]struct {
 		status int
@@ -92,6 +178,10 @@ func TestPost(t *testing.T) {
 		"odd code":         {400, `{"error": {"code": "` + key + `"}}`, judge.ReasonRejected, "400"},
 		"numeric code":     {400, `{"error": {"code": 400` + echo + `}}`, judge.ReasonRejected, "400"},
 		"Jev validation":   {422, `{"detail": [{"input": "sent"}]}`, judge.ReasonRejected, "422"},
+		"filtered":         {400, `{"error": {"code": "content_filter"` + echo + `}}`, judge.ReasonRefused, filtered},
+		"policy":           {400, `{"error": {"code": "content_policy_violation"` + echo + `}}`, judge.ReasonRefused, filtered},
+		"invalid prompt":   {400, `{"error": {"code": "invalid_prompt"` + echo + `}}`, judge.ReasonRefused, filtered},
+		"filter as a type": {400, `{"error": {"type": "content_filter", "code": null` + echo + `}}`, judge.ReasonRefused, filtered},
 		"rate limit":       {429, ``, judge.ReasonUnavailable, "429"},
 		"overloaded":       {529, `<html>`, judge.ReasonUnavailable, "529"},
 		"redirect":         {307, ``, judge.ReasonRejected, "307"},
@@ -113,8 +203,12 @@ func TestPost(t *testing.T) {
 				w.WriteHeader(tt.status)
 				_, _ = w.Write([]byte(tt.body))
 			})
-			if requests != 1 {
-				t.Errorf("%d requests, want 1", requests)
+			want := 1
+			if tt.want == judge.ReasonUnavailable {
+				want = 2 // see TestRetry
+			}
+			if requests != want {
+				t.Errorf("%d requests, want %d", requests, want)
 			}
 			if tt.want == "" {
 				if !errors.Is(err, judge.ErrTooLarge) {
@@ -155,7 +249,7 @@ func TestNoAnswer(t *testing.T) {
 
 	server := httptest.NewServer(nil)
 	server.Close()
-	client, err := New(server.URL, "", keyEnv, time.Minute, nil)
+	client, err := New(Config{URL: server.URL, KeyEnv: keyEnv, AllowHTTP: true, Timeout: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}

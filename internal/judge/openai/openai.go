@@ -52,9 +52,12 @@ const (
 
 // Config configures the adapter. Empty fields mean the defaults.
 type Config struct {
-	URL     string // without /chat/completions
-	Model   string
-	Timeout time.Duration
+	URL string // without /chat/completions
+	// AllowHTTP accepts an http URL although an API key is set. The key and the
+	// manifests are then sent unencrypted. It is for models inside the cluster.
+	AllowHTTP bool
+	Model     string
+	Timeout   time.Duration
 	// ReasoningEffort is sent if it isn't empty. Which values work depends on the
 	// model.
 	ReasoningEffort string
@@ -86,7 +89,10 @@ func New(config Config) (*Model, error) {
 	if config.MaxTokens == 0 {
 		config.MaxTokens = DefaultMaxTokens
 	}
-	client, err := api.New(config.URL, "/chat/completions", KeyEnv, config.Timeout, config.Transport)
+	client, err := api.New(api.Config{
+		URL: config.URL, Path: "/chat/completions", KeyEnv: KeyEnv, AllowHTTP: config.AllowHTTP,
+		Timeout: config.Timeout, Transport: config.Transport,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -192,8 +198,10 @@ func (m *Model) Review(ctx context.Context, r judge.ReviewRequest) (judge.Review
 	switch {
 	case choice.Message.Refusal != "" || choice.FinishReason == "content_filter":
 		return result, &judge.Error{Reason: judge.ReasonRefused, Message: "the model declined to answer"}
+	case choice.FinishReason == "length":
+		return result, &judge.Error{Reason: judge.ReasonCutOff, Message: "the answer reached the token limit"}
 	case choice.FinishReason != "stop":
-		return result, api.Invalid("the answer was cut off")
+		return result, api.Invalid("the answer didn't end normally")
 	}
 	var parsed answer
 	if json.Unmarshal([]byte(choice.Message.Content), &parsed) != nil {

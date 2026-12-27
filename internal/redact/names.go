@@ -23,6 +23,8 @@ import (
 	"unicode"
 )
 
+const nameField = "name"
+
 type sensitivity int
 
 const (
@@ -45,14 +47,19 @@ var (
 	// harmlessEndings are the last words of names that describe a secret or point
 	// to it instead of holding it, as in passwordSecretRef or tokenExpirationSeconds.
 	harmlessEndings = []string{
-		"ref", "refs", "reference", "name", "names", "namespace", "selector", "file", "path", "policy", "length",
+		"ref", "refs", "reference", nameField, "names", "namespace", "selector", "file", "path", "policy", "length",
 		"id", "ids", "arn", "type", "kind", "version", "seconds", "enabled", "expiration", "ttl", "url", "uri",
 	}
 	// referenceFields keep their value inside an object with a sensitive name, as
 	// in "secret: {secretName: x, items: [{key: a, path: b}]}".
-	referenceFields = []string{"key", "group", "apiversion", "source", "optional", "audience", "operator", "user"}
+	referenceFields = []string{"group", "apiversion", "source", "optional", "audience", "operator", "user"}
 
-	pairNames  = []string{"name", "key", "parametername"}
+	// besideKey are the fields that make a "key" next to them the name of an entry,
+	// as in {name: db, key: password} and {key: a, path: b}. Alone, as in
+	// "credentials: {key: x}", it is likely the secret itself.
+	besideKey = []string{nameField, "secretname", "path"}
+
+	pairNames  = []string{nameField, "key", "parametername"}
 	pairValues = []string{"value", "values", "stringvalue", "parametervalue"}
 )
 
@@ -109,15 +116,27 @@ func splitWords(name string) []string {
 
 // isReferenceField reports whether the field of an object with a sensitive name
 // says where the secret is instead of holding it.
-func isReferenceField(key string) bool {
+func isReferenceField(obj map[string]any, key string) bool {
+	if strings.EqualFold(key, "key") {
+		for sibling := range obj {
+			if slices.Contains(besideKey, strings.ToLower(sibling)) {
+				return true
+			}
+		}
+		return false
+	}
 	words := splitWords(key)
 	return len(words) > 0 && slices.Contains(harmlessEndings, words[len(words)-1]) ||
 		slices.Contains(referenceFields, strings.ToLower(key))
 }
 
 // namesSecret reports whether obj is a name and value pair, such as an
-// environment variable, whose name is sensitive.
+// environment variable, whose name is sensitive. A label selector or a toleration
+// also has a key and values, but its operator tells it apart.
 func namesSecret(obj map[string]any) bool {
+	if _, ok := obj["operator"].(string); ok {
+		return false
+	}
 	for key, v := range obj {
 		name, ok := v.(string)
 		if ok && slices.Contains(pairNames, strings.ToLower(key)) && classify(name) != notSensitive {

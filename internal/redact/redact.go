@@ -20,8 +20,12 @@ limitations under the License.
 package redact
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -41,20 +45,40 @@ const (
 	maxEmbedded = 4
 )
 
-// Manifest redacts obj in place and returns the values it removed. schema is the
-// one of the object's CRD, or nil. It also drops every last-applied annotation.
+// Redacted says what was removed from a manifest.
+type Redacted struct {
+	Values Values
+	// Paths are the fields that held the values, such as
+	// spec.containers[0].env[1].value. They never contain a value. A secret inside
+	// a string that holds YAML or JSON has the path of that string. There are at
+	// most 100.
+	Paths []string
+}
+
+const (
+	maxPaths     = 100
+	maxPathBytes = 500
+)
+
+// Manifest redacts obj in place and returns what it removed. schema is the one of
+// the object's CRD, or nil. It also drops every last-applied annotation.
 //
 // The data of Secrets embedded in the object, such as in a List or in a string
 // that holds YAML, is redacted. Refusing an object that is itself a Secret is up
-// to the caller.
-func Manifest(obj map[string]any, schema *apiextensionsv1.JSONSchemaProps, paths []Path) Values {
-	r := &redactor{values: map[string]struct{}{}}
+// to the caller, and so is limiting obj's size: see RenderedSize.
+//
+// The only error is ctx's. Then obj may still hold secrets.
+func Manifest(ctx context.Context, obj map[string]any, schema *apiextensionsv1.JSONSchemaProps, paths []Path) (Redacted, error) {
+	r := &redactor{ctx: ctx, values: map[string]struct{}{}, budget: expansionBudget}
 	active := make([][]string, 0, len(paths))
 	for _, p := range paths {
 		active = append(active, p.segments)
 	}
 	r.object(obj, schema, active, false)
-	return newValues(r.values)
+	if r.err != nil {
+		return Redacted{}, r.err
+	}
+	return Redacted{Values: newValues(r.values), Paths: r.paths}, nil
 }
 
 // IsSecret reports whether the object is a core Secret or a list of them.
@@ -66,8 +90,64 @@ func IsSecret(obj map[string]any) bool {
 }
 
 type redactor struct {
+	ctx context.Context
+	err error // ctx's
+
 	values   map[string]struct{}
 	embedded int
+	// budget is how many bytes the documents in the manifest's strings may still
+	// grow by, all together.
+	budget int
+
+	path  []string // segments that lead to the current value
+	noted bool     // the current path is in paths
+	paths []string
+	// renamed numbers the keys that were redacted.
+	renamed int
+}
+
+// stopped reports whether to give up.
+func (r *redactor) stopped() bool {
+	if r.err == nil {
+		r.err = r.ctx.Err()
+	}
+	return r.err != nil
+}
+
+// at calls visit for the value below segment. Inside a string, the path stays that
+// of the string.
+func (r *redactor) at(segment string, visit func()) {
+	if r.embedded > 0 {
+		visit()
+		return
+	}
+	r.path = append(r.path, segment)
+	r.noted = false
+	visit()
+	r.path = r.path[:len(r.path)-1]
+	r.noted = false
+}
+
+var plainKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+func keySegment(key string) string {
+	if plainKey.MatchString(key) {
+		return "." + key
+	}
+	return fmt.Sprintf("[%q]", key)
+}
+
+// note adds the current path to paths.
+func (r *redactor) note() {
+	if r.noted || len(r.paths) >= maxPaths {
+		return
+	}
+	r.noted = true
+	path := strings.TrimPrefix(strings.Join(r.path, ""), ".")
+	if len(path) > maxPathBytes {
+		path = strings.ToValidUTF8(path[:maxPathBytes], "") + "…"
+	}
+	r.paths = append(r.paths, path)
 }
 
 // value returns the redacted v. active holds what is left of each configured path
@@ -97,40 +177,63 @@ func (r *redactor) object(obj map[string]any, schema *apiextensionsv1.JSONSchema
 		r.secretData(obj)
 		// A SecretList's items don't have to name their kind.
 		if items, ok := obj["items"].([]any); ok {
-			for _, item := range items {
-				if item, ok := item.(map[string]any); ok {
-					r.secretData(item)
+			r.at(".items", func() {
+				for i, item := range items {
+					if item, ok := item.(map[string]any); ok {
+						r.at(fmt.Sprintf("[%d]", i), func() { r.secretData(item) })
+					}
 				}
-			}
+			})
 		}
 	}
 	secretPair := namesSecret(obj)
-	for key, v := range obj {
+	r.fields(obj, func(key string, v any) any {
+		next, whole := advance(active, key)
+		strength := classify(key)
+		// "password: 12345" is a secret, "maxTokens: 4096" isn't.
+		if whole || secretPair && isPairValue(key) || strength == strong && number(v) {
+			return r.all(v)
+		}
+		childSensitive := strength != notSensitive || sensitive && !isReferenceField(obj, key)
+		return r.value(v, childSchema(schema, key), next, childSensitive)
+	})
+}
+
+// fields replaces every field of obj with what redact returns, and drops the
+// last-applied annotation. A key in a known secret format is replaced too.
+func (r *redactor) fields(obj map[string]any, redact func(key string, v any) any) {
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
+		if r.stopped() {
+			return
+		}
 		if key == LastAppliedAnnotation {
 			delete(obj, key)
 			continue
 		}
-		next, whole := advance(active, key)
-		switch {
-		case whole, secretPair && isPairValue(key):
-			obj[key] = r.all(v)
-			continue
+		var secrets []any
+		name := redactFormats(key, func(secret any) { secrets = append(secrets, secret) })
+		r.at(keySegment(name), func() {
+			for _, secret := range secrets {
+				r.record(secret)
+			}
+			obj[key] = redact(key, obj[key])
+		})
+		if name != key {
+			unique := name
+			for _, taken := obj[unique]; taken; _, taken = obj[unique] {
+				r.renamed++
+				unique = fmt.Sprintf("%s-%d", name, r.renamed)
+			}
+			obj[unique] = obj[key]
+			delete(obj, key)
 		}
-		strength := classify(key)
-		if strength == strong && number(v) {
-			// "password: 12345" is a secret, "maxTokens: 4096" isn't.
-			obj[key] = r.all(v)
-			continue
-		}
-		childSensitive := strength != notSensitive || sensitive && !isReferenceField(key)
-		obj[key] = r.value(v, childSchema(schema, key), next, childSensitive)
 	}
 }
 
 func (r *redactor) secretData(obj map[string]any) {
 	for _, field := range []string{"data", "stringData"} {
 		if v, ok := obj[field]; ok {
-			obj[field] = r.leaves(v)
+			r.at(keySegment(field), func() { obj[field] = r.leaves(v) })
 		}
 	}
 }
@@ -145,13 +248,17 @@ func (r *redactor) list(list []any, schema *apiextensionsv1.JSONSchemaProps, act
 	next = append(next, active...)
 	afterFlag := false
 	for i, item := range list {
-		text, isText := item.(string)
-		switch {
-		case whole, isText && afterFlag && !strings.HasPrefix(text, "-"):
-			list[i] = r.all(item)
-		default:
-			list[i] = r.value(item, items, next, sensitive)
+		if r.stopped() {
+			return
 		}
+		text, isText := item.(string)
+		r.at(fmt.Sprintf("[%d]", i), func() {
+			if whole || isText && afterFlag && !strings.HasPrefix(text, "-") {
+				list[i] = r.all(item)
+			} else {
+				list[i] = r.value(item, items, next, sensitive)
+			}
+		})
 		// Command-line arguments: ["--password", "hunter2"].
 		afterFlag = isText && strings.HasPrefix(text, "-") && !strings.Contains(text, "=") &&
 			classify(text) != notSensitive
@@ -160,9 +267,10 @@ func (r *redactor) list(list []any, schema *apiextensionsv1.JSONSchemaProps, act
 
 // all replaces the whole value. What holds no value is kept.
 func (r *redactor) all(v any) any {
-	if v == nil || v == "" {
+	if v == nil || v == "" || v == Marker {
 		return v
 	}
+	r.note()
 	r.record(v)
 	return Marker
 }
@@ -173,13 +281,13 @@ func (r *redactor) leaves(v any) any {
 	if !ok {
 		return r.all(v)
 	}
-	for key := range obj {
-		obj[key] = r.leaves(obj[key])
-	}
+	r.fields(obj, func(_ string, v any) any { return r.leaves(v) })
 	return obj
 }
 
+// record remembers a removed value and where it was.
 func (r *redactor) record(v any) {
+	r.note()
 	switch v := v.(type) {
 	case map[string]any:
 		for _, item := range v {
@@ -214,38 +322,69 @@ func mayHoldDocument(s string) bool {
 	return strings.Contains(s, "\n") || strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")
 }
 
+// expansionBudget limits how much the documents inside a manifest's strings may
+// grow, in bytes, when aliases are replaced with what they stand for and when a
+// document is written back indented. Without it, a few kilobytes could become
+// gigabytes. Beyond it, documents stay as they are, and only known formats are
+// redacted in them.
+const expansionBudget = 256 << 10
+
 // documents redacts the YAML or JSON documents in s. A document without secrets,
 // or one that isn't an object or a list, keeps its text.
 func (r *redactor) documents(s string) string {
 	parts := strings.Split(s, "\n---")
 	for i, part := range parts {
+		if r.stopped() {
+			break
+		}
 		// What follows the separator on its line is a comment or a document.
-		var doc any
-		if yaml.Unmarshal([]byte(part), &doc) != nil {
+		redacted, ok := r.document([]byte(part))
+		if !ok {
 			continue
 		}
-		before, err := json.Marshal(doc)
-		if err != nil {
-			continue
-		}
-		switch doc.(type) {
-		case map[string]any, []any:
-		default:
-			continue
-		}
-		doc = r.value(doc, nil, nil, false)
-		after, err := json.Marshal(doc)
-		if err != nil || string(before) == string(after) {
-			continue
-		}
-		if out, err := yaml.JSONToYAML(after); err == nil {
-			parts[i] = strings.TrimSuffix(string(out), "\n")
-			if i > 0 {
-				parts[i] = "\n" + parts[i]
-			}
+		parts[i] = redacted
+		if i > 0 {
+			parts[i] = "\n" + parts[i]
 		}
 	}
 	return strings.Join(parts, "\n---")
+}
+
+// document returns false if the text can stay as it is.
+func (r *redactor) document(text []byte) (string, bool) {
+	aliases := aliasCost(text)
+	if aliases > r.budget {
+		return "", false
+	}
+	r.budget -= aliases
+	var doc any
+	if yaml.Unmarshal(text, &doc) != nil {
+		return "", false
+	}
+	switch doc.(type) {
+	case map[string]any, []any:
+	default:
+		return "", false
+	}
+	growth := RenderedSize(doc, len(text)+r.budget) - len(text)
+	if growth > r.budget {
+		return "", false
+	}
+	before, err := json.Marshal(doc)
+	if err != nil {
+		return "", false
+	}
+	doc = r.value(doc, nil, nil, false)
+	after, err := json.Marshal(doc)
+	if err != nil || bytes.Equal(before, after) {
+		return "", false
+	}
+	r.budget -= max(growth, 0)
+	out, err := yaml.JSONToYAML(after)
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSuffix(string(out), "\n"), true
 }
 
 func number(v any) bool {
@@ -307,5 +446,5 @@ func (v Values) Scrub(text string) string {
 	for _, value := range v.sorted {
 		text = strings.ReplaceAll(text, value, Marker)
 	}
-	return redactFormats(text, func(any) {})
+	return redactProse(text, func(any) {})
 }

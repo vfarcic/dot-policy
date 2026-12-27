@@ -74,7 +74,7 @@ func evaluate(t *testing.T, args ...string) (Summary, *atomic.Int64) {
 	t.Helper()
 	url, requests := fakes(t)
 	var out strings.Builder
-	args = append([]string{dataFlag, research, "-jev-url", url, "-llm-url", url}, args...)
+	args = append([]string{dataFlag, research, "-jev-url", url, "-llm-url", url, "-allow-http"}, args...)
 	if err := run(t.Context(), args, &out); err != nil {
 		t.Fatal(err)
 	}
