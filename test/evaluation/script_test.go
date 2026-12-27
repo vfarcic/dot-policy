@@ -36,6 +36,8 @@ import (
 const (
 	jevKey = "jev-key-for-tests"
 	llmKey = "llm-key-for-tests"
+
+	helm = "helm"
 )
 
 type result struct {
@@ -76,7 +78,7 @@ func startWith(t *testing.T, log io.Writer, stop func(*os.Process), environment 
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"docker", "kind", "kubectl", "helm", "make", "go"} {
+	for _, name := range []string{"docker", "kind", "kubectl", helm, "make", "go"} {
 		if err := os.Symlink(tool, filepath.Join(tools, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -123,7 +125,7 @@ func withKeys(more ...string) []string {
 
 func TestSucceeds(t *testing.T) {
 	t.Parallel()
-	r := start(t, nil, withKeys(), "--real-judges", "--scenarios", "scoped:2,without-llm-50,audit")
+	r := start(t, nil, withKeys(), "--real-judges", "--scenarios", "scoped:2,without-llm-50,without-llm-70,audit")
 	if r.code != 0 {
 		t.Fatalf("exit code %d\n%s", r.code, r.log)
 	}
@@ -131,7 +133,7 @@ func TestSucceeds(t *testing.T) {
 	runs := 0
 	for _, call := range r.calls {
 		tool, _, _ := strings.Cut(call, " ")
-		usesCluster := tool == "kubectl" || tool == "helm" || strings.HasPrefix(call, "kind create") ||
+		usesCluster := tool == "kubectl" || tool == helm || strings.HasPrefix(call, "kind create") ||
 			strings.HasPrefix(call, "kind delete")
 		if usesCluster && !strings.Contains(call, "--kubeconfig ") {
 			t.Errorf("the kubeconfig isn't named: %s", call)
@@ -139,11 +141,14 @@ func TestSucceeds(t *testing.T) {
 		if strings.Contains(call, jevKey) || strings.Contains(call, llmKey) || strings.Contains(call, "/the/users/config") {
 			t.Errorf("a key or the user's kubeconfig is an argument: %s", call)
 		}
+		if tool == helm {
+			acceptsValues(t, call)
+		}
 		if strings.HasPrefix(call, "client admission") {
 			runs++
 		}
 	}
-	if runs != 3 {
+	if runs != 4 {
 		t.Errorf("%d runs", runs)
 	}
 	if r.exists("other-server") {
@@ -166,6 +171,24 @@ func TestSucceeds(t *testing.T) {
 	}
 	if strings.Contains(r.log, jevKey) || strings.Contains(r.log, llmKey) {
 		t.Error("a key is in the output")
+	}
+}
+
+// acceptsValues renders the chart with the values of a call to Helm, which checks them against
+// the chart's schema. No value has a space.
+func acceptsValues(t *testing.T, call string) {
+	t.Helper()
+	args := []string{"template", "dot-policy", "charts/dot-policy"}
+	fields := strings.Fields(call)
+	for i, field := range fields {
+		if strings.HasPrefix(field, "--set") || field == "--values" {
+			args = append(args, field, fields[i+1])
+		}
+	}
+	command := exec.Command(helm, args...)
+	command.Dir = "../.."
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Errorf("%s:\n%s", call, output)
 	}
 }
 

@@ -260,8 +260,9 @@ for entry in "${list[@]}"; do
   [[ $entry != *:* ]] || runs=${entry##*:}
   log "Scenario $name"
   case $name in
-    without-llm-50) install --set judges.withoutLLM=true,judges.threshold=0.5 ;;
-    without-llm-70) install --set judges.withoutLLM=true,judges.threshold=0.7 ;;
+    # --set would make the threshold a string.
+    without-llm-50) install --set judges.withoutLLM=true --set-json judges.threshold=0.5 ;;
+    without-llm-70) install --set judges.withoutLLM=true --set-json judges.threshold=0.7 ;;
     audit) install --set policyReports.installCRDs=true ;;
     *) install ;;
   esac
