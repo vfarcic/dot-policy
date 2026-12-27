@@ -99,6 +99,9 @@ const configMapResource = "configmaps"
 // bad in a manifest makes it violate every rule.
 const bad = "violating"
 
+// noteKey is the entry of the ConfigMaps that decides.
+const noteKey = "note"
+
 // judges are both fake judges.
 type judges struct {
 	mu          sync.Mutex
@@ -108,6 +111,7 @@ type judges struct {
 	llmErr      error
 	explanation string
 	onScore     func()
+	poison      string // in a manifest makes the LLM fail
 }
 
 func (j *judges) ID() string { return "fake" }
@@ -137,6 +141,9 @@ func (j *judges) Review(_ context.Context, r judge.ReviewRequest) (judge.ReviewR
 	for _, rule := range r.Rules {
 		response.Reviews = append(response.Reviews, judge.Review{RuleID: rule.ID, Violated: true, Explanation: j.explanation})
 	}
+	if j.poison != "" && strings.Contains(r.Manifest, j.poison) {
+		return response, &judge.Error{Reason: judge.ReasonTimeout, Message: "no answer in time"}
+	}
 	return response, j.llmErr
 }
 
@@ -162,6 +169,7 @@ type fixture struct {
 	config    Config
 	auditor   *Auditor
 	offset    time.Duration // of the clock
+	state     *State
 }
 
 // newFixture returns an auditor and a namespace. Everything the test creates through
@@ -169,9 +177,9 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := &fixture{T: t, judges: &judges{explanation: "It is in the EU."}, config: Config{
-		Interval: time.Hour, MaxJudgments: 1000, Rate: 10_000, Concurrency: 4,
+		Interval: time.Hour, MaxJudgments: 1000, MaxPerDay: 100_000, Rate: 10_000, Concurrency: 4,
 		ExcludedNamespaces: match.DefaultExcludedNamespaces(""),
-	}}
+	}, state: NewState(nil, client.ObjectKey{})}
 	ns := &corev1.Namespace{GenerateName: "audit-"}
 	if err := k8s.Create(t.Context(), ns); err != nil {
 		t.Fatal(err)
@@ -194,7 +202,8 @@ func newFixture(t *testing.T) *fixture {
 	return f
 }
 
-// restart replaces the auditor and its engine, which forget everything.
+// restart replaces the auditor and its engine, which forget everything but the state,
+// which is in a Secret in a cluster.
 func (f *fixture) restart(c client.Client, config *rest.Config) {
 	f.Helper()
 	engine, err := judge.New(judge.Config{
@@ -204,7 +213,8 @@ func (f *fixture) restart(c client.Client, config *rest.Config) {
 		f.Fatal(err)
 	}
 	f.auditor, err = New(Options{
-		Config: f.config, Client: c, Rules: k8s, Discovery: discovery.NewDiscoveryClientForConfigOrDie(config), Engine: engine,
+		Config: f.config, Client: c, API: config, Rules: k8s, Discovery: discovery.NewDiscoveryClientForConfigOrDie(config),
+		State: f.state, Engine: engine,
 	})
 	if err != nil {
 		f.Fatal(err)
@@ -257,7 +267,7 @@ func (f *fixture) rule(name string, resources ...string) *policyv1alpha1.Rule {
 func (f *fixture) configMap(name, value string) *corev1.ConfigMap {
 	f.Helper()
 	cm := &corev1.ConfigMap{
-		Name: name, Namespace: f.namespace, Data: map[string]string{"note": value},
+		Name: name, Namespace: f.namespace, Data: map[string]string{noteKey: value},
 	}
 	f.create(cm)
 	return cm
@@ -354,8 +364,8 @@ func TestLifecycle(t *testing.T) {
 
 	// The API server records who applied it, and nothing else.
 	owned := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "good", "namespace": f.namespace},
-		"data": map[string]any{"note": "fine"},
+		"apiVersion": "v1", "kind": configMapKind.GVK.Kind, "metadata": map[string]any{"name": "good", "namespace": f.namespace},
+		"data": map[string]any{noteKey: "fine"},
 	}}
 	if err := k8s.Apply(t.Context(), client.ApplyConfigurationFromUnstructured(owned), client.FieldOwner("other"),
 		client.ForceOwnership); err != nil {
@@ -379,7 +389,7 @@ func TestLifecycle(t *testing.T) {
 		t.Errorf("severity = %s", got)
 	}
 
-	good.Data["note"] = "now " + bad
+	good.Data[noteKey] = "now " + bad
 	if err := k8s.Update(t.Context(), good); err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +472,7 @@ func TestFailingJudge(t *testing.T) {
 			if again := f.run(); again <= minBackoff {
 				t.Errorf("the pause doesn't grow: %s", again)
 			}
-			if calls := f.judges.asked(); calls < 1 || calls > f.config.Concurrency {
+			if calls := f.judges.asked(); calls < 1 || calls > maxFailures+f.config.Concurrency {
 				t.Errorf("%d calls after the pause", calls)
 			}
 			down(f.judges, nil)
@@ -537,16 +547,18 @@ func TestLimit(t *testing.T) {
 // it paid for.
 func TestRulesChangeDuringAudit(t *testing.T) {
 	f := newFixture(t)
-	f.rule("r", "configmaps", "storageclasses")
+	f.config.Concurrency = 1
+	f.restart(k8s, config)
+	f.rule("r", "configmaps")
 	f.configMap("a", bad)
-	f.create(&storagev1.StorageClass{Name: "class", Provisioner: "example.com/x"})
+	f.configMap("b", bad)
 	f.judges.onScore = sync.OnceFunc(func() { f.rule("later", "storageclasses") })
 	f.runAsking(1, "interrupted audit")
 	if status := f.status("r"); status.LastAuditTime != nil {
 		t.Errorf("status = %+v", status)
 	}
 	f.runAsking(1, "next audit")
-	f.expect("r", 2, 1, 0, 0, policyv1alpha1.ReasonComplete)
+	f.expect("r", 2, 2, 0, 0, policyv1alpha1.ReasonComplete)
 }
 
 func TestNoJudges(t *testing.T) {
@@ -581,7 +593,7 @@ func TestMissingReportCRDs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, problem, _ := f.auditor.loadReports(t.Context(), kinds); (problem == "") == want {
+			if _, problem, _ := f.auditor.loadReports(t.Context(), kinds, seals{}); (problem == "") == want {
 				return
 			}
 			time.Sleep(100 * time.Millisecond)

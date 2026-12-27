@@ -93,9 +93,6 @@ type Config struct {
 	CacheSize int
 	// CacheBytes limits the memory the cached verdicts take, approximately.
 	CacheBytes int
-	// FingerprintKey makes fingerprints useless for guessing what a manifest
-	// contained, and impossible to forge. Without a key they are plain hashes.
-	FingerprintKey []byte
 	// MaxConcurrent limits how many manifests the judges work on at the same time.
 	// The others wait. Identical manifests share a judgment and count once.
 	MaxConcurrent int
@@ -213,8 +210,10 @@ type Prepared struct {
 // Fingerprint identifies what the judges are asked: the redacted manifest without
 // what Kubernetes maintains, the field descriptions, the rules and thresholds, and
 // the models. Unlike the verdict cache's key it is the same after a restart, and it
-// can be stored: it doesn't depend on redacted values. It returns false if the
-// manifest can't be sent to the judges. Judge then says why, without asking them.
+// doesn't depend on redacted values. It is a plain hash and says nothing about the
+// verdicts: a caller who stores it where others can read or write has to protect it, as
+// audit does. It returns false if the manifest can't be sent to the judges. Judge then
+// says why, without asking them.
 func (p *Prepared) Fingerprint() (Fingerprint, bool) {
 	return p.fingerprint, p.verdicts == nil
 }
@@ -515,7 +514,7 @@ func (e *Engine) key(original []byte, j judgment) (cacheKey, error) {
 // fingerprint leaves out the original manifest: the judges never see redacted
 // values, and a hash of them doesn't belong where others can read it.
 func (e *Engine) fingerprint(j judgment) (Fingerprint, error) {
-	sum, err := e.question(j).hash(e.config.FingerprintKey)
+	sum, err := e.question(j).hash(nil)
 	return Fingerprint(sum), err
 }
 

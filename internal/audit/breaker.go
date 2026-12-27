@@ -67,7 +67,7 @@ func (b *breaker) observe(verdicts []judge.Verdict, now time.Time) {
 		switch {
 		case v.Outcome == judge.Violated || v.Outcome == judge.Overturned:
 			answered[judge.ComponentLLM] = true
-		case v.Outcome == judge.CouldNotJudge && systemic(v.Failure.Reason):
+		case v.Outcome == judge.CouldNotJudge && systemic(v.Failure.Reason) && isModel(v.Failure.Component):
 			failed[v.Failure.Component] = v.Failure
 		}
 	}
@@ -80,9 +80,11 @@ func (b *breaker) observe(verdicts []judge.Verdict, now time.Time) {
 		}
 	}
 	for component, failure := range failed {
-		b.failures[component]++
-		// After a pause, one failure is enough.
-		if now.Before(b.retryAt) || b.failures[component] < maxFailures && b.trips == 0 {
+		if now.Before(b.retryAt) {
+			continue // it was asked before the pause began
+		}
+		// Also after a pause, one failure isn't enough: it could be the manifest's fault.
+		if b.failures[component]++; b.failures[component] < maxFailures {
 			continue
 		}
 		pause := min(b.interval, minBackoff<<min(b.trips, 20))
@@ -98,6 +100,12 @@ func (b *breaker) pause(now time.Time) time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return max(0, b.retryAt.Sub(now))
+}
+
+// isModel is false for the engine and for CRD schemas. A pause wouldn't help them, and no
+// answer would ever say that they work again.
+func isModel(c judge.Component) bool {
+	return c == judge.ComponentDecisionModel || c == judge.ComponentLLM
 }
 
 // systemic reports whether the reason is likely to affect every manifest.

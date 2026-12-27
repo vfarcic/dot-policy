@@ -19,10 +19,11 @@ package audit
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
-	"fmt"
-	"sync"
+	"slices"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -33,16 +34,16 @@ import (
 // namespaceReports are the reports of one namespace. The key "" stands for
 // cluster-scoped objects.
 type namespaceReports struct {
-	name string
-
 	// Guarded by run.mu.
 	contents
-	unwritable bool
+	dirty   bool // contents differ from what was saved
+	unsaved int  // bytes, about
 
-	reserving sync.Mutex // held while the first report is created
-
-	saving sync.Mutex
-	saved  map[string]savedReport // by name, guarded by saving
+	// Only used by the goroutine that runs the audit.
+	saved      map[string]savedReport // by name
+	count      int                    // of reports, a power of two
+	largest    int                    // bytes when they were last looked at, or -1
+	unwritable error
 }
 
 type savedReport struct {
@@ -50,42 +51,45 @@ type savedReport struct {
 	checksum        [sha256.Size]byte
 }
 
-func newNamespaceReports(name string) *namespaceReports {
-	return &namespaceReports{name: name, contents: newContents(), saved: map[string]savedReport{}}
+func newNamespaceReports(s seals, name string) *namespaceReports {
+	return &namespaceReports{contents: newContents(s, name), saved: map[string]savedReport{}, count: 1, largest: -1}
 }
 
-func (n *namespaceReports) exists() bool {
-	n.saving.Lock()
-	defer n.saving.Unlock()
-	return len(n.saved) > 0
-}
-
-// loadReports reads what earlier audits found out.
-func loadReports(ctx context.Context, reader client.Reader) (map[string]*namespaceReports, error) {
+// loadReports reads what earlier audits found out. Users can write reports too, so only
+// those are read that audit could have written.
+func loadReports(ctx context.Context, l lister, s seals) (map[string]*namespaceReports, error) {
 	namespaces := map[string]*namespaceReports{}
-	for _, kind := range []string{namespacedReport, clusterReport} {
-		list := &unstructured.UnstructuredList{}
-		list.SetGroupVersionKind(reportVersion.WithKind(kind + "List"))
-		err := eachPage(ctx, reader, list, reportPageSize, func() error {
-			for i := range list.Items {
-				report := &policyReport{}
-				if err := runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, report); err != nil {
-					return fmt.Errorf("%s %s/%s: %w", kind, list.Items[i].GetNamespace(), list.Items[i].GetName(), err)
+	for _, resource := range []string{namespacedReports, clusterReports} {
+		err := l.each(ctx, path(reportVersion, resource, ""), parameters{"labelSelector": managedByLabel + "=" + reportSource},
+			func(raw json.RawMessage) error {
+				var head struct{ Metadata reportMetadata }
+				if err := json.Unmarshal(raw, &head); err != nil {
+					return errors.New("a policy report can't be read")
 				}
-				sum, err := report.checksum()
-				if err != nil {
-					return err
+				index, ok := indexOf(head.Metadata.Name)
+				if !ok {
+					return nil
 				}
-				n := namespaces[report.Metadata.Namespace]
+				namespace := head.Metadata.Namespace
+				n := namespaces[namespace]
 				if n == nil {
-					n = newNamespaceReports(report.Metadata.Namespace)
-					namespaces[report.Metadata.Namespace] = n
+					n = newNamespaceReports(s, namespace)
+					namespaces[namespace] = n
 				}
-				n.saved[report.Metadata.Name] = savedReport{report.Metadata.ResourceVersion, sum}
-				n.read(report)
-			}
-			return nil
-		}, client.MatchingLabels{managedByLabel: reportSource})
+				for n.count <= index {
+					n.count *= 2
+				}
+				saved := savedReport{resourceVersion: head.Metadata.ResourceVersion}
+				// Otherwise it is overwritten, and what it was about is judged again.
+				if report := (&policyReport{}); len(raw) <= maxReportBytes && json.Unmarshal(raw, report) == nil {
+					if sum, err := report.checksum(); err == nil {
+						saved.checksum = sum
+						n.read(report)
+					}
+				}
+				n.saved[head.Metadata.Name] = saved
+				return nil
+			})
 		if err != nil {
 			return nil, err
 		}
@@ -93,11 +97,49 @@ func loadReports(ctx context.Context, reader client.Reader) (map[string]*namespa
 	return namespaces, nil
 }
 
+// render returns the reports the namespace should have. The last time in an audit, it
+// also makes them fewer if they are nearly empty. The caller holds run.mu.
+func (n *namespaceReports) render(last bool) (reports []*policyReport, err error) {
+	for {
+		if reports, n.largest, err = n.reports(n.count, last); err != nil {
+			return nil, err
+		}
+		if n.largest <= fullBytes || n.count >= maxReports {
+			break
+		}
+		n.count *= 2
+	}
+	if !last {
+		return reports, nil
+	}
+	if n.empty() {
+		n.count = 1
+		return nil, nil
+	}
+	for n.count > 1 {
+		fewer, largest, err := n.reports(n.count/2, last)
+		if err != nil || largest > growBytes/2 {
+			return reports, err
+		}
+		reports, n.largest, n.count = fewer, largest, n.count/2
+	}
+	return reports, nil
+}
+
 // save writes the reports that differ from the saved ones and deletes those that
-// aren't needed any more. want is nil or what contents.reports returned.
+// aren't needed any more.
 func (n *namespaceReports) save(ctx context.Context, c client.Client, want []*policyReport) error {
-	n.saving.Lock()
-	defer n.saving.Unlock()
+	// New ones first: if they can't be created, nothing has been taken out of the others.
+	isNew := func(r *policyReport) bool { _, ok := n.saved[r.Metadata.Name]; return !ok }
+	slices.SortStableFunc(want, func(a, b *policyReport) int {
+		switch {
+		case isNew(a) == isNew(b):
+			return 0
+		case isNew(a):
+			return -1
+		}
+		return 1
+	})
 	needed := map[string]bool{}
 	for _, report := range want {
 		needed[report.Metadata.Name] = true
@@ -105,10 +147,11 @@ func (n *namespaceReports) save(ctx context.Context, c client.Client, want []*po
 		if err != nil {
 			return err
 		}
-		if saved, ok := n.saved[report.Metadata.Name]; ok && saved.checksum == sum {
+		saved, ok := n.saved[report.Metadata.Name]
+		if ok && saved.checksum == sum {
 			continue
 		}
-		version, err := write(ctx, c, report, n.saved[report.Metadata.Name].resourceVersion)
+		version, err := write(ctx, c, report, saved.resourceVersion)
 		if err != nil {
 			return err
 		}
@@ -119,8 +162,8 @@ func (n *namespaceReports) save(ctx context.Context, c client.Client, want []*po
 			continue
 		}
 		old := &unstructured.Unstructured{}
-		old.SetGroupVersionKind(reportVersion.WithKind(reportKind(n.name)))
-		old.SetNamespace(n.name)
+		old.SetGroupVersionKind(reportVersion.WithKind(reportKind(n.namespace)))
+		old.SetNamespace(n.namespace)
 		old.SetName(name)
 		if err := client.IgnoreNotFound(c.Delete(ctx, old)); err != nil {
 			return err
@@ -173,4 +216,25 @@ func write(ctx context.Context, c client.Client, report *policyReport, resourceV
 // doesn't exist any more.
 func namespaceIsGone(err error) bool {
 	return apierrors.HasStatusCause(err, corev1.NamespaceTerminatingCause) || apierrors.IsNotFound(err)
+}
+
+// mayWriteReports reports whether audit has the permission to write reports in every
+// namespace. If not, there is no point in trying the next one.
+func mayWriteReports(ctx context.Context, c client.Client, namespace string) (bool, error) {
+	resource := namespacedReports
+	if namespace == "" {
+		resource = clusterReports
+	}
+	for _, verb := range []string{"create", "update"} {
+		review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: verb, Group: reportVersion.Group, Resource: resource},
+		}}
+		if err := c.Create(ctx, review); err != nil {
+			return false, err
+		}
+		if !review.Status.Allowed {
+			return false, nil
+		}
+	}
+	return true, nil
 }

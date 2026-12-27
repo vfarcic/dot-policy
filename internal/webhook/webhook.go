@@ -69,7 +69,8 @@ type Config struct {
 	// there is no webhook.
 	ConfigurationName string
 	ServiceName       string
-	// SecretName is the Secret in dot-policy's namespace for the certificate.
+	// SecretName is the Secret in dot-policy's namespace for the certificate. Audit keeps
+	// its state there too, so other entries have to stay.
 	SecretName string
 	// CertDir has a certificate that somebody else renews, such as cert-manager.
 	// SecretName isn't used then.
@@ -87,7 +88,8 @@ func (c *Config) Register(flags *flag.FlagSet) {
 		"name of the ValidatingWebhookConfiguration to keep up to date; without it nothing is enforced at admission")
 	flags.StringVar(&c.ServiceName, "webhook-service", "dot-policy-webhook", "Service of the webhook, in the manager's namespace")
 	flags.StringVar(&c.SecretName, "webhook-secret", "dot-policy-webhook-certificate",
-		"existing Secret in the manager's namespace for the webhook's certificate; not used with -webhook-cert-path")
+		"existing Secret in the manager's namespace for the webhook's certificate, unless -webhook-cert-path is set, "+
+			"and for audit's key and count of judgments")
 	flags.IntVar(&c.UserConcurrency, "admission-concurrency-per-user", 4,
 		"manifests of one user, or of the service accounts of one namespace, that are judged at the same time; others wait")
 	flags.Float64Var(&c.UserRate, "admission-rate-per-user", 2,

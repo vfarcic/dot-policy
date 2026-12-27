@@ -95,13 +95,19 @@ func TestManager(t *testing.T) {
 			t.Errorf("output:\n%s", output)
 		}
 	})
+	const name = "dot-policy-webhook"
+	secret := &corev1.Secret{Name: name, Namespace: "default"}
+	if err := k8s.Create(t.Context(), secret); err != nil {
+		t.Fatal(err)
+	}
 	t.Run("with judges", func(t *testing.T) {
 		judges := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"answers": {"R1": {"type": "noul", "noul": 0.9}}}`))
 		}))
 		defer judges.Close()
 		m := startManager(t, binary, kubeconfig, "TYPESAFE_API_KEY=k", "OPENAI_API_KEY=very-secret-key",
-			"DOT_POLICY_ALLOW_HTTP=true", "DOT_POLICY_JEV_URL="+judges.URL)
+			"DOT_POLICY_ALLOW_HTTP=true", "DOT_POLICY_JEV_URL="+judges.URL,
+			"DOT_POLICY_NAMESPACE=default", "DOT_POLICY_WEBHOOK_SECRET="+name)
 		m.wait("a complete audit", func() bool { return reason() == policyv1alpha1.ReasonComplete })
 		// The system namespaces are cluster-scoped objects, so they are covered.
 		if *rule.Status.Covered < 4 || *rule.Status.Violations != 0 {
@@ -113,12 +119,9 @@ func TestManager(t *testing.T) {
 		}
 	})
 	t.Run("with the webhook", func(t *testing.T) {
-		const name = "dot-policy-webhook"
 		configuration := &admissionregistrationv1.ValidatingWebhookConfiguration{Name: name}
-		for _, object := range []client.Object{configuration, &corev1.Secret{Name: name, Namespace: "default"}} {
-			if err := k8s.Create(t.Context(), object); err != nil {
-				t.Fatal(err)
-			}
+		if err := k8s.Create(t.Context(), configuration); err != nil {
+			t.Fatal(err)
 		}
 		rule.Spec.Mode = policyv1alpha1.EnforceMode
 		if err := k8s.Update(t.Context(), rule); err != nil {
@@ -131,10 +134,20 @@ func TestManager(t *testing.T) {
 			return err == nil && len(configuration.Webhooks) == 1 && len(configuration.Webhooks[0].ClientConfig.CABundle) > 0
 		})
 		m.stop()
+		// Audit and the webhook share it.
+		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(secret), secret); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range []string{"audit-key", "audit-judgments", corev1.TLSCertKey, corev1.TLSPrivateKeyKey} {
+			if len(secret.Data[entry]) == 0 {
+				t.Errorf("the Secret has no %s", entry)
+			}
+		}
 	})
 	t.Run("invalid settings", func(t *testing.T) {
 		for _, variable := range []string{
-			"DOT_POLICY_AUDIT_INTERVAL=1s", "DOT_POLICY_EXCLUDED_NAMESPACES=Not_One", "DOT_POLICY_REDACT_PATHS=a..b",
+			"DOT_POLICY_AUDIT_INTERVAL=1s", "DOT_POLICY_AUDIT_MAX_JUDGMENTS_PER_DAY=0",
+			"DOT_POLICY_EXCLUDED_NAMESPACES=Not_One", "DOT_POLICY_REDACT_PATHS=a..b",
 			"DOT_POLICY_THRESHOLD=high", "DOT_POLICY_JEV_URL=http://example.com",
 			"DOT_POLICY_WEBHOOK_CONFIGURATION=x", // without a namespace
 		} {

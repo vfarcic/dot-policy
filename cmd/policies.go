@@ -41,15 +41,14 @@ import (
 )
 
 const (
-	// fingerprintKeyEnv holds an optional secret. It is not a flag, because arguments
-	// are visible to everyone who can read the Pod.
-	fingerprintKeyEnv = "DOT_POLICY_FINGERPRINT_KEY"
-
 	namespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 
-	// Limits on audit's requests to the API server, which have no limit by default.
+	// Limits on audit's requests to the API server, which have no limit by default. Every
+	// judgment takes one, so the rate of judgments is added.
 	auditQPS   = 20
 	auditBurst = 40
+	// auditAPITimeout keeps an API server that doesn't answer from stopping audit.
+	auditAPITimeout = 2 * time.Minute
 
 	// webhookAPITimeout limits the webhook's own requests to the API server, which
 	// admission requests may be waiting for.
@@ -70,7 +69,8 @@ func (o *policyOptions) register(flags *flag.FlagSet) {
 	o.judges.RegisterJudges(flags)
 	o.audit.Register(flags)
 	o.webhook.Register(flags)
-	flags.StringVar(&o.namespace, "namespace", ownNamespace(), "namespace the manager runs in, for the webhook")
+	flags.StringVar(&o.namespace, "namespace", ownNamespace(),
+		"namespace the manager runs in, for the webhook and the Secret in which audit keeps its state")
 	flags.StringVar(&o.excludedNamespaces, "excluded-namespaces",
 		strings.Join(match.DefaultExcludedNamespaces(ownNamespace()), ","),
 		"comma-separated namespaces that no rule covers, with * for any characters. It replaces the default list, "+
@@ -127,7 +127,7 @@ func setupPolicies(mgr ctrl.Manager, o policyOptions, certificate *webhook.Certi
 	o.audit.ExcludedNamespaces = namespaces
 
 	config := rest.CopyConfig(mgr.GetConfig())
-	config.QPS, config.Burst = auditQPS, auditBurst
+	config.QPS, config.Burst, config.Timeout = auditQPS+float32(o.audit.Rate), auditBurst, auditAPITimeout
 	// Not the manager's client: it would keep every object it reads in memory.
 	direct, err := client.New(config, client.Options{Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper()})
 	if err != nil {
@@ -141,8 +141,14 @@ func setupPolicies(mgr ctrl.Manager, o policyOptions, certificate *webhook.Certi
 	if err != nil {
 		return err
 	}
+	state := audit.NewState(direct, client.ObjectKey{Namespace: o.namespace, Name: o.webhook.SecretName})
+	if !state.Lasting() {
+		setupLog.Info("WARNING: the namespace of the manager isn't known, so every restart judges everything again " +
+			"and resets the daily limit. Set -namespace to change that")
+	}
 	auditor, err := audit.New(audit.Options{
-		Config: o.audit, Client: direct, Rules: mgr.GetClient(), Discovery: discoverer, Engine: engine, NoEngine: missing,
+		Config: o.audit, Client: direct, API: config, Rules: mgr.GetClient(), Discovery: discoverer, State: state,
+		Engine: engine, NoEngine: missing,
 	})
 	if err != nil {
 		return err
@@ -195,10 +201,9 @@ func newEngine(o policyOptions, schemas judge.SchemaSource) (engine *judge.Engin
 	engine, err = judge.New(judge.Config{
 		DecisionModel: judges.DecisionModel, LLM: judges.LLM, Schemas: schemas,
 		Threshold: o.judges.Threshold, Timeout: o.judges.Timeout(),
-		RedactPaths:    splitList(o.redactPaths),
-		FingerprintKey: []byte(os.Getenv(fingerprintKeyEnv)),
-		Logger:         ctrl.Log.WithName("judge"),
-		Hooks:          metrics.Hooks(),
+		RedactPaths: splitList(o.redactPaths),
+		Logger:      ctrl.Log.WithName("judge"),
+		Hooks:       metrics.Hooks(),
 	})
 	if err != nil {
 		return nil, "", err

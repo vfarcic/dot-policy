@@ -24,9 +24,11 @@ package audit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -37,6 +39,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -48,14 +51,16 @@ import (
 )
 
 const (
-	// maxUnwritable is the number of namespaces whose reports can't be written after
-	// which an audit stops judging.
-	maxUnwritable = 3
 	// maxRecheck limits how long audit waits before it looks again for what is
 	// missing in the cluster.
 	maxRecheck = 5 * time.Minute
 	// shutdownTime is what is left to save results when the manager stops.
 	shutdownTime = 5 * time.Second
+	// saveInterval is how often results are saved while an audit judges.
+	saveInterval = 30 * time.Second
+	// paidInAdvance is how many judgments are counted at a time, before they happen. A
+	// crash wastes up to that many.
+	paidInAdvance = 50
 )
 
 // Config is what users can set.
@@ -63,8 +68,11 @@ type Config struct {
 	// Interval is the time between audits.
 	Interval time.Duration
 	// MaxJudgments limits the judgments of one audit. Each one is a request to the
-	// decision model and, for low scores, one to the LLM.
+	// decision model and, for low scores, one to the LLM. When judges fail, it can be
+	// two and four.
 	MaxJudgments int
+	// MaxPerDay limits the judgments of all audits within 24 hours, whatever starts them.
+	MaxPerDay int
 	// Rate limits the judgments per second.
 	Rate float64
 	// Concurrency is the number of resources judged at the same time.
@@ -79,6 +87,8 @@ func (c *Config) Register(flags *flag.FlagSet) {
 	flags.DurationVar(&c.Interval, "audit-interval", time.Hour, "time between audits of the existing resources")
 	flags.IntVar(&c.MaxJudgments, "audit-max-judgments", 1000,
 		"limit on judgments per audit; what is left is judged by the next audits")
+	flags.IntVar(&c.MaxPerDay, "audit-max-judgments-per-day", 5000,
+		"limit on judgments of all audits within 24 hours; changes of rules and restarts don't reset it")
 	flags.Float64Var(&c.Rate, "audit-rate", 5, "limit on judgments per second during an audit")
 	flags.IntVar(&c.Concurrency, "audit-concurrency", 4, "resources judged at the same time during an audit")
 }
@@ -90,6 +100,8 @@ func (c *Config) Validate() error {
 		return errors.New("-audit-interval must be at least 1m")
 	case c.MaxJudgments < 1:
 		return errors.New("-audit-max-judgments must be at least 1")
+	case c.MaxPerDay < 1:
+		return errors.New("-audit-max-judgments-per-day must be at least 1")
 	case !(c.Rate > 0): // also true for NaN
 		return errors.New("-audit-rate must be above 0")
 	case c.Concurrency < 1:
@@ -102,24 +114,29 @@ func (c *Config) Validate() error {
 type Auditor struct {
 	config    Config
 	client    client.Client // must not cache what it reads
+	lister    lister
 	rules     client.Reader // may cache; also for exemptions
 	discovery discovery.DiscoveryInterface
 	engine    *judge.Engine
 	noEngine  string
+	state     *State
 	breaker   *breaker
 	limiter   *rate.Limiter
+	waiting   waiting
 	now       func() time.Time
 }
 
 // Options are the dependencies of an Auditor.
 type Options struct {
 	Config Config
-	// Client reads resources and writes reports and the status of rules. It must not
-	// have a cache, which would keep every resource in memory.
+	// Client writes reports and the status of rules. It must not have a cache.
 	Client client.Client
+	// API is for reading the resources to audit.
+	API *rest.Config
 	// Rules reads the rules and the exemptions. It may have a cache.
 	Rules     client.Reader
 	Discovery discovery.DiscoveryInterface
+	State     *State
 	// Engine is nil if there are no judges. NoEngine then says why.
 	Engine   *judge.Engine
 	NoEngine string
@@ -130,10 +147,16 @@ func New(o Options) (*Auditor, error) {
 	if err := o.Config.Validate(); err != nil {
 		return nil, err
 	}
+	l, err := newLister(o.API)
+	if err != nil {
+		return nil, err
+	}
 	return &Auditor{
-		config: o.Config, client: o.Client, rules: o.Rules, discovery: o.Discovery, engine: o.Engine, noEngine: o.NoEngine,
+		config: o.Config, client: o.Client, lister: l, rules: o.Rules, discovery: o.Discovery,
+		engine: o.Engine, noEngine: o.NoEngine, state: o.State,
 		breaker: &breaker{interval: o.Config.Interval, failures: map[judge.Component]int{}},
 		limiter: rate.NewLimiter(rate.Limit(o.Config.Rate), 1),
+		waiting: waiting{},
 		now:     time.Now,
 	}, nil
 }
@@ -146,7 +169,7 @@ var errRulesChanged = errors.New("the rules changed")
 func (a *Auditor) Run(ctx context.Context) (next time.Duration, err error) {
 	started := a.now()
 	result := metrics.AuditFailed
-	defer func() { metrics.Audited(result, a.now().Sub(started)) }()
+	defer func() { metrics.Audited(result, a.now(), a.now().Sub(started)) }()
 
 	rules, err := a.listRules(ctx)
 	if err != nil {
@@ -156,53 +179,72 @@ func (a *Auditor) Run(ctx context.Context) (next time.Duration, err error) {
 		log.FromContext(ctx).Info("Can't audit: there are no judges", "reason", a.noEngine)
 		return a.config.Interval, a.refuse(ctx, rules, policyv1alpha1.ReasonJudgesNotConfigured, a.noEngine)
 	}
+	a.begin(ctx, rules, started)
+	next, result, err = a.audit(ctx, rules, started)
+	if ctx.Err() != nil {
+		return a.config.Interval, nil // the manager stops
+	}
+	if err != nil {
+		// Otherwise the status would still show what the last audit found.
+		return 0, errors.Join(err, a.refuse(ctx, rules, policyv1alpha1.ReasonAuditFailed, err.Error()))
+	}
+	return next, nil
+}
+
+func (a *Auditor) audit(ctx context.Context, rules []*policyv1alpha1.Rule, started time.Time) (
+	next time.Duration, result metrics.AuditResult, err error) {
+	result = metrics.AuditFailed
+	key, err := a.state.key(ctx)
+	if err != nil {
+		return 0, result, err
+	}
 	exemptions, err := a.listExemptions(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("listing the exemptions: %w", err)
+		return 0, result, fmt.Errorf("listing the exemptions: %w", err)
 	}
 	kinds, err := served.Discover(a.discovery)
 	if err != nil {
-		return 0, fmt.Errorf("discovering the kinds: %w", err)
+		return 0, result, fmt.Errorf("discovering the kinds: %w", err)
 	}
-	reports, problem, err := a.loadReports(ctx, kinds)
+	reports, problem, err := a.loadReports(ctx, kinds, seals{key})
 	if err != nil {
-		return 0, fmt.Errorf("reading the policy reports: %w", err)
+		return 0, result, fmt.Errorf("reading the policy reports: %w", err)
 	}
 	if problem != "" {
 		log.FromContext(ctx).Info("Can't audit: results can't be stored", "reason", problem)
-		return min(a.config.Interval, maxRecheck), a.refuse(ctx, rules, policyv1alpha1.ReasonReportsUnavailable, problem)
+		return min(a.config.Interval, maxRecheck), result, a.refuse(ctx, rules, policyv1alpha1.ReasonReportsUnavailable, problem)
 	}
 
 	r := &run{
-		Auditor: a, rules: rules, exemptions: exemptions, started: started, kinds: kinds, namespaces: reports,
-		owners: &owners{client: a.client, kinds: kinds, known: map[schema.GroupResource]func() map[string]struct{}{}},
-		kept:   map[schema.GroupResource]bool{}, unreadable: map[schema.GroupResource]string{},
+		Auditor: a, seals: seals{key}, rules: rules, exemptions: exemptions, started: started, kinds: kinds, namespaces: reports,
+		owners: &owners{lister: a.lister, kinds: kinds, known: map[schema.GroupResource]map[ownerID]podHash{}},
+		queue:  queue{limit: a.config.MaxJudgments}, waiting: waiting{},
+		kept: map[schema.GroupResource]bool{}, unreadable: map[schema.GroupResource]string{},
 		covered: map[string]int32{}, exempted: map[string]int32{}, pending: map[string]int32{},
 	}
-	err = r.everything(ctx)
-	if errors.Is(err, errRulesChanged) || ctx.Err() != nil {
-		result = metrics.AuditInterrupted
+	if err := r.scanAndJudge(ctx); err != nil {
+		// What was paid for is kept, whatever happened.
 		saving, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTime)
 		defer cancel()
-		r.save(saving)
-		// The change of the rules has already asked for the next audit.
-		return a.config.Interval, nil
-	}
-	if err != nil {
-		return 0, err
+		r.save(saving, false)
+		if errors.Is(err, errRulesChanged) || ctx.Err() != nil {
+			// The change of the rules has already asked for the next audit.
+			return a.config.Interval, metrics.AuditInterrupted, nil
+		}
+		return 0, result, err
 	}
 	r.prune()
-	r.save(ctx)
+	r.save(ctx, true)
 	if err := r.report(ctx); err != nil {
-		return 0, fmt.Errorf("writing the status of the rules: %w", err)
+		return 0, result, fmt.Errorf("writing the status of the rules: %w", err)
 	}
-	result = metrics.AuditFinished
 	log.FromContext(ctx).Info("Audit finished", "rules", len(rules), "judgments", r.judgments,
 		"pending", r.pendingObjects, "unreadableKinds", len(r.unreadable)+len(kinds.Failed), "stopped", r.stopMessage)
+	next = r.untilExpiry()
 	if r.stopReason == policyv1alpha1.ReasonJudgeFailing {
-		return min(a.config.Interval, max(a.breaker.pause(a.now()), time.Second)), nil
+		next = max(a.breaker.pause(a.now()), time.Second)
 	}
-	return min(a.config.Interval, r.untilExpiry()), nil
+	return min(a.config.Interval, next), metrics.AuditFinished, nil
 }
 
 // listExemptions returns the exemptions by namespace.
@@ -249,67 +291,87 @@ func (a *Auditor) listRules(ctx context.Context) ([]*policyv1alpha1.Rule, error)
 }
 
 // loadReports returns a problem if there is no place for results.
-func (a *Auditor) loadReports(ctx context.Context, kinds served.Kinds) (map[string]*namespaceReports, string, error) {
+func (a *Auditor) loadReports(ctx context.Context, kinds served.Kinds, s seals) (map[string]*namespaceReports, string, error) {
 	if err := kinds.Failed[reportVersion.Group]; err != nil {
 		return nil, "", err
 	}
-	for _, name := range []string{"policyreports", "clusterpolicyreports"} {
+	for _, name := range []string{namespacedReports, clusterReports} {
 		k, ok := kinds.Find(schema.GroupResource{Group: reportVersion.Group, Resource: name})
 		if !ok || k.GVK.Version != reportVersion.Version {
 			return nil, fmt.Sprintf("the CustomResourceDefinition %s.%s with the version %s isn't installed",
 				name, reportVersion.Group, reportVersion.Version), nil
 		}
 	}
-	reports, err := loadReports(ctx, a.client)
+	reports, err := loadReports(ctx, a.lister, s)
 	if apierrors.IsForbidden(err) {
 		return nil, "the policy reports can't be read: " + err.Error(), nil
 	}
 	return reports, "", err
 }
 
-// run is one audit.
+// run is one audit. It first looks at every object, one after the other, and then judges
+// those that need it. Only what mu guards is used by the judgments, which run at the
+// same time.
 type run struct {
 	*Auditor
+	seals seals
 	rules []*policyv1alpha1.Rule
 	// exemptions by namespace. started decides which have expired.
 	exemptions map[string][]policyv1alpha1.Exemption
 	started    time.Time
 	kinds      served.Kinds
 	owners     *owners
+	queue      queue
+	unreadable map[schema.GroupResource]string
 
 	mu         sync.Mutex
 	namespaces map[string]*namespaceReports
+	waiting    waiting
 	// kept are resources of which not every object could be looked at, so that
 	// what is known about the others must stay.
-	kept       map[schema.GroupResource]bool
-	unreadable map[schema.GroupResource]string
-	covered    map[string]int32 // by rule
-	exempted   map[string]int32 // by rule
-	pending    map[string]int32 // by rule
-
+	kept           map[schema.GroupResource]bool
+	covered        map[string]int32 // by rule
+	exempted       map[string]int32 // by rule
+	pending        map[string]int32 // by rule
 	pendingObjects int
-	judgments      int
-	unsaved        bool // judgments
-	unwritable     int  // namespaces
-	stopReason     string
-	stopMessage    string
+
+	judgments   int
+	paid        int // of the daily limit, but not used yet
+	stopReason  string
+	stopMessage string
 }
 
-// everything looks at every object that a rule can cover.
-func (r *run) everything(ctx context.Context) error {
+func (r *run) scanAndJudge(ctx context.Context) error {
+	if err := r.scan(ctx); err != nil {
+		maps.Copy(r.Auditor.waiting, r.waiting) // the rest is still as it was
+		return err
+	}
+	r.Auditor.waiting = r.waiting
+	return r.judge(ctx)
+}
+
+// scan looks at every object that a rule can cover.
+func (r *run) scan(ctx context.Context) error {
 	for _, k := range r.kinds.Kinds {
 		if !slices.ContainsFunc(r.rules, func(rule *policyv1alpha1.Rule) bool { return r.coversKind(rule, k) }) {
 			continue
 		}
-		list := &unstructured.UnstructuredList{}
-		list.SetGroupVersionKind(k.GVK.GroupVersion().WithKind(k.GVK.Kind + "List"))
-		err := eachPage(ctx, r.client, list, pageSize, func() error {
-			r.page(ctx, k, list.Items)
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if r.unsaved {
-				r.save(ctx)
+		err := r.lister.eachPage(ctx, kindPath(k, ""), func(page []json.RawMessage) error {
+			for i, raw := range page {
+				page[i] = nil
+				object, err := decode(k, raw)
+				if err != nil {
+					return err
+				}
+				if s, prepared := r.look(ctx, k, object); prepared != nil {
+					s.postpone()
+					r.queue.add(candidate{
+						kind: k, namespace: object.GetNamespace(), name: object.GetName(), id: s.id, since: s.wait(), tally: s.tally,
+					})
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 			}
 			return r.checkRules(ctx)
 		})
@@ -331,6 +393,105 @@ func (r *run) everything(ctx context.Context) error {
 	return r.checkRules(ctx)
 }
 
+// judge asks the judges about the objects in the queue until a limit is reached.
+func (r *run) judge(ctx context.Context) error {
+	defer r.giveBack(ctx)
+	slots := make(chan struct{}, r.config.Concurrency)
+	var judging sync.WaitGroup
+	defer judging.Wait()
+	saved := r.now()
+	for _, c := range r.queue.fair() {
+		if r.now().Sub(saved) >= saveInterval {
+			r.save(ctx, false)
+			saved = r.now()
+		}
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if err := r.checkRules(ctx); err != nil {
+			return err
+		}
+		ask, next := r.next(ctx, c)
+		if ask != nil {
+			judging.Go(func() {
+				defer func() { <-slots }()
+				ask()
+			})
+			continue
+		}
+		<-slots
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !next {
+			return nil
+		}
+	}
+	return nil
+}
+
+// next returns what judges a candidate, or nothing if it isn't possible or necessary.
+// next is false if no other can be judged either.
+func (r *run) next(ctx context.Context, c candidate) (ask func(), next bool) {
+	if r.stopped() {
+		return nil, false
+	}
+	if !r.reserve(ctx, r.reportsOf(c.namespace)) {
+		return nil, r.stopReason == ""
+	}
+	// It may have changed while it waited, and the manifest wasn't kept.
+	object, err := r.lister.one(ctx, c.kind, c.namespace, c.name)
+	if err != nil {
+		log.FromContext(ctx).Info("Could not read an object to judge", "resource", c.kind.Resource.String(),
+			"namespace", c.namespace, "name", c.name, "error", err.Error())
+		return nil, true // it is still pending
+	}
+	r.mu.Lock()
+	r.countPending(c.tally, -1)
+	r.count(c.tally, -1)
+	r.mu.Unlock()
+	if object == nil {
+		r.forget(c)
+		return nil, true
+	}
+	s, prepared := r.look(ctx, c.kind, object)
+	if prepared == nil {
+		return nil, true
+	}
+	if !prepared.Free() {
+		if r.limiter.Wait(ctx) != nil {
+			return nil, false
+		}
+		// A judge may have failed while this one waited.
+		if r.stopped() || !r.pay(ctx) {
+			s.postpone()
+			return nil, false
+		}
+	}
+	return func() {
+		result := prepared.Judge(ctx)
+		if ctx.Err() != nil {
+			return // it has no answer because the manager stops
+		}
+		metrics.Judged(result.Verdicts)
+		r.breaker.observe(result.Verdicts, r.now())
+		s.judged(result)
+	}, true
+}
+
+// forget removes an object that doesn't exist any more.
+func (r *run) forget(c candidate) {
+	n, key := r.reportsOf(c.namespace), objectKey{c.kind.Resource, c.name}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.waiting, c.id)
+	delete(n.findings, key)
+	delete(n.skipped, key)
+	n.dirty = true
+}
+
 // checkRules returns errRulesChanged if this audit works with old rules. Going on
 // would pay for answers nobody needs.
 func (r *run) checkRules(ctx context.Context) error {
@@ -344,21 +505,6 @@ func (r *run) checkRules(ctx context.Context) error {
 		return errRulesChanged
 	}
 	return nil
-}
-
-func (r *run) page(ctx context.Context, k served.Kind, objects []unstructured.Unstructured) {
-	slots := make(chan struct{}, r.config.Concurrency)
-	var wg sync.WaitGroup
-	for i := range objects {
-		slots <- struct{}{}
-		wg.Go(func() {
-			defer func() { <-slots }()
-			if ctx.Err() == nil {
-				r.object(ctx, k, &objects[i])
-			}
-		})
-	}
-	wg.Wait()
 }
 
 // covering returns the rules the object has to be judged against, and the exemptions
@@ -379,7 +525,7 @@ func (r *run) covering(ctx context.Context, k served.Kind, object *unstructured.
 		// The owner is judged instead, by this rule.
 		if created && match.Covers(rule.Spec.Match, match.Resource{
 			Group: ownerResource.Group, Resource: ownerResource.Resource, Namespaced: true, Namespace: object.GetNamespace(),
-		}, r.config.ExcludedNamespaces) && r.owners.exists(ctx, ownerResource, object.GetNamespace(), reference) {
+		}, r.config.ExcludedNamespaces) && r.owners.describes(ctx, ownerResource, reference, object) {
 			continue
 		}
 		if e := match.Exemption(r.exemptions[object.GetNamespace()], rule.Name, resource, object.GetName(), r.started); e != nil {
@@ -391,96 +537,10 @@ func (r *run) covering(ctx context.Context, k served.Kind, object *unstructured.
 	return rules, exemptions
 }
 
-// object judges an object unless the answer is known.
-func (r *run) object(ctx context.Context, k served.Kind, object *unstructured.Unstructured) {
-	rules, exemptions := r.covering(ctx, k, object)
-	if len(exemptions) > 0 {
-		r.exempt(k, object, exemptions)
-	}
-	if len(rules) == 0 {
-		return
-	}
-	input := judge.Input{Object: object.Object, HasStatusSubresource: k.HasStatus}
-	for _, rule := range rules {
-		input.Rules = append(input.Rules, judge.RuleFrom(rule))
-	}
-	prepared, err := r.engine.Prepare(ctx, input)
-	if ctx.Err() != nil {
-		return
-	}
-	s := &subject{run: r, kind: k, object: object, rules: rules, reports: r.reportsOf(object.GetNamespace())}
-	r.count(r.covered, rules)
-	if err != nil { // only for an object or a rule that the API server shouldn't have accepted
-		s.failed(judge.Failure{Component: judge.ComponentEngine, Reason: judge.ReasonInternal, Message: err.Error()})
-		return
-	}
-	full, ok := prepared.Fingerprint()
-	if !ok {
-		s.unsendable(prepared.Judge(ctx)) // asks nobody
-		return
-	}
-	s.fingerprint = shorten(full)
-	if s.known() {
-		return
-	}
-	if !r.allowed(ctx, s.reports) {
-		s.postpone()
-		return
-	}
-	if r.limiter.Wait(ctx) != nil {
-		return
-	}
-	// A judge may have failed while this one waited. The limit doesn't matter any
-	// more: this judgment is already counted.
-	if !r.stillAllowed() && r.stoppedBecause() != policyv1alpha1.ReasonLimitReached {
-		s.postpone()
-		return
-	}
-	result := prepared.Judge(ctx)
-	if ctx.Err() != nil {
-		return // it has no answer because the manager stops
-	}
-	metrics.Judged(result.Verdicts)
-	r.breaker.observe(result.Verdicts, r.now())
-	s.judged(result)
-}
-
 // exempted is a rule that an exemption keeps from being applied to an object.
 type exempted struct {
 	rule      *policyv1alpha1.Rule
 	exemption *policyv1alpha1.Exemption
-}
-
-// exempt reports the rules that weren't applied.
-func (r *run) exempt(k served.Kind, object *unstructured.Unstructured, exemptions []exempted) {
-	reports := r.reportsOf(object.GetNamespace())
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	key := objectKey{k.Resource, object.GetName()}
-	previous := reports.skipped[key]
-	current := &skippedObject{
-		apiVersion: object.GetAPIVersion(), kind: object.GetKind(), uid: string(object.GetUID()), seen: true,
-	}
-	for _, e := range exemptions {
-		r.covered[e.rule.Name]++
-		r.exempted[e.rule.Name]++
-		s := skip{
-			rule: e.rule.Name, severity: e.rule.Spec.Severity, mode: e.rule.Spec.Mode, exemption: e.exemption.Name,
-			message: "Exempted: " + e.exemption.Spec.Reason, seconds: r.now().Unix(),
-		}
-		if e.exemption.Spec.ExpiresAt != nil {
-			s.expires = e.exemption.Spec.ExpiresAt.UTC().Format(time.RFC3339)
-		}
-		if previous != nil {
-			for _, p := range previous.rules {
-				if p.rule == s.rule && p.exemption == s.exemption {
-					s.seconds = p.seconds // since when it has been exempted
-				}
-			}
-		}
-		current.rules = append(current.rules, s)
-	}
-	reports.skipped[key] = current
 }
 
 func (r *run) reportsOf(namespace string) *namespaceReports {
@@ -488,121 +548,157 @@ func (r *run) reportsOf(namespace string) *namespaceReports {
 	defer r.mu.Unlock()
 	n := r.namespaces[namespace]
 	if n == nil {
-		n = newNamespaceReports(namespace)
+		n = newNamespaceReports(r.seals, namespace)
 		r.namespaces[namespace] = n
 	}
 	return n
 }
 
-func (r *run) count(counts map[string]int32, rules []*policyv1alpha1.Rule) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, rule := range rules {
-		counts[rule.Name]++
+// stopped reports whether the audit has stopped judging.
+func (r *run) stopped() bool {
+	if message := r.breaker.open(r.now()); message != "" && r.stopReason == "" {
+		r.stop(policyv1alpha1.ReasonJudgeFailing, message)
 	}
+	return r.stopReason != ""
 }
 
-// allowed reports whether one more object may be judged now, and counts it.
-func (r *run) allowed(ctx context.Context, n *namespaceReports) bool {
-	if !r.stillAllowed() || !r.reserve(ctx, n) {
-		return false
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.stopReason != "" {
-		return false
-	}
-	if r.judgments >= r.config.MaxJudgments {
+// stop ends judging, not the audit.
+func (r *run) stop(reason, message string) { r.stopReason, r.stopMessage = reason, message }
+
+// pay counts a judgment, unless a limit is reached.
+func (r *run) pay(ctx context.Context) bool {
+	left := r.config.MaxJudgments - r.judgments
+	if left <= 0 {
 		r.stop(policyv1alpha1.ReasonLimitReached,
 			fmt.Sprintf("the limit of %d judgments per audit was reached, the next audits go on", r.config.MaxJudgments))
 		return false
 	}
+	if r.paid == 0 {
+		granted, used, err := r.state.take(ctx, min(left, paidInAdvance), r.config.MaxPerDay, r.now())
+		if err != nil {
+			// Without a count there would be no limit.
+			log.FromContext(ctx).Error(err, "Could not count judgments, so nothing is judged")
+			r.stop(policyv1alpha1.ReasonAuditFailed, "judgments can't be counted: "+err.Error())
+			return false
+		}
+		if metrics.DailyJudgments(used.Judgments, r.config.MaxPerDay); granted == 0 {
+			r.stop(policyv1alpha1.ReasonDailyLimitReached, fmt.Sprintf(
+				"the limit of %d judgments per day was reached, audits go on after %s", r.config.MaxPerDay, used.ends().UTC().Format(time.RFC3339)))
+			return false
+		}
+		r.paid = granted
+	}
+	r.paid--
 	r.judgments++
-	r.unsaved = true
 	return true
 }
 
-// stillAllowed is false once the audit has stopped judging.
-func (r *run) stillAllowed() bool {
-	message := r.breaker.open(r.now())
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if message != "" && (r.stopReason == "" || r.stopReason == policyv1alpha1.ReasonLimitReached) {
-		r.stop(policyv1alpha1.ReasonJudgeFailing, message)
+// giveBack returns what was paid in advance. It also updates the metric in an audit that
+// judged nothing.
+func (r *run) giveBack(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTime)
+	defer cancel()
+	used, err := r.state.giveBack(ctx, r.paid, r.now())
+	if err != nil {
+		log.FromContext(ctx).Info("Could not correct the count of judgments, it is too high now", "by", r.paid, "error", err.Error())
+		return
 	}
-	return r.stopReason == ""
+	r.paid = 0
+	metrics.DailyJudgments(used.Judgments, r.config.MaxPerDay)
 }
 
-func (r *run) stoppedBecause() string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.stopReason
-}
+var errFull = fmt.Errorf("%d reports are full", maxReports)
 
-// stop ends judging, not the audit: it still notices what disappeared. The caller
-// holds mu.
-func (r *run) stop(reason, message string) { r.stopReason, r.stopMessage = reason, message }
-
-// reserve creates the namespace's first report before anything is judged for it, so
-// that nothing is paid for that can't be stored.
+// reserve makes room for results before anything is judged for a namespace, so that
+// nothing is paid for that can't be stored.
 func (r *run) reserve(ctx context.Context, n *namespaceReports) bool {
+	if n.unwritable != nil {
+		return false
+	}
 	r.mu.Lock()
-	unwritable := n.unwritable
+	var err error
+	if n.largest < 0 {
+		_, err = n.render(false)
+	}
+	unsaved := n.unsaved
 	r.mu.Unlock()
-	if unwritable {
-		return false
+	if err == nil && (len(n.saved) == 0 || unsaved >= saveBytes || n.largest+unsaved >= growBytes) {
+		err = r.saveOne(ctx, n, false)
 	}
-	n.reserving.Lock()
-	defer n.reserving.Unlock()
-	if n.exists() {
-		return true
+	if err == nil && n.largest >= growBytes {
+		if n.count >= maxReports {
+			err = errFull
+		} else {
+			n.count *= 2
+			if err = r.saveOne(ctx, n, false); err != nil {
+				n.count /= 2
+			}
+		}
 	}
-	if err := n.save(ctx, r.client, []*policyReport{emptyReport(n.name, 0)}); err != nil {
+	if err != nil {
 		r.notSaved(ctx, n, err)
-		return false
 	}
-	return true
+	return err == nil
 }
 
 // save writes the reports that changed. A namespace whose reports can't be written
 // doesn't keep the others from being saved.
-func (r *run) save(ctx context.Context) {
+func (r *run) save(ctx context.Context, last bool) {
 	r.mu.Lock()
-	r.unsaved = false
 	namespaces := make([]*namespaceReports, 0, len(r.namespaces))
 	for _, n := range r.namespaces {
-		namespaces = append(namespaces, n)
+		if last || n.dirty && n.unwritable == nil {
+			namespaces = append(namespaces, n)
+		}
 	}
 	r.mu.Unlock()
 	for _, n := range namespaces {
-		// Nothing is judged while this runs, so contents doesn't change.
-		reports, err := n.reports(n.name)
-		if err == nil {
-			err = n.save(ctx, r.client, reports)
-		}
-		if err != nil {
+		if err := r.saveOne(ctx, n, last); err != nil {
 			r.notSaved(ctx, n, err)
 		}
 	}
 }
 
-func (r *run) notSaved(ctx context.Context, n *namespaceReports, err error) {
-	if ctx.Err() != nil {
-		return
-	}
+func (r *run) saveOne(ctx context.Context, n *namespaceReports, last bool) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if n.unwritable {
+	reports, err := n.render(last)
+	n.dirty, n.unsaved = false, 0
+	r.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return n.save(ctx, r.client, reports)
+}
+
+// notSaved leaves out a namespace whose reports can't be written. Nothing that happens in
+// one namespace, such as a ResourceQuota, a report of the same name or full reports,
+// affects the others.
+func (r *run) notSaved(ctx context.Context, n *namespaceReports, err error) {
+	if ctx.Err() != nil || n.unwritable != nil {
 		return
 	}
-	n.unwritable = true
+	n.unwritable = err
 	if namespaceIsGone(err) {
 		return
 	}
-	log.FromContext(ctx).Error(err, "Could not write a policy report", "namespace", n.name)
-	if r.unwritable++; r.unwritable >= maxUnwritable || apierrors.IsForbidden(err) {
+	log.FromContext(ctx).Error(err, "Could not write the policy reports of a namespace", "namespace", n.namespace)
+	if !apierrors.IsForbidden(err) || r.stopReason != "" {
+		return
+	}
+	if allowed, reviewErr := mayWriteReports(ctx, r.client, n.namespace); reviewErr == nil && !allowed {
 		r.stop(policyv1alpha1.ReasonReportsUnavailable, "the policy reports can't be written: "+err.Error())
 	}
+}
+
+// unwritable counts the namespaces whose reports couldn't be written.
+func (r *run) unwritable() int {
+	count := 0
+	for _, n := range r.namespaces {
+		if n.unwritable != nil && !namespaceIsGone(n.unwritable) {
+			count++
+		}
+	}
+	return count
 }
 
 // prune forgets objects that don't exist any more or that no rule covers. What is
@@ -614,10 +710,10 @@ func (r *run) prune() {
 				continue
 			}
 			if r.keep(key.resource) {
-				record.findings = slices.DeleteFunc(record.findings, func(f finding) bool {
+				record.drop(func(f finding) bool {
 					return !slices.ContainsFunc(r.rules, func(rule *policyv1alpha1.Rule) bool {
 						return rule.Name == f.rule && match.Covers(rule.Spec.Match, match.Resource{
-							Group: key.resource.Group, Resource: key.resource.Resource, Namespaced: n.name != "", Namespace: n.name,
+							Group: key.resource.Group, Resource: key.resource.Resource, Namespaced: n.namespace != "", Namespace: n.namespace,
 						}, r.config.ExcludedNamespaces)
 					})
 				})
@@ -633,10 +729,10 @@ func (r *run) prune() {
 				delete(n.skipped, key)
 			}
 		}
-		for resource, objects := range n.compliant {
-			for f, object := range objects {
+		for resource, marks := range n.compliant {
+			for mark, object := range marks {
 				if !object.seen && !r.keep(resource) {
-					delete(objects, f)
+					delete(marks, mark)
 				}
 			}
 		}

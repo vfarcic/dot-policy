@@ -17,64 +17,178 @@ limitations under the License.
 package audit
 
 import (
+	"context"
+	"fmt"
+	"math"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	policyv1alpha1 "github.com/vfarcic/dot-policy/api/v1alpha1"
 	"github.com/vfarcic/dot-policy/internal/judge"
 	"github.com/vfarcic/dot-policy/internal/served"
 )
 
-// subject is an object that is being audited.
+// subject is an object that is being audited. It doesn't keep the object, which can be
+// big.
 type subject struct {
-	run         *run
-	kind        served.Kind
-	object      *unstructured.Unstructured
-	rules       []*policyv1alpha1.Rule
-	reports     *namespaceReports
-	fingerprint fingerprint // zero if there is none
+	run        *run
+	kind       served.Kind
+	key        objectKey
+	id         uint64
+	apiVersion string
+	kindName   string
+	uid        string
+	reports    *namespaceReports
+	question   seal // zero if there is none
+	*tally
 }
 
-func (s *subject) key() objectKey { return objectKey{s.kind.Resource, s.object.GetName()} }
+// tally is what an object adds to the numbers in the status.
+type tally struct {
+	rules    []*policyv1alpha1.Rule // that it has to be judged against
+	exempted []exempted
+}
+
+// count adds the object to the numbers, or takes it out again with -1. The caller holds
+// mu.
+func (r *run) count(t *tally, change int32) {
+	for _, rule := range t.rules {
+		r.covered[rule.Name] += change
+	}
+	for _, e := range t.exempted {
+		r.covered[e.rule.Name] += change
+		r.exempted[e.rule.Name] += change
+	}
+}
+
+func (r *run) countPending(t *tally, change int32) {
+	r.pendingObjects += int(change)
+	for _, rule := range t.rules {
+		r.pending[rule.Name] += change
+	}
+}
+
+// look finds out what is known about an object. It returns something only if the object
+// has to be judged. No object can make it panic: that would end the audit of all others.
+func (r *run) look(ctx context.Context, k served.Kind, object *unstructured.Unstructured) (s *subject, prepared *judge.Prepared) {
+	defer func() {
+		if p := recover(); p != nil {
+			// The value could quote the object.
+			log.FromContext(ctx).Info("Could not prepare an object, because of a mistake in dot-policy", "resource", k.Resource.String(),
+				"namespace", object.GetNamespace(), "name", object.GetName(), "panic", fmt.Sprintf("%T", p))
+			if s != nil {
+				s.failed("the object couldn't be prepared")
+			}
+			prepared = nil
+		}
+	}()
+	rules, exemptions := r.covering(ctx, k, object)
+	if len(rules)+len(exemptions) == 0 {
+		return nil, nil
+	}
+	s = &subject{
+		run: r, kind: k, key: objectKey{k.Resource, object.GetName()}, id: objectID(k, object.GetNamespace(), object.GetName()),
+		apiVersion: object.GetAPIVersion(), kindName: object.GetKind(), uid: string(object.GetUID()),
+		reports: r.reportsOf(object.GetNamespace()), tally: &tally{rules, exemptions},
+	}
+	r.mu.Lock()
+	r.count(s.tally, 1)
+	s.exempt()
+	r.mu.Unlock()
+	if len(rules) == 0 {
+		return nil, nil
+	}
+	input := judge.Input{Object: object.Object, HasStatusSubresource: k.HasStatus}
+	for _, rule := range rules {
+		input.Rules = append(input.Rules, judge.RuleFrom(rule))
+	}
+	prepared, err := r.engine.Prepare(ctx, input)
+	if ctx.Err() != nil {
+		return nil, nil
+	}
+	if err != nil { // only for an object or a rule that the API server shouldn't have accepted
+		s.failed(err.Error())
+		return nil, nil
+	}
+	fingerprint, ok := prepared.Fingerprint()
+	if !ok {
+		s.unsendable(prepared.Judge(ctx)) // asks nobody
+		return nil, nil
+	}
+	s.question = r.seals.question(fingerprint)
+	if s.known() {
+		return nil, nil
+	}
+	return s, prepared
+}
+
+// exempt reports the rules that weren't applied. The caller holds mu.
+func (s *subject) exempt() {
+	if len(s.exempted) == 0 {
+		return
+	}
+	previous := s.reports.skipped[s.key]
+	current := &skippedObject{apiVersion: s.apiVersion, kind: s.kindName, uid: s.uid, seen: true}
+	for _, e := range s.exempted {
+		skipped := newSkip(e, s.run.now())
+		if previous != nil {
+			for _, p := range previous.rules {
+				if p.rule == skipped.rule && p.exemption == skipped.exemption {
+					skipped.seconds = p.seconds // since when it has been exempted
+				}
+			}
+		}
+		current.rules = append(current.rules, skipped)
+	}
+	s.reports.skipped[s.key] = current
+}
+
+// mark is what says that the object complies with all rules.
+func (s *subject) mark() seal {
+	return s.run.seals.complies(s.reports.namespace, s.key, s.question, len(s.rules))
+}
 
 // known reports whether the object was judged before, exactly as it is now and by
 // the same rules, and it isn't time to ask again. It then marks the object as seen.
 func (s *subject) known() bool {
 	s.run.mu.Lock()
 	defer s.run.mu.Unlock()
-	if r, ok := s.reports.findings[s.key()]; ok && r.fingerprint == s.fingerprint {
-		if s.retry(r) {
+	if r, ok := s.reports.findings[s.key]; ok && r.answers(s.question, s.rules) {
+		if r.failed() && s.run.now().UnixNano() >= s.retryAt(r) {
 			return false
 		}
 		s.refresh(r)
+		r.outdated = false
 		return true
 	}
-	if known, ok := s.reports.compliant[s.kind.Resource][s.fingerprint]; ok {
+	mark := s.mark()
+	if known, ok := s.reports.compliant[s.kind.Resource][mark]; ok && int(known.rules) == len(s.rules) {
 		known.seen = true
-		s.reports.addCompliant(s.kind.Resource, s.fingerprint, known)
-		delete(s.reports.findings, s.key())
+		s.reports.addCompliant(s.kind.Resource, mark, known)
+		delete(s.reports.findings, s.key)
 		return true
 	}
 	return false
 }
 
-// retry reports whether it is time to judge an object again that couldn't be judged.
-func (s *subject) retry(r *record) bool {
+// retryAt returns when an object that couldn't be judged is due again, in nanoseconds.
+func (s *subject) retryAt(r *record) int64 {
+	at := int64(math.MaxInt64)
 	for _, f := range r.findings {
 		// A manifest that is too big for a model stays too big.
-		if f.outcome == judge.CouldNotJudge &&
-			s.run.now().Unix()-f.seconds >= int64(retryDelay(f.reason, r.attempts, s.run.config.Interval).Seconds()) {
-			return true
+		if f.outcome == judge.CouldNotJudge {
+			at = min(at, f.seconds*1e9+int64(retryDelay(f.reason, r.attempts, s.run.config.Interval)))
 		}
 	}
-	return false
+	return at
 }
 
 // refresh updates what doesn't affect the verdict, such as the severity.
 func (s *subject) refresh(r *record) {
 	r.seen = true
-	r.apiVersion, r.kind, r.uid = s.object.GetAPIVersion(), s.object.GetKind(), string(s.object.GetUID())
+	r.apiVersion, r.kind, r.uid = s.apiVersion, s.kindName, s.uid
 	for i := range r.findings {
 		for _, rule := range s.rules {
 			if rule.Name == r.findings[i].rule {
@@ -84,26 +198,35 @@ func (s *subject) refresh(r *record) {
 	}
 }
 
-// postpone leaves an object for a later audit. Until then, the reports keep what is
-// known about it, marked as outdated.
+// postpone leaves an object for later. Until then, the reports keep what is known about
+// it, marked as outdated if it was about something else.
 func (s *subject) postpone() {
-	s.run.count(s.run.pending, s.rules)
 	s.run.mu.Lock()
 	defer s.run.mu.Unlock()
-	s.run.pendingObjects++
-	r, ok := s.reports.findings[s.key()]
+	s.run.countPending(s.tally, 1)
+	r, ok := s.reports.findings[s.key]
 	if !ok {
 		return
 	}
-	r.outdated = r.fingerprint != s.fingerprint || s.fingerprint == fingerprint{}
-	r.findings = slices.DeleteFunc(r.findings, func(f finding) bool {
-		return !slices.ContainsFunc(s.rules, func(rule *policyv1alpha1.Rule) bool { return rule.Name == f.rule })
-	})
+	if s.question != (seal{}) { // or else it isn't known whether something changed
+		r.outdated = !r.answers(s.question, s.rules)
+	}
+	r.drop(func(f finding) bool { return !hasRule(s.rules, f.rule) })
 	if len(r.findings) == 0 {
-		delete(s.reports.findings, s.key())
+		delete(s.reports.findings, s.key)
 		return
 	}
 	s.refresh(r)
+}
+
+// wait returns since when the object has been waiting for a judgment. What failed waits
+// again from the audit in which it is due, so it comes after what waits already.
+func (s *subject) wait() int64 {
+	s.run.mu.Lock()
+	defer s.run.mu.Unlock()
+	since := s.run.Auditor.waiting.since(s.id, s.run.started)
+	s.run.waiting[s.id] = since
+	return since
 }
 
 // unsendable records why the object can't be sent to the judges.
@@ -115,11 +238,12 @@ func (s *subject) unsendable(result judge.Result) {
 	s.transient(result)
 }
 
-func (s *subject) failed(failure judge.Failure) {
+func (s *subject) failed(message string) {
+	failure := judge.Failure{Component: judge.ComponentEngine, Reason: judge.ReasonInternal, Message: message}
 	var result judge.Result
 	for _, rule := range s.rules {
 		result.Verdicts = append(result.Verdicts, judge.Verdict{
-			Rule: rule.Name, Outcome: judge.CouldNotJudge, Failure: failure, Explanation: "Could not judge: " + failure.Message + ".",
+			Rule: rule.Name, Outcome: judge.CouldNotJudge, Failure: failure, Explanation: "Could not judge: " + message + ".",
 		})
 	}
 	s.transient(result)
@@ -129,9 +253,10 @@ func (s *subject) failed(failure judge.Failure) {
 // couldn't be read for example. That says nothing about earlier verdicts, and
 // forgetting them would cost another judgment.
 func (s *subject) transient(result judge.Result) {
+	s.question = seal{}
 	s.run.mu.Lock()
 	s.run.kept[s.kind.Resource] = true
-	_, known := s.reports.findings[s.key()]
+	_, known := s.reports.findings[s.key]
 	s.run.mu.Unlock()
 	if known {
 		s.postpone()
@@ -144,9 +269,11 @@ func (s *subject) transient(result judge.Result) {
 func (s *subject) judged(result judge.Result) {
 	s.run.mu.Lock()
 	defer s.run.mu.Unlock()
+	delete(s.run.waiting, s.id)
 	now := s.run.now().Unix()
-	previous := s.reports.findings[s.key()]
-	r := &record{fingerprint: s.fingerprint, redacted: redactedFields(result.Redacted)}
+	previous := s.reports.findings[s.key]
+	r := &record{question: s.question, redacted: redactedFields(result.Redacted)}
+	size := 0
 	for _, v := range result.Verdicts {
 		if v.Outcome.Complies() {
 			r.passed++
@@ -159,7 +286,7 @@ func (s *subject) judged(result judge.Result) {
 			f.message = modelPrefix + f.message
 		}
 		// Without a request to a judge, the time says since when it has been so.
-		if previous != nil && s.fingerprint == (fingerprint{}) {
+		if previous != nil && s.question == (seal{}) {
 			for _, p := range previous.findings {
 				if p.rule == f.rule && p.outcome == f.outcome && p.message == f.message {
 					f.seconds = p.seconds
@@ -167,18 +294,28 @@ func (s *subject) judged(result judge.Result) {
 			}
 		}
 		r.findings = append(r.findings, f)
+		size += len(f.message) + len(r.redacted) + resultBytes
 	}
+	s.reports.dirty = true
 	if len(r.findings) == 0 {
-		delete(s.reports.findings, s.key())
-		s.reports.addCompliant(s.kind.Resource, s.fingerprint, compliant{rules: uint16(min(r.passed, 1<<16-1)), seen: true})
+		if s.question == (seal{}) || r.passed != len(s.rules) {
+			return // it can't happen, but nothing must comply by mistake
+		}
+		delete(s.reports.findings, s.key)
+		s.reports.addCompliant(s.kind.Resource, s.mark(), compliant{rules: uint16(min(r.passed, math.MaxUint16)), seen: true})
+		s.reports.unsaved += 2 * (markBytes + markNameBytes(s.kind.Resource))
 		return
 	}
 	if r.failed() {
 		r.attempts = 1
-		if previous != nil && previous.fingerprint == s.fingerprint && previous.failed() && s.fingerprint != (fingerprint{}) {
+		if previous != nil && previous.failed() && previous.answers(s.question, s.rules) {
 			r.attempts = previous.attempts + 1
 		}
 	}
 	s.refresh(r)
-	s.reports.findings[s.key()] = r
+	s.reports.findings[s.key] = r
+	s.reports.unsaved += size
 }
+
+// resultBytes is about what a result takes in a report besides its texts.
+const resultBytes = 800

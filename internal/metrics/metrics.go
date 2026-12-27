@@ -68,6 +68,18 @@ var (
 		Name: "dot_policy_webhook_certificate_expiry_timestamp_seconds",
 		Help: "When the certificate the webhook serves expires. Only set if dot-policy makes its own certificates.",
 	})
+	lastAudit = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "dot_policy_audit_last_finished_timestamp_seconds",
+		Help: "When the last audit finished. 0 if none did since the manager started.",
+	})
+	dailyJudgments = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "dot_policy_audit_daily_judgments",
+		Help: "Judgments by audits that count towards the daily limit, as of the last audit.",
+	})
+	dailyLimit = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "dot_policy_audit_daily_judgments_limit",
+		Help: "The daily limit on judgments by audits. 0 before the first audit.",
+	})
 	pending = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "dot_policy_audit_pending_resources",
 		Help: "Resources the last finished audit left to judge, because of the limit or a failing judge for example.",
@@ -75,7 +87,8 @@ var (
 )
 
 func init() {
-	metrics.Registry.MustRegister(judgments, requests, failures, overturns, audits, pending, admissions, certificateExpiry)
+	metrics.Registry.MustRegister(judgments, requests, failures, overturns, audits, pending, admissions, certificateExpiry,
+		lastAudit, dailyJudgments, dailyLimit)
 }
 
 // Hooks returns the engine's hooks.
@@ -119,9 +132,18 @@ const (
 	AuditFailed AuditResult = "failed"
 )
 
-// Audited records an audit.
-func Audited(result AuditResult, duration time.Duration) {
+// Audited records an audit and when it ended.
+func Audited(result AuditResult, ended time.Time, duration time.Duration) {
 	audits.WithLabelValues(string(result)).Observe(duration.Seconds())
+	if result == AuditFinished {
+		lastAudit.Set(float64(ended.Unix()))
+	}
+}
+
+// DailyJudgments records how much of the daily limit is used.
+func DailyJudgments(used, limit int) {
+	dailyJudgments.Set(float64(used))
+	dailyLimit.Set(float64(limit))
 }
 
 // Pending records how many resources a finished audit left to judge.

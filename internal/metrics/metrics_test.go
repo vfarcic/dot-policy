@@ -36,7 +36,8 @@ func TestMetrics(t *testing.T) {
 		judge.Failure{Component: judge.ComponentLLM, Reason: judge.ReasonTimeout})
 	hooks.Overturned(judge.Overturn{Rule: "secret-rule"})
 	Judged([]judge.Verdict{{Rule: "secret-rule", Outcome: judge.Violated}})
-	Audited(AuditFinished, time.Second)
+	Audited(AuditFinished, time.Now(), time.Second)
+	DailyJudgments(1, 2)
 	Pending(3)
 	Admission(false, AdmissionViolated, time.Second)
 	Admission(true, AdmissionUnjudged, time.Second)
@@ -62,10 +63,13 @@ func TestMetrics(t *testing.T) {
 		"dot_policy_judge_request_duration_seconds": {
 			"component=decision_model", "result=answered", "component=llm", "result=failed",
 		},
-		"dot_policy_judge_failures_total":    {"component=llm", "reason=Timeout"},
-		"dot_policy_overturns_total":         {},
-		"dot_policy_audit_duration_seconds":  {"result=finished"},
-		"dot_policy_audit_pending_resources": {},
+		"dot_policy_judge_failures_total":                  {"component=llm", "reason=Timeout"},
+		"dot_policy_overturns_total":                       {},
+		"dot_policy_audit_duration_seconds":                {"result=finished"},
+		"dot_policy_audit_pending_resources":               {},
+		"dot_policy_audit_last_finished_timestamp_seconds": {},
+		"dot_policy_audit_daily_judgments":                 {},
+		"dot_policy_audit_daily_judgments_limit":           {},
 		"dot_policy_admission_duration_seconds": {
 			"decision=denied", "reason=Violated", "decision=admitted", "reason=JudgeFailed", "decision=failed", "reason=Error",
 		},

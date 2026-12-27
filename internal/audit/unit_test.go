@@ -17,51 +17,57 @@ limitations under the License.
 package audit
 
 import (
-	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/vfarcic/dot-policy/internal/judge"
+	"github.com/vfarcic/dot-policy/internal/served"
 )
+
+var configMaps = schema.GroupResource{Resource: configMapResource}
 
 // TestReportSizes checks that no report exceeds what the API server accepts, and that
 // nothing is lost when they are read back.
 func TestReportSizes(t *testing.T) {
-	c := newContents()
-	configMaps := schema.GroupResource{Resource: configMapResource}
-	number := func(i int) (f fingerprint) {
-		copy(f[:], fmt.Sprintf("%016d", i))
-		return f
+	n := newNamespaceReports(seals{[]byte("k")}, "ns")
+	number := func(i int) (s seal) {
+		copy(s[:], fmt.Sprintf("%04d%012d", i%7919, i))
+		return s
 	}
 	for i := range 20_000 {
-		c.addCompliant(configMaps, number(i), compliant{rules: 3})
+		n.addCompliant(configMaps, number(i), compliant{rules: 3})
 	}
 	for i := range 3000 { // many kinds with one object each
-		c.addCompliant(schema.GroupResource{Group: strings.Repeat("g", 200), Resource: fmt.Sprintf("r%d", i)}, number(i), compliant{rules: 1})
+		n.addCompliant(schema.GroupResource{Group: strings.Repeat("g", 200), Resource: fmt.Sprintf("r%d", i)}, number(i), compliant{rules: 1})
 	}
 	for i := range 1500 {
-		c.findings[objectKey{configMaps, fmt.Sprintf("cm-%d", i)}] = &record{
-			fingerprint: number(i), apiVersion: "v1", kind: "ConfigMap", uid: "u", passed: 1, attempts: 2, redacted: "a, b",
+		n.findings[objectKey{configMaps, fmt.Sprintf("cm-%d", i)}] = &record{
+			question: number(i), apiVersion: "v1", kind: configMapKind.GVK.Kind, uid: "u", passed: 1, attempts: 2, redacted: "a, b",
 			findings: []finding{
 				{rule: "a", severity: "high", mode: "Audit", outcome: judge.Violated, message: strings.Repeat("\u754c", 1000), seconds: 5},
 				{rule: "b", severity: "low", mode: "Enforce", outcome: judge.CouldNotJudge, reason: "Timeout", message: "m", seconds: 6},
 			},
 		}
 	}
-	reports, err := c.reports("ns")
+	reports, err := n.render(false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	back := newContents()
+	back := newContents(n.seals, "ns")
 	var pass int64
 	names := map[string]bool{}
 	for _, report := range reports {
@@ -69,9 +75,11 @@ func TestReportSizes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(encoded) > 1_000_000 || len(report.Metadata.Annotations[compliantAnnotation]) > 250_000 {
-			t.Errorf("%s has %d bytes, %d in the annotation", report.Metadata.Name, len(encoded),
-				len(report.Metadata.Annotations[compliantAnnotation]))
+		if annotation := len(report.Metadata.Annotations[compliantAnnotation]); len(encoded) > 1_200_000 || annotation > 250_000 {
+			t.Errorf("%s has %d bytes, %d in the annotation", report.Metadata.Name, len(encoded), annotation)
+		}
+		if _, ok := indexOf(report.Metadata.Name); !ok {
+			t.Errorf("%s wouldn't be read", report.Metadata.Name)
 		}
 		names[report.Metadata.Name] = true
 		pass += report.Summary.Pass
@@ -80,23 +88,63 @@ func TestReportSizes(t *testing.T) {
 	if len(names) != len(reports) || pass != 20_000*3+3000+1500 {
 		t.Errorf("%d reports, %d names, %d passes", len(reports), len(names), pass)
 	}
-	if !reflect.DeepEqual(c, back) {
+	if !reflect.DeepEqual(n.contents, back) {
 		t.Error("what was read differs from what was written")
 	}
-	if again, _ := back.reports("ns"); !reflect.DeepEqual(again, reports) {
+	if again, _, _ := back.reports(n.count, false); !reflect.DeepEqual(again, reports) {
 		t.Error("the same contents give other reports")
 	}
 }
 
+// TestOneChangeOneReport checks that a new violation doesn't rewrite the others.
+func TestOneChangeOneReport(t *testing.T) {
+	n := newNamespaceReports(seals{[]byte("k")}, "ns")
+	add := func(name string) {
+		n.findings[objectKey{configMaps, name}] = &record{question: seal{1}, findings: []finding{
+			{rule: "r", outcome: judge.Violated, message: strings.Repeat("x", 400)},
+		}}
+	}
+	sums := func() (all [][32]byte) {
+		reports, err := n.render(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range reports {
+			sum, err := r.checksum()
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, sum)
+		}
+		return all
+	}
+	for i := range 20_000 {
+		add(fmt.Sprintf("cm-%05d", i))
+	}
+	before := sums()
+	add("a-first")
+	changed := 0
+	for i, sum := range sums() {
+		if sum != before[i] {
+			changed++
+		}
+	}
+	if len(before) < 8 || changed != 1 {
+		t.Errorf("%d of %d reports changed", changed, len(before))
+	}
+}
+
 func TestReadIgnoresNonsense(t *testing.T) {
-	c := newContents()
-	for _, annotation := range []string{"", "x", `{"configmaps": "AAAA"}`, `{"configmaps": 1}`} {
+	c := newContents(seals{[]byte("k")}, "ns")
+	for _, annotation := range []string{"", "x", `{"marks": {"configmaps": "AAAA"}}`, `{"marks": 1}`, `{"seal": "00", "marks": {}}`} {
 		r := emptyReport("ns", 0)
 		r.Metadata.Annotations = map[string]string{compliantAnnotation: annotation}
-		r.Results = []reportResult{{Policy: "p"}, {Policy: "p", Resources: []reportResource{{Name: "a"}}}}
+		r.Results = []reportResult{{Policy: "p"}, {Policy: "p", Resources: []reportResource{{Name: "a"}}}, {
+			Policy: "p", Resources: []reportResource{{Name: "a"}}, Properties: map[string]string{propertyResource: "configmaps"},
+		}}
 		c.read(r)
 	}
-	if len(c.findings)+len(c.compliant) != 0 {
+	if !c.empty() {
 		t.Errorf("contents = %+v", c)
 	}
 }
@@ -138,58 +186,233 @@ func TestBreakerNeedsTheSameJudge(t *testing.T) {
 	if message := b.open(now); !strings.Contains(message, "LLM") {
 		t.Errorf("message = %q", message)
 	}
+	b.observe(failed, now) // it was asked before the pause
 	now = now.Add(minBackoff)
-	b.observe(failed, now)
+	for i := range maxFailures {
+		if b.open(now) != "" {
+			t.Fatalf("open after %d failures after the pause", i)
+		}
+		b.observe(failed, now)
+	}
 	if got := b.pause(now); got != 2*minBackoff {
 		t.Errorf("second pause = %s", got)
 	}
 	now = now.Add(2 * minBackoff)
 	b.observe([]judge.Verdict{{Outcome: judge.Violated, Scored: true}}, now)
-	b.observe(failed, now)
-	if b.open(now) != "" {
-		t.Error("one failure after an answer opens it")
+	for range maxFailures {
+		b.observe(failed, now)
+	}
+	if got := b.pause(now); got != minBackoff {
+		t.Errorf("pause after an answer = %s", got)
 	}
 }
 
-// expiringReader answers the second request like an API server that has dropped the
-// snapshot.
-type expiringReader struct {
-	client.Reader
+// TestBreakerIgnoresTheEngine checks that a busy engine doesn't look like a judge that is
+// down. No answer would ever say that it works again.
+func TestBreakerIgnoresTheEngine(t *testing.T) {
+	b := &breaker{interval: time.Hour, failures: map[judge.Component]int{}}
+	for range 10 * maxFailures {
+		b.observe([]judge.Verdict{{Outcome: judge.CouldNotJudge, Failure: judge.Failure{
+			Component: judge.ComponentEngine, Reason: judge.ReasonTimeout,
+		}}}, time.Now())
+	}
+	if message := b.open(time.Now()); message != "" {
+		t.Error(message)
+	}
+}
+
+// listServer serves ConfigMaps of the given sizes like an API server.
+type listServer struct {
+	sizes    []int
+	expire   string // the token that has expired
+	noPages  bool
 	requests []string
+	limits   []int
 }
 
-func (r *expiringReader) List(_ context.Context, list client.ObjectList, options ...client.ListOption) error {
-	o := (&client.ListOptions{}).ApplyOptions(options)
-	r.requests = append(r.requests, o.Continue)
-	switch o.Continue {
-	case "":
-		list.SetContinue("old")
-	case "old":
-		err := apierrors.NewResourceExpired("too old")
-		err.ErrStatus.Continue = "new"
-		return err
-	default:
-		list.SetContinue("")
+func (s *listServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	token := query.Get("continue")
+	limit, _ := strconv.Atoi(query.Get("limit"))
+	s.requests, s.limits = append(s.requests, token), append(s.limits, limit)
+	w.Header().Set("Content-Type", "application/json")
+	if token != "" && token == s.expire {
+		s.expire = ""
+		w.WriteHeader(http.StatusGone)
+		_, _ = fmt.Fprintf(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Expired","code":410,`+
+			`"metadata":{"continue":%q}}`, token)
+		return
 	}
-	return nil
+	first, _ := strconv.Atoi(token)
+	end, next := len(s.sizes), ""
+	if !s.noPages && first+limit < end {
+		end = first + limit
+		next = strconv.Itoa(end)
+	}
+	_, _ = fmt.Fprint(w, `{"apiVersion":"v1","items":[`)
+	for i := first; i < end; i++ {
+		if i > first {
+			_, _ = fmt.Fprint(w, ",")
+		}
+		_, _ = fmt.Fprintf(w, `{"metadata":{"name":"cm-%d"},"data":{"a":"%s"}}`, i, strings.Repeat("x", s.sizes[i]))
+	}
+	_, _ = fmt.Fprintf(w, `],"kind":"ConfigMapList","metadata":{"continue":%q}}`, next)
 }
 
-func TestExpiredPages(t *testing.T) {
-	reader, pages := &expiringReader{}, 0
-	err := eachPage(t.Context(), reader, &corev1.PodList{}, 1, func() error { pages++; return nil })
-	if err != nil || pages != 2 || !reflect.DeepEqual(reader.requests, []string{"", "old", "new"}) {
-		t.Errorf("err = %v, %d pages, requests %q", err, pages, reader.requests)
+func (s *listServer) lister(t *testing.T) lister {
+	t.Helper()
+	server := httptest.NewServer(s)
+	t.Cleanup(server.Close)
+	l, err := newLister(&rest.Config{Host: server.URL, QPS: 1000, Burst: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+var configMapKind = served.Kind{
+	GVK: schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, Resource: configMaps, Namespaced: true,
+}
+
+// TestPages checks that every object is seen once, whatever its size, and that never
+// more of them are in memory than allowed.
+func TestPages(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	mixed := make([]int, 300)
+	for i := range mixed {
+		if random.IntN(20) == 0 {
+			mixed[i] = random.IntN(3 << 20)
+		}
+	}
+	for name, s := range map[string]*listServer{
+		"none": {}, "small": {sizes: make([]int, 120)}, "expired": {sizes: make([]int, 120), expire: "50"}, "mixed": {sizes: mixed},
+		"one that exceeds a page": {sizes: []int{1, pageBytes + 1, 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var names []string
+			err := s.lister(t).eachPage(t.Context(), kindPath(configMapKind, ""), func(page []json.RawMessage) error {
+				bytes := 0
+				for _, raw := range page {
+					bytes += len(raw)
+					object, err := decode(configMapKind, raw)
+					if err != nil {
+						return err
+					}
+					if object.GetKind() != configMapKind.GVK.Kind || object.GetAPIVersion() != "v1" {
+						t.Errorf("object = %s %s", object.GetAPIVersion(), object.GetKind())
+					}
+					names = append(names, object.GetName())
+				}
+				if bytes > pageBytes && len(page) > 1 {
+					t.Errorf("a page has %d objects and %d bytes", len(page), bytes)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, name := range names {
+				if name != fmt.Sprintf("cm-%d", i) {
+					t.Fatalf("object %d is %s", i, name)
+				}
+			}
+			if len(names) != len(s.sizes) {
+				t.Errorf("%d objects, want %d; requests %q with limits %v", len(names), len(s.sizes), s.requests, s.limits)
+			}
+		})
+	}
+}
+
+func TestBadLists(t *testing.T) {
+	use := func([]json.RawMessage) error { return nil }
+	s := &listServer{noPages: true, sizes: slices.Repeat([]int{1 << 20}, 60)}
+	if err := s.lister(t).eachPage(t.Context(), kindPath(configMapKind, ""), use); !errors.Is(err, errNoPages) {
+		t.Errorf("a server without pages: %v", err)
+	}
+	s = &listServer{sizes: []int{maxObjectBytes + 1}}
+	if err := s.lister(t).eachPage(t.Context(), kindPath(configMapKind, ""), use); !errors.Is(err, errTooLong) {
+		t.Errorf("a huge object: %v", err)
+	}
+	for _, body := range []string{"", "[]", `{"items": 1}`, `{"items": [{}`, `{"items": [`} {
+		if _, err := readList(strings.NewReader(body), func(json.RawMessage) error { return nil }); err == nil {
+			t.Errorf("%q is accepted", body)
+		}
+	}
+	if _, err := readList(strings.NewReader(`{"items": null, "metadata": {}}`), nil); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestFairQueue checks the order, and that dropping candidates early doesn't change who
+// has a turn.
+func TestFairQueue(t *testing.T) {
+	random := rand.New(rand.NewPCG(3, 4))
+	for range 200 {
+		limit := 1 + random.IntN(10)
+		bounded, all := queue{limit: limit}, queue{limit: 1 << 20}
+		for i, since := range random.Perm(random.IntN(300)) {
+			c := candidate{
+				namespace: fmt.Sprint(random.IntN(1 + random.IntN(20))), name: fmt.Sprint(i), id: uint64(i), since: int64(since),
+			}
+			bounded.add(c)
+			all.add(c)
+		}
+		turns := func(q *queue) (names []string) {
+			for _, c := range q.fair()[:min(limit, len(q.items))] {
+				names = append(names, c.name)
+			}
+			return names
+		}
+		if got, want := turns(&bounded), turns(&all); !slices.Equal(got, want) {
+			t.Fatalf("limit %d: turns %q, want %q", limit, got, want)
+		}
+	}
+	q := queue{limit: 100}
+	for i := range 50 {
+		q.add(candidate{namespace: "busy", name: fmt.Sprint(i), since: int64(i)})
+	}
+	q.add(candidate{namespace: "quiet", name: "x", since: 1000})
+	if order := q.fair(); order[1].name != "x" || order[0].name != "0" || order[2].name != "1" {
+		t.Errorf("order = %+v", order[:3])
+	}
+}
+
+func TestDailyLimit(t *testing.T) {
+	s, now := NewState(nil, client.ObjectKey{}), time.Now()
+	take := func(want, limit int, now time.Time) int {
+		t.Helper()
+		granted, _, err := s.take(t.Context(), want, limit, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return granted
+	}
+	if got := []int{take(50, 70, now), take(50, 70, now), take(50, 70, now.Add(day-time.Second))}; !slices.Equal(got, []int{50, 20, 0}) {
+		t.Errorf("granted %v", got)
+	}
+	if u, err := s.giveBack(t.Context(), 5, now); err != nil || u.Judgments != 65 {
+		t.Errorf("usage = %+v, %v", u, err)
+	}
+	if got := take(50, 60, now); got != 0 { // a lower limit
+		t.Errorf("granted %d above the limit", got)
+	}
+	if got := take(50, 70, now.Add(-time.Hour)); got != 5 { // a clock that went back
+		t.Errorf("granted %d", got)
+	}
+	if got := take(50, 70, now.Add(day)); got != 50 {
+		t.Errorf("granted %d the day after", got)
 	}
 }
 
 func TestConfig(t *testing.T) {
-	valid := Config{Interval: time.Hour, MaxJudgments: 1, Rate: 1, Concurrency: 1}
+	valid := Config{Interval: time.Hour, MaxJudgments: 1, MaxPerDay: 1, Rate: 1, Concurrency: 1}
 	if err := valid.Validate(); err != nil {
 		t.Error(err)
 	}
 	for name, change := range map[string]func(*Config){
-		"interval": func(c *Config) { c.Interval = time.Second }, "max-judgments": func(c *Config) { c.MaxJudgments = 0 },
-		"rate": func(c *Config) { c.Rate = 0 }, "concurrency": func(c *Config) { c.Concurrency = 0 },
+		"interval": func(c *Config) { c.Interval = time.Second }, "max-judgments ": func(c *Config) { c.MaxJudgments = 0 },
+		"per-day": func(c *Config) { c.MaxPerDay = 0 },
+		"rate":    func(c *Config) { c.Rate = 0 }, "concurrency": func(c *Config) { c.Concurrency = 0 },
 	} {
 		c := valid
 		change(&c)

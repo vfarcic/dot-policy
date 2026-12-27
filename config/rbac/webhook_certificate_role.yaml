@@ -1,5 +1,5 @@
-# Lets the manager read and renew the webhook's certificate: one Secret in its own
-# namespace, by name. resourceNames aren't changed by the name prefix, so they are
+# Lets the manager read and renew the webhook's certificate, and keep audit's key and
+# count of judgments next to it: one Secret in its own namespace, by name. resourceNames aren't changed by the name prefix, so they are
 # written out.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

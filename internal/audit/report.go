@@ -21,13 +21,14 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -42,19 +43,31 @@ const (
 	namespacedReport = "PolicyReport"
 	clusterReport    = "ClusterPolicyReport"
 
+	namespacedReports = "policyreports"
+	clusterReports    = "clusterpolicyreports"
+
 	reportName     = "dot-policy" // of the first one; the others get a number
 	managedByLabel = "app.kubernetes.io/managed-by"
 	reportSource   = "dot-policy"
 
 	// compliantAnnotation remembers what complies, so that it isn't judged again: per
-	// resource, in base64, a fingerprint and the number of rules for every object.
+	// resource, in base64, a mark and the number of rules for every object.
 	compliantAnnotation = "policy.devopstoolkit.ai/compliant"
 
 	// A report has to stay below what etcd accepts, 1.5 MiB by default, and its
-	// annotations below 256 KiB. A single resource with very many violations can
-	// exceed maxReportBytes and then has a report of its own.
-	maxReportBytes    = 600 * 1024
-	maxCompliantBytes = 200 * 1024
+	// annotations below 256 KiB. Marks therefore count twice. From growBytes, the
+	// results are spread over twice as many reports before anything else is judged, and
+	// what is judged between two writes adds little more than saveBytes. A single
+	// object's results stay together.
+	growBytes = 400 * 1024
+	saveBytes = 200 * 1024
+	fullBytes = 1000 * 1024
+	// maxReports is per namespace, and a power of two. Together with growBytes it has
+	// room for about 30,000 violations.
+	maxReports = 64
+	// maxReportBytes is what a report can have that audit wrote. Bigger ones aren't
+	// decoded.
+	maxReportBytes = 2 << 20
 
 	maxRedactedBytes = 2000
 
@@ -69,6 +82,7 @@ const (
 const (
 	propertyResource    = "resource"
 	propertyFingerprint = "fingerprint"
+	propertySeal        = "seal"
 	propertyPassed      = "rulesPassed"
 	propertyOutcome     = "outcome"
 	propertyReason      = "reason"
@@ -139,17 +153,6 @@ func (r *policyReport) checksum() ([sha256.Size]byte, error) {
 	return sha256.Sum256(data), err
 }
 
-// fingerprint is a shortened judge.Fingerprint. The zero value means none.
-type fingerprint [16]byte
-
-func shorten(f judge.Fingerprint) fingerprint { return fingerprint(f[:16]) }
-
-// objectKey identifies an object in a namespace.
-type objectKey struct {
-	resource schema.GroupResource
-	name     string
-}
-
 func compareResources(a, b schema.GroupResource) int {
 	return cmp.Or(strings.Compare(a.Group, b.Group), strings.Compare(a.Resource, b.Resource))
 }
@@ -173,13 +176,15 @@ func (f finding) failed() bool { return f.outcome != judge.Violated }
 
 // record is an object with findings.
 type record struct {
-	fingerprint fingerprint
-	apiVersion  string
-	kind        string
-	uid         string
-	passed      int // rules
-	attempts    int // in a row without an answer
-	redacted    string
+	// question is what the judges were asked. It includes the rules, so there is a
+	// finding or a pass for each of them, as long as no finding is dropped.
+	question   seal
+	apiVersion string
+	kind       string
+	uid        string
+	passed     int // rules
+	attempts   int // in a row without an answer
+	redacted   string
 	// outdated says that the object or the rules changed since.
 	outdated bool
 	findings []finding
@@ -188,6 +193,27 @@ type record struct {
 
 func (r *record) failed() bool { return slices.ContainsFunc(r.findings, finding.failed) }
 
+// answers reports whether the record says for each of the rules what the answer to the
+// question was.
+func (r *record) answers(question seal, rules []*policyv1alpha1.Rule) bool {
+	if question == (seal{}) || !r.question.equal(question) || r.passed+len(r.findings) != len(rules) {
+		return false
+	}
+	return !slices.ContainsFunc(r.findings, func(f finding) bool { return !hasRule(rules, f.rule) })
+}
+
+// drop removes findings. The record then no longer answers its question.
+func (r *record) drop(remove func(finding) bool) {
+	before := len(r.findings)
+	if r.findings = slices.DeleteFunc(r.findings, remove); len(r.findings) != before {
+		r.question, r.passed = seal{}, 0
+	}
+}
+
+func hasRule(rules []*policyv1alpha1.Rule, name string) bool {
+	return slices.ContainsFunc(rules, func(rule *policyv1alpha1.Rule) bool { return rule.Name == name })
+}
+
 // compliant is an object that violates no rule.
 type compliant struct {
 	rules uint16
@@ -195,7 +221,7 @@ type compliant struct {
 }
 
 // skippedObject is an object that rules aren't applied to because of an exemption. Every
-// audit finds this out again, so it isn't needed to remember anything.
+// audit finds this out again, except for the time.
 type skippedObject struct {
 	apiVersion string
 	kind       string
@@ -214,11 +240,24 @@ type skip struct {
 	seconds   int64 // when it was noticed
 }
 
-func (o *skippedObject) results(namespace string, key objectKey) []reportResult {
+func newSkip(e exempted, now time.Time) skip {
+	s := skip{
+		rule: e.rule.Name, severity: e.rule.Spec.Severity, mode: e.rule.Spec.Mode, exemption: e.exemption.Name,
+		message: "Exempted: " + e.exemption.Spec.Reason, seconds: now.Unix(),
+	}
+	if e.exemption.Spec.ExpiresAt != nil {
+		s.expires = e.exemption.Spec.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	return s
+}
+
+func (c *contents) skippedResults(key objectKey, o *skippedObject) []reportResult {
 	results := make([]reportResult, 0, len(o.rules))
+	proof := c.seals.skipped(c.namespace, key, o).String()
 	for _, s := range o.rules {
 		properties := map[string]string{
 			propertyResource: key.resource.String(), propertyMode: string(s.mode), propertyExemption: s.exemption,
+			propertySeal: proof,
 		}
 		if s.expires != "" {
 			properties[propertyExpires] = s.expires
@@ -226,40 +265,59 @@ func (o *skippedObject) results(namespace string, key objectKey) []reportResult 
 		results = append(results, reportResult{
 			Source: reportSource, Policy: s.rule, Severity: string(s.severity), Result: resultSkip, Scored: false, Message: s.message,
 			Timestamp:  reportTime{Seconds: s.seconds},
-			Resources:  []reportResource{{o.apiVersion, o.kind, namespace, key.name, o.uid}},
+			Resources:  []reportResource{{o.apiVersion, o.kind, c.namespace, key.name, o.uid}},
 			Properties: properties,
 		})
 	}
 	return results
 }
 
-// contents is what the reports of one namespace say.
+// contents is what the reports of one namespace say. Everything that was read from them
+// was written by audit: see seals.
 type contents struct {
+	seals     seals
+	namespace string
 	skipped   map[objectKey]*skippedObject
 	findings  map[objectKey]*record
-	compliant map[schema.GroupResource]map[fingerprint]compliant
+	compliant map[schema.GroupResource]map[seal]compliant
 }
 
-func newContents() contents {
-	return contents{skipped: map[objectKey]*skippedObject{}, findings: map[objectKey]*record{}, compliant: map[schema.GroupResource]map[fingerprint]compliant{}}
-}
-
-func (c contents) addCompliant(r schema.GroupResource, f fingerprint, value compliant) {
-	if c.compliant[r] == nil {
-		c.compliant[r] = map[fingerprint]compliant{}
+func newContents(s seals, namespace string) contents {
+	return contents{
+		seals: s, namespace: namespace, skipped: map[objectKey]*skippedObject{}, findings: map[objectKey]*record{},
+		compliant: map[schema.GroupResource]map[seal]compliant{},
 	}
-	c.compliant[r][f] = value
 }
 
-func (c contents) results(namespace string, key objectKey, r *record) []reportResult {
+func (c *contents) empty() bool {
+	for _, marks := range c.compliant {
+		if len(marks) > 0 {
+			return false
+		}
+	}
+	return len(c.skipped)+len(c.findings) == 0
+}
+
+func (c *contents) addCompliant(r schema.GroupResource, mark seal, value compliant) {
+	if c.compliant[r] == nil {
+		c.compliant[r] = map[seal]compliant{}
+	}
+	c.compliant[r][mark] = value
+}
+
+func (c *contents) results(key objectKey, r *record) []reportResult {
 	results := make([]reportResult, 0, len(r.findings))
+	proof := c.seals.record(c.namespace, key, r).String()
 	for _, f := range r.findings {
 		properties := map[string]string{
 			propertyResource: key.resource.String(), propertyOutcome: string(f.outcome), propertyMode: string(f.mode),
-			propertyPassed: strconv.Itoa(r.passed),
+			propertyPassed: strconv.Itoa(r.passed), propertySeal: proof,
 		}
-		if r.fingerprint != (fingerprint{}) {
-			properties[propertyFingerprint] = hex.EncodeToString(r.fingerprint[:])
+		if r.attempts > 0 {
+			properties[propertyAttempts] = strconv.Itoa(r.attempts)
+		}
+		if r.question != (seal{}) {
+			properties[propertyFingerprint] = r.question.String()
 		}
 		if r.redacted != "" {
 			properties[propertyRedacted] = r.redacted
@@ -270,13 +328,12 @@ func (c contents) results(namespace string, key objectKey, r *record) []reportRe
 		result := reportResult{
 			Source: reportSource, Policy: f.rule, Severity: string(f.severity), Result: resultFail, Scored: true, Message: f.message,
 			Timestamp:  reportTime{Seconds: f.seconds},
-			Resources:  []reportResource{{r.apiVersion, r.kind, namespace, key.name, r.uid}},
+			Resources:  []reportResource{{r.apiVersion, r.kind, c.namespace, key.name, r.uid}},
 			Properties: properties,
 		}
 		if f.failed() {
 			result.Result = resultError
 			properties[propertyReason] = f.reason
-			properties[propertyAttempts] = strconv.Itoa(r.attempts)
 		} else {
 			properties[propertyWrittenBy] = writtenByModel
 		}
@@ -285,107 +342,129 @@ func (c contents) results(namespace string, key objectKey, r *record) []reportRe
 	return results
 }
 
-// reports returns the reports of a namespace, or of cluster-scoped objects if it is
-// empty. The order never changes without a reason, so that unchanged reports aren't
-// written again.
-func (c contents) reports(namespace string) ([]*policyReport, error) {
-	var reports []*policyReport
-	var current *policyReport
-	var bytesLeft, compliantLeft int
-	marks := map[string][]byte{} // of the current report
-	finish := func() error {
-		if current == nil || len(marks) == 0 {
-			return nil
-		}
-		encoded, err := json.Marshal(marks) // []byte becomes base64
-		current.Metadata.Annotations = map[string]string{compliantAnnotation: string(encoded)}
-		marks = map[string][]byte{}
-		return err
+// reports spreads the contents over count reports. An object always goes into the same
+// one, so that a change affects one report and not all that follow. largest is the size
+// of the fullest report, without those that a single object fills.
+//
+// verified leaves out of the summary what this audit didn't see to comply, for example
+// because its kind can't be read.
+func (c *contents) reports(count int, verified bool) (reports []*policyReport, largest int, err error) {
+	sizes, objects := make([]int, count), make([]int, count)
+	marks := make([]map[string][]byte, count)
+	for i := range count {
+		reports = append(reports, emptyReport(c.namespace, i))
+		marks[i] = map[string][]byte{}
 	}
-	next := func() error {
-		if err := finish(); err != nil {
-			return err
-		}
-		current = emptyReport(namespace, len(reports))
-		reports = append(reports, current)
-		bytesLeft, compliantLeft = maxReportBytes, maxCompliantBytes
-		return nil
-	}
-
-	add := func(results []reportResult) error {
+	add := func(key objectKey, results []reportResult) (*policyReport, error) {
 		encoded, err := json.Marshal(results)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if current == nil || len(current.Results) > 0 && len(encoded) > bytesLeft {
-			if err := next(); err != nil {
-				return err
-			}
-		}
-		bytesLeft -= len(encoded)
-		current.Results = append(current.Results, results...)
-		return nil
+		i := reportOf(key, count)
+		sizes[i] += len(encoded)
+		objects[i]++
+		reports[i].Results = append(reports[i].Results, results...)
+		return reports[i], nil
 	}
 
 	for _, key := range slices.SortedFunc(maps.Keys(c.findings), compareKeys) {
 		r := c.findings[key]
-		results := c.results(namespace, key, r)
-		if err := add(results); err != nil {
-			return nil, err
+		results := c.results(key, r)
+		report, err := add(key, results)
+		if err != nil {
+			return nil, 0, err
 		}
-		current.Summary.Pass += int64(r.passed)
+		if !r.outdated && (r.seen || !verified) {
+			report.Summary.Pass += int64(r.passed)
+		}
 		for _, result := range results {
 			if result.Result == resultFail {
-				current.Summary.Fail++
+				report.Summary.Fail++
 			} else {
-				current.Summary.Error++
+				report.Summary.Error++
 			}
 		}
 	}
-
 	for _, key := range slices.SortedFunc(maps.Keys(c.skipped), compareKeys) {
-		results := c.skipped[key].results(namespace, key)
-		if err := add(results); err != nil {
-			return nil, err
+		results := c.skippedResults(key, c.skipped[key])
+		report, err := add(key, results)
+		if err != nil {
+			return nil, 0, err
 		}
-		current.Summary.Skip += int64(len(results))
+		report.Summary.Skip += int64(len(results))
 	}
-
-	// The resources' names can take more than the marks if there are many kinds with
-	// few objects each.
-	const markBytes = (markSize + 2) / 3 * 4
 	for _, resource := range slices.SortedFunc(maps.Keys(c.compliant), compareResources) {
-		name, objects := resource.String(), c.compliant[resource]
-		fingerprints := slices.SortedFunc(maps.Keys(objects), func(a, b fingerprint) int { return bytes.Compare(a[:], b[:]) })
-		for _, f := range fingerprints {
-			needed := markBytes
-			if len(marks[name]) == 0 {
-				needed += len(name) + len(`"":"==",`)
+		name, known := resource.String(), c.compliant[resource]
+		for _, mark := range slices.SortedFunc(maps.Keys(known), func(a, b seal) int { return bytes.Compare(a[:], b[:]) }) {
+			i := int(binary.BigEndian.Uint32(mark[:4]) % uint32(count)) // it is as good as random
+			if len(marks[i][name]) == 0 {
+				sizes[i] += 2 * markNameBytes(resource)
 			}
-			if current == nil || needed > min(bytesLeft, compliantLeft) {
-				if err := next(); err != nil {
-					return nil, err
-				}
-				needed = markBytes + len(name) + len(`"":"==",`)
+			sizes[i] += 2 * markBytes
+			objects[i]++
+			marks[i][name] = binary.BigEndian.AppendUint16(append(marks[i][name], mark[:]...), known[mark].rules)
+			if known[mark].seen || !verified {
+				reports[i].Summary.Pass += int64(known[mark].rules)
 			}
-			bytesLeft, compliantLeft = bytesLeft-needed, compliantLeft-needed
-			marks[name] = binary.BigEndian.AppendUint16(append(marks[name], f[:]...), objects[f].rules)
-			current.Summary.Pass += int64(objects[f].rules)
 		}
 	}
-	return reports, finish()
+	for i, report := range reports {
+		if objects[i] > 1 {
+			largest = max(largest, sizes[i])
+		}
+		if len(marks[i]) == 0 {
+			continue
+		}
+		encoded, err := json.Marshal(sealedMarks{c.seals.marks(c.namespace, report.Metadata.Name, marks[i]).String(), marks[i]})
+		if err != nil {
+			return nil, 0, err
+		}
+		report.Metadata.Annotations = map[string]string{compliantAnnotation: string(encoded)}
+	}
+	return reports, largest, nil
 }
 
-// markSize is a fingerprint and the number of rules.
-const markSize = len(fingerprint{}) + 2
+// sealedMarks is the annotation. The values become base64.
+type sealedMarks struct {
+	Seal  string            `json:"seal"`
+	Marks map[string][]byte `json:"marks"`
+}
+
+const (
+	// markSize is a mark and the number of rules.
+	markSize  = len(seal{}) + 2
+	markBytes = (markSize + 2) / 3 * 4 // in base64
+)
+
+func markNameBytes(r schema.GroupResource) int { return len(r.String()) + len(`"":"==",`) }
+
+func reportOf(key objectKey, count int) int {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key.resource.String() + "/" + key.name))
+	return int(h.Sum32() % uint32(count))
+}
 
 func emptyReport(namespace string, index int) *policyReport {
 	r := &policyReport{APIVersion: reportVersion.String(), Kind: reportKind(namespace)}
-	r.Metadata = reportMetadata{Name: reportName, Namespace: namespace, Labels: map[string]string{managedByLabel: reportSource}}
-	if index > 0 {
-		r.Metadata.Name = fmt.Sprintf("%s-%d", reportName, index+1)
-	}
+	r.Metadata = reportMetadata{Name: nameOf(index), Namespace: namespace, Labels: map[string]string{managedByLabel: reportSource}}
 	return r
+}
+
+func nameOf(index int) string {
+	if index == 0 {
+		return reportName
+	}
+	return fmt.Sprintf("%s-%d", reportName, index+1)
+}
+
+// indexOf returns false for names that audit doesn't use.
+func indexOf(name string) (int, bool) {
+	for i := range maxReports {
+		if nameOf(i) == name {
+			return i, true
+		}
+	}
+	return 0, false
 }
 
 func reportKind(namespace string) string {
@@ -395,70 +474,87 @@ func reportKind(namespace string) string {
 	return namespacedReport
 }
 
-// read adds what a report says. It ignores what it doesn't understand, which is then
-// judged again.
-func (c contents) read(r *policyReport) {
-	var marks map[string][]byte
-	if json.Unmarshal([]byte(r.Metadata.Annotations[compliantAnnotation]), &marks) == nil {
-		for name, data := range marks {
-			for mark := range slices.Chunk(data, markSize) {
-				if len(mark) == markSize {
-					c.addCompliant(schema.ParseGroupResource(name), fingerprint(mark[:len(fingerprint{})]),
-						compliant{rules: binary.BigEndian.Uint16(mark[len(fingerprint{}):])})
-				}
-			}
+// read adds what a report says, as far as audit wrote it. The rest is ignored, and what
+// it was about is judged again.
+func (c *contents) read(r *policyReport) {
+	c.readMarks(r)
+	records, skipped := map[objectKey]*record{}, map[objectKey]*skippedObject{}
+	proofs := map[objectKey]string{} // of records
+	skippedProofs := map[objectKey]string{}
+	for _, result := range r.Results {
+		resource := result.Properties[propertyResource]
+		if len(result.Resources) != 1 || resource == "" || result.Policy == "" {
+			continue
+		}
+		key := objectKey{schema.ParseGroupResource(resource), result.Resources[0].Name}
+		if result.Result == resultSkip {
+			skippedProofs[key] = result.Properties[propertySeal]
+			readSkipped(skipped, key, result)
+		} else {
+			proofs[key] = result.Properties[propertySeal]
+			readFinding(records, key, result)
 		}
 	}
-	for _, result := range r.Results {
-		c.readResult(result)
+	for key, record := range records {
+		proof, ok := parseSeal(proofs[key])
+		// It can be in two reports if an audit ended while it spread them differently.
+		if _, known := c.findings[key]; ok && !known && c.seals.record(c.namespace, key, record).equal(proof) {
+			c.findings[key] = record
+		}
+	}
+	for key, object := range skipped {
+		if proof, ok := parseSeal(skippedProofs[key]); ok && c.seals.skipped(c.namespace, key, object).equal(proof) {
+			c.skipped[key] = object
+		}
 	}
 }
 
-func (c contents) readResult(result reportResult) {
-	resource := result.Properties[propertyResource]
-	if len(result.Resources) != 1 || resource == "" || result.Policy == "" {
+func (c *contents) readMarks(r *policyReport) {
+	var sealed sealedMarks
+	if json.Unmarshal([]byte(r.Metadata.Annotations[compliantAnnotation]), &sealed) != nil {
 		return
 	}
-	object := result.Resources[0]
-	if result.Result == resultSkip {
-		c.readSkipped(result)
+	proof, ok := parseSeal(sealed.Seal)
+	if !ok || !c.seals.marks(c.namespace, r.Metadata.Name, sealed.Marks).equal(proof) {
 		return
 	}
-	r := &record{
-		apiVersion: object.APIVersion, kind: object.Kind, uid: object.UID,
-		redacted: result.Properties[propertyRedacted], outdated: result.Properties[propertyOutdated] == propertyTrue,
+	for name, data := range sealed.Marks {
+		for mark := range slices.Chunk(data, markSize) {
+			if len(mark) == markSize {
+				c.addCompliant(schema.ParseGroupResource(name), seal(mark[:len(seal{})]),
+					compliant{rules: binary.BigEndian.Uint16(mark[len(seal{}):])})
+			}
+		}
 	}
-	if f, err := hex.DecodeString(result.Properties[propertyFingerprint]); err == nil && len(f) == len(r.fingerprint) {
-		r.fingerprint = fingerprint(f)
+}
+
+func readFinding(records map[objectKey]*record, key objectKey, result reportResult) {
+	r, properties := records[key], result.Properties
+	if r == nil {
+		object := result.Resources[0]
+		r = &record{
+			apiVersion: object.APIVersion, kind: object.Kind, uid: object.UID,
+			redacted: properties[propertyRedacted], outdated: properties[propertyOutdated] == propertyTrue,
+		}
+		r.question, _ = parseSeal(properties[propertyFingerprint])
+		r.passed, _ = strconv.Atoi(properties[propertyPassed])
+		r.attempts, _ = strconv.Atoi(properties[propertyAttempts])
+		records[key] = r
 	}
-	r.passed, _ = strconv.Atoi(result.Properties[propertyPassed])
-	r.attempts, _ = strconv.Atoi(result.Properties[propertyAttempts])
-	key := objectKey{schema.ParseGroupResource(resource), object.Name}
-	if known, ok := c.findings[key]; !ok {
-		c.findings[key] = r
-	} else if known.fingerprint != r.fingerprint {
-		return // left from an audit that ended while it wrote several reports
-	}
-	known := c.findings[key]
-	known.attempts = max(known.attempts, r.attempts)
-	if slices.ContainsFunc(known.findings, func(f finding) bool { return f.rule == result.Policy }) {
-		return
-	}
-	known.findings = append(known.findings, finding{
+	r.findings = append(r.findings, finding{
 		rule: result.Policy, severity: policyv1alpha1.Severity(result.Severity),
-		mode:    policyv1alpha1.RuleMode(result.Properties[propertyMode]),
-		outcome: judge.Outcome(result.Properties[propertyOutcome]), reason: result.Properties[propertyReason],
+		mode:    policyv1alpha1.RuleMode(properties[propertyMode]),
+		outcome: judge.Outcome(properties[propertyOutcome]), reason: properties[propertyReason],
 		message: result.Message, seconds: result.Timestamp.Seconds,
 	})
 }
 
-func (c contents) readSkipped(result reportResult) {
+func readSkipped(skipped map[objectKey]*skippedObject, key objectKey, result reportResult) {
 	object := result.Resources[0]
-	key := objectKey{schema.ParseGroupResource(result.Properties[propertyResource]), object.Name}
-	if c.skipped[key] == nil {
-		c.skipped[key] = &skippedObject{apiVersion: object.APIVersion, kind: object.Kind, uid: object.UID}
+	if skipped[key] == nil {
+		skipped[key] = &skippedObject{apiVersion: object.APIVersion, kind: object.Kind, uid: object.UID}
 	}
-	c.skipped[key].rules = append(c.skipped[key].rules, skip{
+	skipped[key].rules = append(skipped[key].rules, skip{
 		rule: result.Policy, severity: policyv1alpha1.Severity(result.Severity),
 		mode:      policyv1alpha1.RuleMode(result.Properties[propertyMode]),
 		exemption: result.Properties[propertyExemption], expires: result.Properties[propertyExpires],

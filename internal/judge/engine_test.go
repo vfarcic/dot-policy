@@ -1043,7 +1043,6 @@ func TestFingerprint(t *testing.T) {
 		"a rule less":      {rules: rules("A.")},
 		"a threshold":      {rules: []judge.Rule{{Name: reversed[1].Name, Text: "A.", Threshold: &half}, reversed[0]}},
 		"the model":        {modelID: "other"},
-		"the key":          {change: func(c *judge.Config) { c.FingerprintKey = []byte("k") }},
 		"a redaction path": {change: func(c *judge.Config) { c.RedactPaths = []string{"data.k"} }},
 		"field descriptions": {change: func(c *judge.Config) {
 			c.Schemas = schemaFunc(func(schema.GroupVersionKind) (*apiextensionsv1.JSONSchemaProps, error) {
