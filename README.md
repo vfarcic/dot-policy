@@ -205,6 +205,9 @@ Before you set `mode: Enforce`, read what audit reports for the rule and [test i
 
 `kubectl get rules` shows whether a rule is enforced. If the column `Enforced` says `False`, or `Unknown` for longer than a few seconds, `kubectl describe rule` says why: the webhook configuration is missing or couldn't be updated, Kubernetes is too old, or there are no judges, for example. `dot_policy_rules_not_enforced` counts such rules, so you can alert on it.
 
+- **`Enforced` can't tell whether the API server reaches dot-policy.** It only says that the webhook configuration is right. If a firewall blocks port 9443 of the Pod from the control plane, as on some managed clusters, everything is admitted although the column says `True`. After the installation, check it with a violation and `--dry-run=server`.
+- **Tools that manage the webhook configuration must ignore its field `webhooks`,** because the manager writes it. In Argo CD that takes `ignoreDifferences` and the sync option `RespectIgnoreDifferences=true`. The manager notices changes and undoes them at once, but a tool that keeps resetting the field switches enforcement off for a moment each time.
+
 ### What users see
 
 ```text
@@ -237,15 +240,17 @@ Creations and updates, also with `--dry-run=server`, which costs the same but ch
 | The LLM refuses to review the manifest, or its answer is cut off or unusable | Rejected | Rejected |
 | The manifest is too big or nested too deeply to judge, or dot-policy fails while it works on it | Rejected | Rejected |
 | The client's timeout is too short for the judges | Rejected with "try again" | Rejected with "try again" |
-| Somebody's [share](#limits-per-user) of the judges is used up | Rejected with "try again" | Rejected with "try again" |
+| Somebody's [share](#limits-per-user) of the judges is used up, or all users together have too much to judge | Rejected with "try again" | Rejected with "try again" |
 
-Outages admit, authors don't: the author of a request can cause the last four, so admitting them would be a way around the rules. The LLM is asked only when the classifier has already flagged the manifest.
+Outages admit, authors don't: the author of a request can cause the last five, so admitting them would be a way around the rules. The LLM is asked only when the classifier has already flagged the manifest.
+
+- **That time ran out doesn't count as an outage by itself.** A manifest is admitted without a judgment only if a judge failed when it was asked about this manifest, with all the time it is ever given, or if the manifest had to wait because the classifier didn't answer others. An LLM that takes long for some manifests is no reason to admit others: while it is down, a manifest that has to wait for flagged ones of the same author is rejected with "try again".
 
 - **An LLM that takes too long counts as an outage,** also for a manifest that the classifier flagged. The warning then says that it may violate the rule, and the reason in the metric is `JudgeFailedFlagged`. A manifest made to keep the LLM thinking could use this, until the audit a minute later finds it. Use `Block` where that matters.
 - **A burst of big manifests can use up the quota you have with a provider.** Its HTTP 429 looks like an outage, and then manifests of others are admitted too. Give dot-policy a quota well above the [limits](#limits-per-user), and alert on `JudgeFailed` and `JudgeFailedFlagged`.
 - **"Try again" comes with a `Retry-After` header.** `kubectl` and most controllers then retry by themselves, up to ten times, before they show the message. During an outage, a manifest under a rule with `Block` can therefore take minutes to be rejected.
 
-dot-policy answers within 27 of the 30 seconds that Kubernetes allows a webhook, or earlier if the client has a shorter timeout. Judges need up to 25 seconds when they are slow, so don't set a shorter `--request-timeout`. A judgment goes on when a client gives up, and the next try finds its answer.
+dot-policy answers within 27 of the 30 seconds that Kubernetes allows a webhook, or earlier if the client has a shorter timeout. Judges need up to 25 seconds when they are slow, so don't set a shorter `--request-timeout`. Keep `-jev-timeout` and `-llm-timeout` together at 25 seconds or less for the same reason: a judge that hangs for longer is no outage for the webhook, so flagged manifests are rejected with "try again". A judgment goes on when a client gives up, and the next try finds its answer.
 
 ### How it can't lock the cluster
 
@@ -306,15 +311,15 @@ Nobody can use up the judges for the others. The service accounts of a namespace
 | `-admission-burst-per-…` | `500` | `5000` | Judgments that somebody can cause at once |
 | `-admission-rate-per-…` | `2` | `5` | Judgments per second after that |
 
-The flags end with `user` or `service-accounts`. Nobody can use more than half of the memory for reading manifests either, or a quarter of the one for waiting requests.
+The flags end with `user` or `service-accounts`. Nobody can use more than half of the memory for reading manifests either, or a quarter of the one for waiting requests. What becomes free goes to those who use the least, and small manifests don't wait for big ones.
 
-A manifest that waits too long is rejected, not admitted. Otherwise flooding dot-policy would be a way around the rules. If the wait is long because the judges don't answer, that is an outage: at least half of the time of somebody's own slots must have gone to judgments without an answer.
+A manifest that waits too long is rejected, not admitted. Otherwise flooding dot-policy would be a way around the rules. If the wait is long because the classifier doesn't answer, that is an outage: at least half of the time of somebody's own slots, or of all slots, must have been lost to that.
 
 If an operator stores results in annotations, as Crossplane does after it creates a cloud resource, "try again" can delay that. Try a rule with your operators before you enforce it on what they write.
 
 **Who can reach the webhook.** It can't tell the API server from another client. Whoever can reach its port can send it manifests under any username, cause paid calls, use up other users' shares and find out what a rule lets through, without a trace in the API server's audit log. Limit access with a network policy if your cluster's network allows it: `config/default` doesn't.
 
-**Who can change the webhook configuration.** Whoever may update it, including whoever takes over the manager's service account, can send all writes in the cluster, also of Secrets, to a server of their choice. The manager may update only its own configuration, by name.
+**Who can change the webhook configuration.** Whoever may update it, including whoever takes over the manager's service account, can send all writes in the cluster, also of Secrets, to a server of their choice. The manager may update and watch only its own configuration, by name.
 
 ### Certificate
 
@@ -493,7 +498,7 @@ No label names a rule, resource or namespace.
 | `dot_policy_audit_pending_resources` | Resources the last audit left to judge |
 | `dot_policy_audit_last_finished_timestamp_seconds` | When the last audit finished |
 | `dot_policy_audit_daily_judgments`, `dot_policy_audit_daily_judgments_limit` | Judgments that count towards the daily limit, and the limit |
-| `dot_policy_admission_duration_seconds` | Admission requests by `decision` (`admitted`, `denied`, `failed`) and `reason`, such as `Violated`, `Complies`, `JudgeFailed`, `JudgeFailedFlagged`, `Exempted`, `TimeoutTooShort` or `TooManyRequests` |
+| `dot_policy_admission_duration_seconds` | Admission requests by `decision` (`admitted`, `denied`, `failed`) and `reason`, such as `Violated`, `Complies`, `JudgeFailed`, `JudgeFailedFlagged`, `Exempted`, `TimeoutTooShort`, `TooManyRequests` or `Canceled` |
 | `dot_policy_rules_not_enforced` | Rules in `Enforce` mode that aren't enforced as they should be, by `reason` |
 | `dot_policy_webhook_certificate_expiry_timestamp_seconds` | When the certificate that dot-policy made expires |
 
@@ -571,6 +576,13 @@ Redaction has fuzz tests. `devbox run test` runs only their fixed inputs and 300
 ```sh
 devbox run -- go test ./internal/redact -run xxx -fuzz FuzzGenerated -fuzztime 3m -parallel 3
 devbox run -- go test ./internal/redact -run xxx -fuzz FuzzText -fuzztime 3m -parallel 3
+```
+
+The webhook has a test that sends random sequences of requests, with duplicates, dropped connections, short timeouts and judges that are slow or down, and checks that a violation is admitted only if a judge was really down. It runs in simulated time, so thousands of sequences take seconds. After a change to `internal/webhook`, run more than the usual 300, and use `-first-seed 7 -seeds 1` to repeat the one called `TestGenerated/7`:
+
+```sh
+KUBEBUILDER_ASSETS=$(ls -d "$PWD"/bin/k8s/$(sed -n 's/^ENVTEST_K8S_VERSION ?= //p' Makefile)-*) \
+  devbox run -- go test ./internal/webhook -run 'TestGenerated$' -first-seed 1000 -seeds 5000
 ```
 
 Audit has a test that does random things to objects, rules, judges and reports, also while an audit runs, and checks that nothing is shown as compliant that wasn't judged so. After a change of how verdicts are remembered, run it with more sequences than the usual 16. Each takes two to three seconds. A sequence depends only on its seed, except for every fourth one, which judges several objects at the same time. `-first-seed 7 -seeds 1` repeats the one called `TestGenerated/7`:
