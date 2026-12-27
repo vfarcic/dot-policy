@@ -218,6 +218,32 @@ const (
 	ReasonKindsUnreadable = "KindsUnreadable"
 	// ReasonNotJudged means that some resources couldn't be judged.
 	ReasonNotJudged = "NotJudged"
+
+	// ConditionEnforced is true when violations of a rule in Enforce mode are rejected at
+	// admission. Rules in Audit mode don't have it. Its reason can also be
+	// ReasonJudgesNotConfigured.
+	ConditionEnforced = "Enforced"
+
+	// ReasonActive goes with true.
+	ReasonActive = "Active"
+	// ReasonActiveWithoutBlocking goes with true, for a rule with onJudgeFailure: Block. It
+	// means that the rule is enforced, but blocks nothing while dot-policy is down.
+	ReasonActiveWithoutBlocking = "ActiveWithoutBlocking"
+	// ReasonActivating goes with the status Unknown. It means that the API servers were told
+	// about the rule a moment ago.
+	ReasonActivating = "Activating"
+	// ReasonWebhookDisabled means that the manager runs without -webhook-configuration.
+	ReasonWebhookDisabled = "WebhookDisabled"
+	// ReasonConfigurationMissing means that the ValidatingWebhookConfiguration doesn't
+	// exist, so nothing is enforced.
+	ReasonConfigurationMissing = "ConfigurationMissing"
+	// ReasonConfigurationNotUpdated means that the ValidatingWebhookConfiguration couldn't
+	// be updated. An older version of the rule may still be enforced.
+	ReasonConfigurationNotUpdated = "ConfigurationNotUpdated"
+	// ReasonKubernetesTooOld means that webhooks need Kubernetes 1.30 or newer.
+	ReasonKubernetesTooOld = "KubernetesTooOld"
+	// ReasonGroupsNotServed means that the cluster has none of the rule's API groups.
+	ReasonGroupsNotServed = "GroupsNotServed"
 )
 
 // RuleStatus is what audit found out, and when admission last had to do without the
@@ -229,7 +255,9 @@ type RuleStatus struct {
 
 	// conditions has the condition Audited. It is false, with a reason, when
 	// something the rule covers wasn't judged, and unknown when no audit has finished
-	// since the rule changed or the last one didn't finish.
+	// since the rule changed or the last one didn't finish. Rules in Enforce mode also
+	// have the condition Enforced, which says whether violations are rejected at
+	// admission, and if not, why.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -287,6 +315,7 @@ type RuleStatus struct {
 // +kubebuilder:printcolumn:name="Severity",type=string,JSONPath=`.spec.severity`
 // +kubebuilder:printcolumn:name="Violations",type=integer,JSONPath=`.status.violations`
 // +kubebuilder:printcolumn:name="Audited",type=string,JSONPath=`.status.conditions[?(@.type=="Audited")].status`
+// +kubebuilder:printcolumn:name="Enforced",type=string,JSONPath=`.status.conditions[?(@.type=="Enforced")].status`
 // +kubebuilder:printcolumn:name="Rule",type=string,JSONPath=`.spec.rule`
 // +kubebuilder:printcolumn:name="API Groups",type=string,JSONPath=`.spec.match.apiGroups`
 // +kubebuilder:printcolumn:name="Resources",type=string,JSONPath=`.spec.match.resources`,priority=1

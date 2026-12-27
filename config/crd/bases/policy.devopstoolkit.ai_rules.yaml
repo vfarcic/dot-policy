@@ -27,6 +27,9 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="Audited")].status
       name: Audited
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Enforced")].status
+      name: Enforced
+      type: string
     - jsonPath: .spec.rule
       name: Rule
       type: string
@@ -237,7 +240,9 @@ spec:
                 description: |-
                   conditions has the condition Audited. It is false, with a reason, when
                   something the rule covers wasn't judged, and unknown when no audit has finished
-                  since the rule changed or the last one didn't finish.
+                  since the rule changed or the last one didn't finish. Rules in Enforce mode also
+                  have the condition Enforced, which says whether violations are rejected at
+                  admission, and if not, why.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

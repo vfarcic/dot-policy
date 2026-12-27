@@ -49,7 +49,12 @@ type Kinds struct {
 	Kinds []Kind // sorted
 	// Failed are the groups that couldn't be discovered.
 	Failed map[string]error
+	// withStatus are the resources that have the status subresource, in each version.
+	withStatus map[schema.GroupVersionResource]bool
 }
+
+// HasStatus reports whether the resource has the status subresource in this version.
+func (k Kinds) HasStatus(r schema.GroupVersionResource) bool { return k.withStatus[r] }
 
 // Find returns the kind of a resource.
 func (k Kinds) Find(r schema.GroupResource) (Kind, bool) {
@@ -64,7 +69,7 @@ func (k Kinds) Find(r schema.GroupResource) (Kind, bool) {
 // prefers. A group is left out completely if one of its versions failed: another
 // version would look like a change of every object.
 func Discover(d discovery.DiscoveryInterface) (Kinds, error) {
-	found := Kinds{Failed: map[string]error{}}
+	found := Kinds{Failed: map[string]error{}, withStatus: map[schema.GroupVersionResource]bool{}}
 	groups, lists, err := d.ServerGroupsAndResources()
 	if partial, ok := errors.AsType[*discovery.ErrGroupDiscoveryFailed](err); ok {
 		for version, err := range partial.Groups {
@@ -92,6 +97,9 @@ func Discover(d discovery.DiscoveryInterface) (Kinds, error) {
 			gv := schema.GroupVersion{Group: group.Name, Version: version}
 			resources := byVersion[gv.String()]
 			for _, r := range resources {
+				if name, ok := strings.CutSuffix(r.Name, "/status"); ok {
+					found.withStatus[gv.WithResource(name)] = true
+				}
 				if done[r.Name] || strings.Contains(r.Name, "/") || !slices.Contains(r.Verbs, "list") {
 					continue
 				}

@@ -68,6 +68,11 @@ var (
 		Name: "dot_policy_webhook_certificate_expiry_timestamp_seconds",
 		Help: "When the certificate the webhook serves expires. Only set if dot-policy makes its own certificates.",
 	})
+	notEnforced = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "dot_policy_rules_not_enforced",
+		Help: "Rules in Enforce mode that aren't enforced as they should be, by the reason in their condition Enforced. " +
+			"Only the leader reports it.",
+	}, []string{reasonLabel})
 	lastAudit = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "dot_policy_audit_last_finished_timestamp_seconds",
 		Help: "When the last audit finished. 0 if none did since the manager started.",
@@ -87,7 +92,7 @@ var (
 )
 
 func init() {
-	metrics.Registry.MustRegister(judgments, requests, failures, overturns, audits, pending, admissions, certificateExpiry,
+	metrics.Registry.MustRegister(judgments, requests, failures, overturns, audits, pending, admissions, certificateExpiry, notEnforced,
 		lastAudit, dailyJudgments, dailyLimit)
 }
 
@@ -168,16 +173,25 @@ const (
 	AdmissionExempted AdmissionReason = "Exempted"
 	// AdmissionUnjudged means that it was admitted because a judge couldn't answer.
 	AdmissionUnjudged AdmissionReason = "JudgeFailed"
+	// AdmissionFlagged means the same, but the decision model had found a violation that
+	// the LLM didn't confirm in time.
+	AdmissionFlagged AdmissionReason = "JudgeFailedFlagged"
 	// AdmissionBlocked means that it was denied because a judge couldn't answer.
 	AdmissionBlocked AdmissionReason = "JudgeFailedBlocked"
 	// AdmissionViolated means that it violates a rule.
 	AdmissionViolated AdmissionReason = "Violated"
-	// AdmissionUnreviewable means that the LLM refused or its answer was cut off.
+	// AdmissionUnreviewable means that there is no usable answer and the manifest may be
+	// the cause, because the LLM refused for example.
 	AdmissionUnreviewable AdmissionReason = "Unreviewable"
 	// AdmissionTooBig means that the manifest is too big to judge.
 	AdmissionTooBig AdmissionReason = "ManifestTooBig"
 	// AdmissionTooMany means that somebody's share of the judges is used up.
 	AdmissionTooMany AdmissionReason = "TooManyRequests"
+	// AdmissionTooShort means that the client's timeout was too short.
+	AdmissionTooShort AdmissionReason = "TimeoutTooShort"
+	// AdmissionUnreadable means that the manifest couldn't be read, or that dot-policy
+	// failed while it worked on it.
+	AdmissionUnreadable AdmissionReason = "Unreadable"
 	// AdmissionError means that dot-policy failed. The API server decides.
 	AdmissionError AdmissionReason = "Error"
 )
@@ -195,3 +209,11 @@ func Admission(admitted bool, reason AdmissionReason, duration time.Duration) {
 
 // CertificateExpiry records when the webhook's certificate expires.
 func CertificateExpiry(at time.Time) { certificateExpiry.Set(float64(at.Unix())) }
+
+// NotEnforced records how many rules aren't enforced, by reason.
+func NotEnforced(byReason map[string]int) {
+	notEnforced.Reset()
+	for reason, rules := range byReason {
+		notEnforced.WithLabelValues(reason).Set(float64(rules))
+	}
+}

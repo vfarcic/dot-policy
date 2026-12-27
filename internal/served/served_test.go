@@ -68,4 +68,8 @@ func TestDiscovery(t *testing.T) {
 	if !reflect.DeepEqual(found.Kinds, want) || found.Failed["b"] == nil || len(found.Failed) != 1 {
 		t.Errorf("found = %+v", found)
 	}
+	x := schema.GroupResource{Group: "a", Resource: "x"}
+	if !found.HasStatus(x.WithVersion("v1")) || found.HasStatus(x.WithVersion("v2")) {
+		t.Error("the versions have each other's status subresource")
+	}
 }
