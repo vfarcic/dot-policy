@@ -98,7 +98,7 @@ Work for the webhook and audit slices.
   - anything in the object, such as owner references or manager names in `managedFields`, because users can set it
   - the `kube-system` service account group, because operators can run there too
 
-**Audit** has no request to look at, so it sees neither the old object nor who wrote it. It leaves out the same parts, so a change in them alone doesn't cause a new judgment. How it recognizes objects written by Kubernetes' own components is for the audit slice to work out.
+**Audit** has no request to look at, so it sees neither the old object nor who wrote it. It leaves out the same parts, so a change in them alone doesn't cause a new judgment. It recognizes objects written by Kubernetes' own components by their controller owner reference, see [Audit](#audit).
 
 **Open:**
 
@@ -130,6 +130,24 @@ For the webhook slice:
 - Label explanations as written by a model. The LLM reads untrusted text, so an explanation can contain misleading advice or links.
 - **Open, for the user:** deny in `Enforce` mode, whatever `onJudgeFailure` says, when the LLM refused (`Refused`) or its answer was cut off (`CutOff`)? The author can provoke either, after the decision model has already flagged the manifest. The engine reports both reasons and doesn't decide.
 - **Open, for the user:** whether to show users which fields were redacted. The engine returns their paths, without values.
+
+### Audit
+
+`internal/audit` runs in the manager. The README explains it to users. **These are provisional choices by the orchestrator or made while building it, to be confirmed by the user:**
+
+- **Reports use `wgpolicyk8s.io/v1alpha2`.** Checked in December 2026: Kyverno writes it by default, and `openreports.io` only with `openreports.enabled`, an alpha feature since 1.15. Policy Reporter reads both, whichever the cluster serves. The working group's repository says that the API moved to OpenReports, so a switch will come: the group, version and kinds are constants in `internal/audit/report.go`, but its RBAC marker and CRDs have to change too, and the switch judges everything again.
+- **The reports are also the memory.** Audit may write nothing but reports and Rule status, so this is where verdicts survive a restart. Violations carry a fingerprint; what complies is a list of fingerprints in an annotation, 24 bytes per resource, and is counted in `summary.pass` without a result of its own.
+  - Without the reports' CRDs, or when a namespace's reports can't be written, nothing is judged there: it would be paid for again and again.
+  - The fingerprint covers the redacted manifest, not the original. A changed secret causes no new judgment, since the judges never see it, and its hash doesn't end up in a report. `DOT_POLICY_FINGERPRINT_KEY` optionally turns fingerprints into keyed hashes.
+  - Whoever can write reports can forge them. Without a key that includes the memory of what complies.
+- **One audit covers all rules,** because they are judged together. A change of the rules interrupts a running audit and starts another one.
+- **The limit is per audit,** so frequent changes of rules can exceed what one interval would allow.
+- **An old violation stays, marked as outdated,** while its resource waits for a new judgment. Otherwise a violation could disappear because a limit was reached.
+- **Objects created by Kubernetes' controllers** are recognized by a controller owner reference to an object that exists, for a fixed list of pairs such as Pod and ReplicaSet. Users can write such references. The remaining gap: a Pod that points at an existing ReplicaSet avoids a rule that covers both kinds.
+- **Never audited,** because Kubernetes writes them and they change constantly: Endpoints, EndpointSlices, ComponentStatuses, LeaseCandidates, PodCertificateRequests, IPAddresses, StorageVersions and `*.metrics.k8s.io`. The `kube-root-ca.crt` ConfigMap and the `default` ServiceAccount are judged. The webhook slice should settle one list for both.
+- **No watches on resources.** Lists, page by page, at every interval keep memory bounded and one user's rapid changes from causing a stream of calls. The cost: a violation is noticed up to one interval later.
+
+For the Helm chart: the CRDs of the reports have to come from somewhere, uninstalling leaves the reports behind, and the aggregated ClusterRole for custom resources (`config/rbac/audit_custom_resources_role.yaml`) belongs in it.
 
 ### Rule testing
 
@@ -177,7 +195,7 @@ For the Helm chart milestone. **These are provisional choices by the orchestrato
 - Secrets are replaced where they are. YAML and JSON in strings are parsed to find them, but never written back, so only the markers add to their size.
 - Only what looks like a secret is hidden, not what surrounds it. Otherwise a fake private-key header in a comment would hide content from the judges. Keys are therefore recognized by their content, line by line.
 - All work on a manifest counts against one budget. When it is used up, the manifest is the cause: it is refused like one that is too big, and nothing is sent.
-- API keys go over https only. Plain http with a key has to be allowed explicitly, for models inside the cluster. Without a key, http is accepted, and manifests are sent unencrypted. The engine reports judges reached over http, and the manager has to warn about them at startup (work for the slice that adds the engine to it).
+- API keys go over https only. Plain http with a key has to be allowed explicitly, for models inside the cluster. Without a key, http is accepted, and manifests are sent unencrypted. The manager warns about judges reached over http at startup.
 - Redaction can't find every secret. Document that, and point users who can't accept it to self-hosted models.
 
 ## Evidence

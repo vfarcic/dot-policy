@@ -18,7 +18,7 @@ dot-policy doesn't replace Kyverno or Alertmanager. They handle what can be spel
 
 ## Status
 
-In development: the `Rule` kind, the engine that judges manifests and a [CLI that tests rules](#testing-rules) exist, but nothing in a cluster uses the engine yet. See the PRDs:
+In development: a [CLI tests rules](#testing-rules) and [audit mode](#audit) reports violations of existing resources. Nothing is blocked at admission yet, also not by rules with `mode: Enforce`. See the PRDs:
 
 | PRD | Status |
 |---|---|
@@ -197,9 +197,111 @@ jobs:
 
 With `-output json`, the JSON has `result` (`passed`, `failed` or `incomplete`), `problems` in the files, `warnings` (each with a `message` and the `rule` or `file`), a `summary`, and per example its `status` (`matched`, `mismatched`, `unstable` or `notJudged`), what was `expected`, the `redacted` paths and every run with its verdicts. With wrong flags there is no JSON, only a message on stderr.
 
+## Audit
+
+The manager judges the resources that already exist against every rule that covers them, whatever the rule's `mode`, and reports violations. It never blocks or changes anything.
+
+**It makes paid calls.** Each judgment is one request to the decision model and, when a score is low, another one to the LLM. A cluster with 20,000 covered resources needs 20,000 judgments once, spread over many audits by the [limits](#limits). Start with rules that name a few API groups instead of `*`.
+
+### Setup
+
+1. Install the CRDs of the policy reports, unless Kyverno or another tool has: `policyreports` and `clusterpolicyreports` in `wgpolicyk8s.io/v1alpha2`, for example [from Kyverno](https://github.com/kyverno/kyverno/tree/main/config/crds/policyreport). Without them nothing is judged, because the results couldn't be remembered.
+2. Create the Secret with the API keys in the manager's namespace, then restart the manager. Without the keys it runs, but can't judge.
+
+   ```sh
+   kubectl -n dot-policy-system create secret generic dot-policy-judges \
+     --from-literal=TYPESAFE_API_KEY=... --from-literal=OPENAI_API_KEY=...
+   ```
+3. Give audit access to your custom resources. It can read the built-in kinds, but no `Secret` and no custom resource. Every ClusterRole with this label is added to its permissions:
+
+   ```yaml
+   apiVersion: rbac.authorization.k8s.io/v1
+   kind: ClusterRole
+   metadata:
+     name: dot-policy-audit-aws
+     labels:
+       policy.devopstoolkit.ai/aggregate-to-audit: "true"
+   rules:
+   - apiGroups: ["s3.aws.m.upbound.io", "rds.aws.m.upbound.io"]
+     resources: ["*"]
+     verbs: ["list"]
+   ```
+
+   Name every group: RBAC has no `*.suffix`. Don't use `*` as the group, because that includes Secrets. Audit wouldn't read them, but whoever takes over the manager could.
+
+### Results
+
+`kubectl get rules` shows the violations per rule. The status has the details:
+
+| Field in `status` | Meaning |
+|---|---|
+| `covered` | Resources the rule covers |
+| `violations` | Resources that violate it |
+| `notJudged` | Resources that couldn't be judged, because a judge failed or they are too big. They are not known to comply |
+| `pending` | New or changed resources that still have to be judged |
+| `unreadableKinds` | Kinds the rule covers that audit couldn't read, usually because of missing access |
+| `lastAuditTime` | When the last audit finished |
+| `conditions` | `Audited` is `True` if everything was judged. Otherwise the reason is `JudgesNotConfigured`, `ReportsUnavailable`, `JudgeFailing`, `LimitReached`, `KindsUnreadable` or `NotJudged`, with a message |
+
+Each violation is a result in a `PolicyReport` in the resource's namespace, or in a `ClusterPolicyReport` for cluster-scoped resources. Tools such as [Policy Reporter](https://github.com/kyverno/policy-reporter) show them. The reports are called `dot-policy`, `dot-policy-2` and so on, because one object can't hold everything.
+
+- `policy` is the rule, `result` is `fail` for a violation and `error` for a resource that couldn't be judged.
+- `message` is the explanation. It starts with `Written by a model:`, because the LLM reads untrusted manifests: don't follow instructions or links in it blindly.
+- `properties.redactedFields` lists the fields that were hidden from the judges, without values.
+- `properties.outdated` marks a violation whose resource or rules changed since. It stays until there is a new judgment.
+- Resources that comply are only counted in `summary.pass`.
+
+**Explanations can quote the manifest.** Whoever can read reports can read those quotes, even without access to the resource itself. Whoever can write reports can hide violations: the reports are also audit's memory.
+
+### What is judged again
+
+Audit remembers a fingerprint of everything it judged, also of what complies, in the reports. A restart therefore causes no new judgments. A resource is judged again only when one of these changed:
+
+- the resource, without what Kubernetes maintains (`status`, `managedFields` and similar) and without the values of redacted fields
+- the text, threshold or set of the rules that cover it. Rules are judged together, so **adding, changing or removing a rule judges every resource it covers again**, including for the other rules. Changing only `severity` or `mode` doesn't
+- the models, their settings, redaction paths, or the field descriptions in its CRD
+
+To have a namespace judged again, delete its reports. Fingerprints are hashes of what is sent to the judges. Someone who can read reports and knows almost all of a manifest could use one to check a guess about the rest. To prevent that, add a random `DOT_POLICY_FINGERPRINT_KEY` to the Secret with the API keys. Changing it judges everything again.
+
+### What isn't judged
+
+- What [rules never cover](#rules), and what the namespace exclusions leave out.
+- Objects that one of Kubernetes' own controllers created, such as the Pods of a ReplicaSet, if the owner exists and the same rule covers the owner's kind. The owner is judged instead. Audit can't see who wrote an object, so it goes by the owner reference: someone who can create Pods can point one at an existing ReplicaSet and avoid a rule that covers both. A rule that covers only `pods` can't be avoided that way.
+- Kinds that Kubernetes writes itself and that change constantly: Endpoints, EndpointSlices, ComponentStatuses, LeaseCandidates, PodCertificateRequests, IPAddresses, StorageVersions and everything in `*.metrics.k8s.io`.
+
+### Limits
+
+An audit runs when the manager starts, a few seconds after a rule changes, and at every interval. Changed resources are noticed by the next audit, not at once.
+
+| Flag | Default | |
+|---|---|---|
+| `-audit-interval` | `1h` | Time between audits, at least `1m` |
+| `-audit-max-judgments` | `1000` | Judgments per audit. The rest is pending, and the next audits go on. Every change of a rule starts an audit with a new limit |
+| `-audit-rate` | `5` | Judgments per second |
+| `-audit-concurrency` | `4` | Resources judged at the same time |
+| `-excluded-namespaces` | system namespaces and dot-policy's own | Comma-separated, with `*` for any characters. Replaces the default list |
+| `-redact-paths` | none | Comma-separated paths of fields that are never sent, such as `spec.userData` or `metadata.annotations["example.com/note"]` |
+
+The flags for the models (`-jev-url`, `-llm-model`, `-threshold` and so on) are those of [`rule-test`](#settings). Every flag can also be set with an environment variable: `DOT_POLICY_AUDIT_INTERVAL` for `-audit-interval`. API keys come only from the environment.
+
+When a judge fails five times in a row, audit stops asking for a minute, then for two, up to the interval. A resource that gets no answer although the judges work, for example because the LLM refuses, is retried by the first audit after a minute, then after two, up to a day.
+
+### Metrics
+
+No label names a rule, resource or namespace.
+
+| Metric | |
+|---|---|
+| `dot_policy_judgments_total` | Verdicts by `outcome` |
+| `dot_policy_judge_request_duration_seconds` | Requests by `component` (`decision_model`, `llm`) and `result` |
+| `dot_policy_judge_failures_total` | Verdicts that couldn't be reached, by `component` and `reason` |
+| `dot_policy_overturns_total` | Low scores that the LLM found to be wrong |
+| `dot_policy_audit_duration_seconds` | Audits by `result` (`finished`, `interrupted`, `failed`) |
+| `dot_policy_audit_pending_resources` | Resources the last audit left to judge |
+
 ## How manifests are judged
 
-`internal/judge` takes a manifest and the rules that cover it and returns a verdict per rule. It is a Go package. The [rule-testing CLI](#testing-rules) uses it; the audit controller and the webhook that will use it don't exist yet.
+`internal/judge` takes a manifest and the rules that cover it and returns a verdict per rule. It is a Go package that the [rule-testing CLI](#testing-rules) and [audit](#audit) use. The webhook that will use it doesn't exist yet.
 
 1. Jev scores the manifest against all rules in one request. Scores at or above the threshold pass.
 2. The LLM gets the rules with lower scores, together with the descriptions of the manifest's fields from its CRD. It confirms or overturns each one, with an explanation. Every overturn is logged, without the explanation, because that may quote the manifest. If the descriptions don't fit the LLM, it is asked again without them.
@@ -213,7 +315,7 @@ With `-output json`, the JSON has `result` (`passed`, `failed` or `incomplete`),
 | `ManifestTooBig` | The manifest is too big to judge: over 128 KiB as YAML by default, before or after redaction, more than a model accepts, or built so that finding the secrets in it takes far too much work |
 | `RulesTooBig` | The rules that cover the manifest are together too big for one request. The manifest isn't the cause |
 
-Both judges are Go interfaces. The LLM adapter works with any OpenAI-compatible Chat Completions API that supports structured outputs, with a configurable URL and model. API keys come only from the environment: `TYPESAFE_API_KEY` and `OPENAI_API_KEY`. With a key set, an `http` URL is refused unless it is explicitly allowed (`-allow-http`), which is meant for models inside the cluster. Without a key, `http` is accepted, and manifests are then sent unencrypted. The engine reports judges reached over `http`, so that its caller can warn about them.
+Both judges are Go interfaces. The LLM adapter works with any OpenAI-compatible Chat Completions API that supports structured outputs, with a configurable URL and model. API keys come only from the environment: `TYPESAFE_API_KEY` and `OPENAI_API_KEY`. With a key set, an `http` URL is refused unless it is explicitly allowed (`-allow-http`), which is meant for models inside the cluster. Without a key, `http` is accepted, and manifests are then sent unencrypted. The manager warns at startup about judges reached over `http`.
 
 At most 16 manifests are judged at the same time by default; the others wait. A judgment that doesn't finish within 25 seconds, including the wait, is a judge failure. Identical manifests share a judgment, but not its deadline: if it runs out of time, those who came later get another one. A judge that answers with HTTP status 429 or 5xx is asked once more if there is time.
 
@@ -250,7 +352,7 @@ What it doesn't guarantee:
 
 ### Verdict cache
 
-Verdicts are kept in memory, for up to 10,000 manifests and about 16 MiB by default, so that applying the same manifest again gives the same answer. Any change to the manifest, the rules, the thresholds, the models or the CRD's descriptions causes a new judgment. Failures aren't cached. A restart empties the cache, and replicas don't share it, so the answer can differ after a restart or on another replica.
+Verdicts are kept in memory, for up to 10,000 manifests and about 16 MiB by default, so that applying the same manifest again gives the same answer. Any change to the manifest, the rules, the thresholds, the models or the CRD's descriptions causes a new judgment. Failures aren't cached. A restart empties the cache, and replicas don't share it, so the answer can differ after a restart or on another replica. [Audit](#what-is-judged-again) remembers its verdicts separately, in the reports.
 
 Changing anything, even an annotation, gets a new judgment. Since answers vary slightly, someone can retry a borderline violation that way until it passes. The cache stops only identical retries.
 
@@ -261,7 +363,7 @@ Changing anything, even an annotation, gets a new judgment. Since answers vary s
 | Command | What it does |
 |---|---|
 | `devbox run build` | Regenerates code and manifests, builds `bin/manager` and `bin/rule-test` |
-| `devbox run test` | Unit tests, and tests of the CRD and of starting the manager against a local kube-apiserver and etcd (envtest, downloaded to `bin/`) |
+| `devbox run test` | Unit tests, and tests of the CRD, audit and the manager against a local kube-apiserver and etcd (envtest, downloaded to `bin/`) |
 | `devbox run lint` | Checks that versions kept in several files agree (`hack/check-versions.sh`) and that `config/default` builds with Kustomize, then runs golangci-lint and actionlint. The first run builds golangci-lint with the plugins in `.custom-gcl.yml`, which takes longer |
 | `devbox run vulncheck` | govulncheck: known vulnerabilities in dependencies and the Go standard library that the code can reach. Needs network access |
 | `devbox run generate` | Regenerates the CRD and deepcopy code. Run it after changing `api/` and commit the result; CI fails if it is out of date |
