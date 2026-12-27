@@ -223,7 +223,7 @@ func (a *Auditor) audit(ctx context.Context, rules []*policyv1alpha1.Rule, start
 
 	r := &run{
 		Auditor: a, seals: seals{key}, rules: rules, exemptions: exemptions, started: started, kinds: kinds, namespaces: reports,
-		owners: &owners{lister: a.lister, kinds: kinds, known: map[schema.GroupResource]map[ownerID]description{}, claims: map[claimID]bool{}},
+		owners: newOwners(a.lister, kinds),
 		queue:  queue{limit: a.config.MaxJudgments, random: a.random}, waiting: waiting{},
 		kept: map[schema.GroupResource]bool{}, keptMarks: map[marksOf]bool{}, unlisted: map[string]int32{}, unreadable: map[schema.GroupResource]string{},
 		unlistedExempt: map[string]int32{}, skipTexts: map[*policyv1alpha1.Exemption]skipTexts{},

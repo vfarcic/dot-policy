@@ -23,6 +23,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"unsafe"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -87,6 +88,41 @@ type owners struct {
 	known map[schema.GroupResource]map[ownerID]description
 	// claims are those that owners have templates for.
 	claims map[claimID]bool
+	// bytes that the owners in a namespace take, about.
+	bytes map[string]int
+}
+
+// maxOwnerBytes is for the owners in one namespace, because users decide how many there
+// are. It is enough for well over 100,000 ordinary Jobs. What is created for the others is
+// judged itself.
+const maxOwnerBytes = 32 << 20
+
+func newOwners(l lister, kinds served.Kinds) *owners {
+	return &owners{
+		lister: l, kinds: kinds, known: map[schema.GroupResource]map[ownerID]description{}, claims: map[claimID]bool{},
+		bytes: map[string]int{},
+	}
+}
+
+// of returns the owners of a kind.
+func (o *owners) of(ctx context.Context, r schema.GroupResource) map[ownerID]description {
+	known, ok := o.known[r]
+	if !ok {
+		known = o.list(ctx, r)
+		o.known[r] = known
+	}
+	return known
+}
+
+// hasRoom reports whether an owner can be remembered, and counts it if so.
+func (o *owners) hasRoom(namespace string, d description, claims int) bool {
+	// Go's maps keep some space free.
+	bytes := 2*int(unsafe.Sizeof(ownerID{})+unsafe.Sizeof(d)+uintptr(claims)*unsafe.Sizeof(claimID{})) + 8*d.pods.Settings()
+	if o.bytes[namespace]+bytes > maxOwnerBytes {
+		return false
+	}
+	o.bytes[namespace] += bytes
+	return true
 }
 
 type (
@@ -116,13 +152,8 @@ func newClaimID(owner ownerID, name string, spec [sha256.Size]byte) claimID {
 // Otherwise judging the owner says nothing about the object.
 func (o *owners) describes(ctx context.Context, owner schema.GroupResource, reference metav1.OwnerReference,
 	created schema.GroupResource, object *unstructured.Unstructured) bool {
-	known, ok := o.known[owner]
-	if !ok {
-		known = o.list(ctx, owner)
-		o.known[owner] = known
-	}
 	id := newOwnerID(object.GetNamespace(), reference.Name, string(reference.UID))
-	want, ok := known[id]
+	want, ok := o.of(ctx, owner)[id]
 	if !ok {
 		return false
 	}
@@ -132,9 +163,13 @@ func (o *owners) describes(ctx context.Context, owner schema.GroupResource, refe
 		return want.pods.Describes(owner, object.GetName(), spec)
 	case "replicasets":
 		// Those of earlier versions of a Deployment differ from it, but nothing runs from
-		// them. This isn't because of the owner, so they describe no Pods, see list.
+		// them. This isn't because of the owner, so it only counts for one that describes no
+		// Pods. It could have been scaled since the owners were read.
 		if replicas, ok, _ := unstructured.NestedInt64(spec, "replicas"); ok && replicas == 0 {
-			return true
+			self := newOwnerID(object.GetNamespace(), object.GetName(), string(object.GetUID()))
+			if o.of(ctx, created)[self].pods.IsZero() {
+				return true
+			}
 		}
 		got, err := match.ReplicaSetFingerprint(spec)
 		return err == nil && got == want.spec
@@ -221,6 +256,9 @@ func (o *owners) list(ctx context.Context, r schema.GroupResource) map[ownerID]d
 		description, err := owner.describe(r)
 		if err != nil {
 			return errors.New("an owner's template can't be read")
+		}
+		if !o.hasRoom(owner.Metadata.Namespace, description, len(owner.Spec.VolumeClaimTemplates)+len(owner.Spec.Volumes)) {
+			return nil
 		}
 		known[id] = description
 		return o.addClaims(id, owner)

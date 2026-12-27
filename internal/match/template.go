@@ -77,6 +77,12 @@ type PodTemplate struct {
 	settings []uint64
 }
 
+// IsZero reports whether the template describes no Pods.
+func (t PodTemplate) IsZero() bool { return t.fingerprint == [sha256.Size]byte{} }
+
+// Settings returns how many settings the template keeps in memory.
+func (t PodTemplate) Settings() int { return len(t.settings) }
+
 // maxSettings keeps templates from filling the memory, because audit remembers all of
 // them. It is enough for about 40 containers. A template with more describes no Pods, so
 // they are judged one by one.

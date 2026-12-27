@@ -189,7 +189,7 @@ func TestSomebodyIsJudged(t *testing.T) {
 	r := newRun(&policyv1alpha1.Rule{Name: "r", Spec: policyv1alpha1.RuleSpec{Match: policyv1alpha1.RuleMatch{APIGroups: []string{"*"}, Resources: []string{"*"}}}})
 	check := func(t *testing.T) {
 		t.Helper()
-		r.owners = &owners{lister: l, kinds: served.Kinds{Kinds: workloads}, known: map[schema.GroupResource]map[ownerID]description{}, claims: map[claimID]bool{}}
+		r.owners = newOwners(l, served.Kinds{Kinds: workloads})
 		for _, l := range links {
 			rules, _ := r.covering(t.Context(), l.kind, l.object)
 			l.judged = len(rules) > 0
@@ -241,4 +241,64 @@ func canBeIdle(kinds []served.Kind, chosen int) bool {
 		}
 	}
 	return true
+}
+
+// TestScaledReplicaSet: a ReplicaSet that is scaled down after the owners were read must not
+// be skipped, because its Pods were skipped for it.
+func TestScaledReplicaSet(t *testing.T) {
+	kinds := []served.Kind{workload("", "Pod"), workload("apps", replicaSetKind), workload("apps", "Deployment")}
+	const violating = 0b011 // the Pod and the ReplicaSet, but not the Deployment
+	links := newChain(t, kinds, violating, false)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { links.ServeHTTP(w, r) }))
+	defer server.Close()
+	l, err := newLister(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRun(&policyv1alpha1.Rule{Name: "r", Spec: policyv1alpha1.RuleSpec{Match: policyv1alpha1.RuleMatch{APIGroups: []string{"*"}, Resources: []string{"*"}}}})
+	r.owners = newOwners(l, served.Kinds{Kinds: workloads})
+	judged := func(l *link) bool {
+		rules, _ := r.covering(t.Context(), l.kind, l.object)
+		return len(rules) > 0
+	}
+	if judged(links[0]) {
+		t.Fatal("the Pod is judged, although its ReplicaSet describes it")
+	}
+	if err := unstructured.SetNestedField(links[1].object.Object, int64(0), "spec", "replicas"); err != nil {
+		t.Fatal(err)
+	}
+	if !judged(links[1]) {
+		t.Error("nobody judges the ReplicaSet or its Pod")
+	}
+	r.owners = newOwners(l, r.owners.kinds) // the next audit
+	if !judged(links[0]) || judged(links[1]) {
+		t.Error("the next audit doesn't judge the Pod instead of the ReplicaSet")
+	}
+}
+
+// TestManyOwners: what is remembered about the owners in one namespace has a limit, which
+// doesn't affect other namespaces. What is created for the rest is judged itself.
+func TestManyOwners(t *testing.T) {
+	sets := workload("apps", "StatefulSet")
+	links := make(chain, 0, 2)
+	for _, namespace := range []string{"many", "few"} {
+		l := newChain(t, []served.Kind{sets}, 0, false)[0]
+		l.object.SetNamespace(namespace)
+		links = append(links, l)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { links.ServeHTTP(w, r) }))
+	defer server.Close()
+	l, err := newLister(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := newOwners(l, served.Kinds{Kinds: workloads})
+	o.bytes["many"] = maxOwnerBytes - 1
+	known := o.of(t.Context(), sets.Resource)
+	if _, ok := known[newOwnerID("few", "object-0", "uid-of-object-0")]; !ok || len(known) != 1 {
+		t.Errorf("%d owners are known, among them the one of the other namespace: %v", len(known), ok)
+	}
+	if len(o.claims) != 1 || o.bytes["many"] != maxOwnerBytes-1 {
+		t.Errorf("%d claims, %d bytes", len(o.claims), o.bytes["many"])
+	}
 }
