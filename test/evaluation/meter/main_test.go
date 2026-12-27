@@ -181,8 +181,19 @@ func TestFailures(t *testing.T) {
 		t.Errorf("state = %+v", state)
 	}
 
+	// Nor does an answer of the LLM without output tokens say what it cost.
+	m := &meter{priceIn: 1, priceOut: 1, priceJev: 1}
+	for usage, want := range map[string]float64{
+		`{"prompt_tokens": 1000000, "completion_tokens": 1000000}`: 2, `{"prompt_tokens": 1000000}`: 7, `{}`: 7,
+	} {
+		call := Call{Component: llm, Status: http.StatusOK, CostUSD: 7}
+		if m.read(&call, "", []byte(`{"usage": `+usage+`}`)); call.CostUSD != want {
+			t.Errorf("%s costs %v, want %v", usage, call.CostUSD, want)
+		}
+	}
+
 	// Nobody knows what a call without an answer costs.
-	m := &meter{maxCalls: 10, maxCost: 10}
+	m = &meter{maxCalls: 10, maxCost: 10}
 	url = start(t, http.StatusOK, m)
 	m.jev = "http://127.0.0.1:1"
 	response, err = http.DefaultClient.Do(post(t, url+"/jev/systemone", `{"state": "x"}`))

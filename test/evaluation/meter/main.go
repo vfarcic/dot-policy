@@ -51,7 +51,9 @@ func main() {
 	flag.IntVar(&m.maxCalls, "max-calls", 0, "calls to both judges together after which all others are refused")
 	flag.Float64Var(&m.maxCost, "max-cost", 0, "USD that may not be exceeded, whatever the answers cost")
 	flag.Float64Var(&m.priceJev, "jev-price", 0.042, "USD per million input tokens")
-	flag.Float64Var(&m.priceIn, "llm-price-in", 0.10, "USD per million input tokens")
+	// Input costs 0.10, but what the provider writes to its cache 0.125, and the answers don't
+	// say how much that was.
+	flag.Float64Var(&m.priceIn, "llm-price-in", 0.125, "USD per million input tokens, at most")
 	flag.Float64Var(&m.priceOut, "llm-price-out", 0.50, "USD per million output tokens")
 	flag.Parse()
 	server := &http.Server{Addr: ":8080", Handler: m.handler(), ReadHeaderTimeout: 5 * time.Second}
@@ -221,8 +223,8 @@ func (m *meter) send(r *http.Request, url string, body []byte) (int, http.Header
 	return response.StatusCode, response.Header, answer, err
 }
 
-// read takes tokens and scores from an answer. One that doesn't say what it used counts as
-// the most it can cost, and one with an error as free.
+// read takes tokens and scores from an answer. One that doesn't say all that it used counts
+// as the most it can cost, and one with an error as free.
 func (m *meter) read(call *Call, state string, answer []byte) {
 	if call.Status != http.StatusOK {
 		call.CostUSD = 0
@@ -243,7 +245,8 @@ func (m *meter) read(call *Call, state string, answer []byte) {
 		return
 	}
 	call.InputTokens, call.OutputTokens = reply.Usage.Input+reply.Usage.Prompt, reply.Usage.Output+reply.Usage.Completion
-	if call.InputTokens > 0 {
+	// Output of the decision model is free.
+	if call.InputTokens > 0 && (call.OutputTokens > 0 || call.Component == decisionModel) {
 		call.CostUSD = m.cost(call.Component, call.InputTokens, call.OutputTokens)
 	}
 	// The state starts with a line for each rule: its ID and its text.
