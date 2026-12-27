@@ -7,7 +7,7 @@
 #                             and uninstalls it while dot-policy is down
 #   install.sh published      upgrades from the latest published chart, if there is one
 #   install.sh cert-manager   installs it with cert-manager and a ServiceMonitor
-set -euo pipefail
+set -Eeuo pipefail
 cd "$(dirname "$0")/../.."
 
 # renovate: datasource=github-releases depName=cert-manager/cert-manager
@@ -28,24 +28,58 @@ if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ]]
 fi
 
 work=$(mktemp -d)
-log() { printf '\n=== %s\n' "$*"; }
+step=starting
+log() { step=$*; printf '\n=== %s\n' "$*"; }
 fail() { echo "::error::$*"; exit 1; }
+
+# show COMMAND...: for the log of a failure. Nothing here may print the data of a Secret.
+show() {
+  printf '\n--- %s\n' "$*"
+  timeout 30 "$@" 2>&1
+}
+
+show_everything() {
+  local kind pod
+  printf '\n=== State after the failure\n'
+  show kubectl get nodes,pods --all-namespaces --output wide
+  show kubectl get events --all-namespaces --sort-by .metadata.creationTimestamp
+  # One by one: a kind that isn't installed would hide the others.
+  for kind in rules exemptions policyreports validatingwebhookconfigurations; do
+    show kubectl get "$kind" --all-namespaces --output yaml
+  done
+  show kubectl --namespace "$namespace" get deployments,replicasets,services,endpointslices,networkpolicies,leases --output wide
+  show kubectl --namespace "$namespace" describe deployments,pods
+  if [[ ${scenario:-} == cert-manager ]]; then
+    show kubectl --namespace "$namespace" describe issuers,certificates,certificaterequests
+    show kubectl --namespace cert-manager logs --selector app.kubernetes.io/instance=cert-manager --tail 50 --prefix
+  fi
+  printf '\n--- entries of the Secrets, with their size\n'
+  timeout 30 kubectl --namespace "$namespace" get secrets --output json |
+    jq --compact-output '.items[] | {name: .metadata.name, entries: (.data // {} | map_values(length))}'
+  for pod in $(timeout 30 kubectl --namespace "$namespace" get pods --output name); do
+    show kubectl --namespace "$namespace" logs "$pod" --tail 300
+    show kubectl --namespace "$namespace" logs "$pod" --tail 100 --previous
+  done
+  show kubectl --namespace judges logs deployment/fake-judges --tail 50
+  printf '\n--- what the API server says about webhooks\n'
+  timeout 30 kubectl --namespace kube-system logs --selector component=kube-apiserver --tail 5000 | grep -i webhook | tail -n 50
+}
 
 finish() {
   local code=$?
+  trap - ERR
   if ((code != 0)); then
     set +e
-    log "State after the failure"
-    kubectl get pods --all-namespaces
-    kubectl get rules,exemptions,policyreports --all-namespaces --output yaml
-    kubectl get validatingwebhookconfigurations --output yaml
-    kubectl --namespace "$namespace" describe pods
-    kubectl --namespace "$namespace" logs --selector control-plane=controller-manager --tail 300 --prefix
+    show_everything
+    # The reason is far above now.
+    printf '\n=== Failed after %ss, in the step: %s\n' "$SECONDS" "$step"
   fi
   rm -rf "$work"
   exit "$code"
 }
 trap finish EXIT
+# Otherwise nothing says which command ended the script.
+trap 'echo "::error::line $LINENO failed: $BASH_COMMAND" >&2' ERR
 
 # eventually COMMAND...: tries for two minutes.
 eventually() {
@@ -163,7 +197,8 @@ uninstall() {
   rules | diff "$work/rules" - || fail "Uninstalling changed the rules."
 }
 
-case ${1:-} in
+scenario=${1:-}
+case $scenario in
   pull-request)
     prepare
     helm_do install "${pull_request[@]}"
