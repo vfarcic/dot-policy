@@ -98,7 +98,7 @@ func NewPodTemplate(owner schema.GroupResource, spec map[string]any) (PodTemplat
 	if len(settings) > maxSettings {
 		return PodTemplate{}, nil
 	}
-	return PodTemplate{fingerprint, slices.Collect(maps.Keys(settings))}, nil
+	return PodTemplate{fingerprint, slices.AppendSeq(make([]uint64, 0, len(settings)), maps.Keys(settings))}, nil
 }
 
 // Describes reports whether a Pod is what the template says: a Pod can be changed later,

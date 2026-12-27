@@ -203,6 +203,10 @@ func TestSettings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Audit counts the settings, not the space that a slice keeps for more.
+		if cap(described.settings) != described.Settings() {
+			t.Errorf("%d settings take the space of %d", described.Settings(), cap(described.settings))
+		}
 		if got := described.Describes(owner, "p", spec); got != want {
 			t.Errorf("a template with %d settings describes its Pods: %v", count, got)
 		}
