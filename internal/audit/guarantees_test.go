@@ -697,21 +697,56 @@ func TestCraftedOwners(t *testing.T) {
 	replicaSet("current", "good", 1)
 	replicaSet("former", bad, 0)
 	replicaSet("crafted", bad, 1)
-	job := func(name, image string) {
+	// Nothing runs from this one, so it isn't judged, but the Pods that point at it are.
+	// The finalizer keeps it, and its controller then leaves its Pods alone.
+	podOf := func(name, owner string) {
+		r := &appsv1.ReplicaSet{}
+		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: f.namespace, Name: owner}, r); err != nil {
+			t.Fatal(err)
+		}
+		p := &corev1.Pod{Spec: *r.Spec.Template.Spec.DeepCopy()}
+		p.ObjectMeta = owned(name, r, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))
+		f.create(p)
+	}
+	replicaSet("deleted", bad, 0)
+	deleted := &appsv1.ReplicaSet{Name: "deleted", Namespace: f.namespace}
+	const finalizer = "example.com/keep"
+	f.update(deleted, func() { deleted.Finalizers = []string{finalizer} })
+	if err := k8s.Delete(t.Context(), deleted); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := k8s.Patch(context.Background(), deleted, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))); err != nil {
+			t.Error(err)
+		}
+	})
+	podOf("behind-former", "former")
+	podOf("behind-deleted", "deleted")
+	podOf("current-pod", "current")
+	podOf("crafted-pod", "crafted") // the ReplicaSet is judged instead
+	job := func(name, image string, change func(*batchv1.JobSpec)) {
 		j := &batchv1.Job{Spec: batchv1.JobSpec{Template: template(image)}}
+		change(&j.Spec)
 		j.Spec.Template.Spec.RestartPolicy = corev1.RestartPolicyNever
 		j.ObjectMeta = owned(name, cronJob, batchv1.SchemeGroupVersion.WithKind("CronJob"))
 		f.create(j)
 	}
-	job("scheduled", "good")
-	job("crafted-job", bad)
+	job("scheduled", "good", func(*batchv1.JobSpec) {})
+	job("crafted-job", bad, func(*batchv1.JobSpec) {})
+	// Kubernetes changes these in Pods, but not in Jobs.
+	job("node-job", "good", func(s *batchv1.JobSpec) { s.Template.Spec.NodeName = bad })
+	job("secret-job", "good", func(s *batchv1.JobSpec) {
+		s.Template.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: bad}}
+	})
+	job("label-job", "good", func(s *batchv1.JobSpec) { s.Template.Labels = map[string]string{appLabel: bad} })
+	job("parallel-job", "good", func(s *batchv1.JobSpec) { s.Parallelism = new(int32(500)) })
 
 	f.rule("r", "pods", "statefulsets", "persistentvolumeclaims", "deployments", "replicasets", "jobs", "cronjobs")
-	// The four owners, four of the claims, a ReplicaSet and a Job.
-	f.runAsking(10, "the owners and what they don't describe")
+	// The four owners, four of the claims, a ReplicaSet, five Jobs and two Pods.
+	f.runAsking(16, "the owners and what they don't describe")
 	results := f.results(f.namespace)
-	for _, name := range []string{"crafted r", "crafted-job r"} {
-		if results[name].Result != resultFail {
+	for _, name := range []string{"crafted", "crafted-job", "node-job", "secret-job", "label-job", "behind-former", "behind-deleted"} {
+		if results[name+" r"].Result != resultFail {
 			t.Errorf("%s isn't reported", name)
 		}
 	}

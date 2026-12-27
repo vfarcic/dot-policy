@@ -19,10 +19,13 @@ package match
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"hash/maphash"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -54,7 +57,6 @@ var setByKubernetes = []string{
 	"hostname", "subdomain", // of StatefulSets and Jobs
 	"overhead",        // from the RuntimeClass
 	"schedulingGates", // removed one after the other
-	"resources",       // from a LimitRange or a resize, as those of the containers
 }
 
 // defaults are what a Pod gets for fields that its template may not have.
@@ -68,17 +70,181 @@ var ignoredTolerations = []string{
 	"node.kubernetes.io/network-unavailable",
 }
 
-// PodFingerprint is the same for two specs of Pods that run the same. It tells whether a
-// Pod is what its owner's template describes: a Pod can be changed later, by "kubectl
-// debug" for example, and a user can create one that points at an owner that has
-// nothing to do with it.
+// PodTemplate is what the Pods of an owner look like. The zero value describes none.
+type PodTemplate struct {
+	fingerprint [sha256.Size]byte
+	// settings are those that every Pod must have too, see settingsOf.
+	settings []uint64
+}
+
+// maxSettings keeps templates from filling the memory, because audit remembers all of
+// them. It is enough for about 40 containers. A template with more describes no Pods, so
+// they are judged one by one.
+const maxSettings = 200
+
+// NewPodTemplate reads the spec of the Pods in an owner's template.
+func NewPodTemplate(owner schema.GroupResource, spec map[string]any) (PodTemplate, error) {
+	fingerprint, err := podFingerprint(owner, "", spec)
+	if err != nil {
+		return PodTemplate{}, err
+	}
+	settings := settingsOf(spec, false)
+	if len(settings) > maxSettings {
+		return PodTemplate{}, nil
+	}
+	return PodTemplate{fingerprint, slices.Collect(maps.Keys(settings))}, nil
+}
+
+// Describes reports whether a Pod is what the template says: a Pod can be changed later,
+// by "kubectl debug" for example, and a user can create one that points at an owner that
+// has nothing to do with it.
 //
-// It leaves out only what Kubernetes itself changes in a Pod of this kind of owner.
+// It ignores only what Kubernetes itself changes in a Pod of this kind of owner.
 // Whatever else changes Pods, such as the injection of a sidecar, makes them differ from
 // the template.
-//
-// The name of the Pod is empty for a template.
-func PodFingerprint(owner schema.GroupResource, podName string, spec map[string]any) ([sha256.Size]byte, error) {
+func (t PodTemplate) Describes(owner schema.GroupResource, podName string, spec map[string]any) bool {
+	fingerprint, err := podFingerprint(owner, podName, spec)
+	if err != nil || fingerprint != t.fingerprint {
+		return false
+	}
+	settings := settingsOf(spec, true)
+	return !slices.ContainsFunc(t.settings, func(setting uint64) bool { return !settings[setting] })
+}
+
+var settingSeed = maphash.MakeSeed()
+
+const alwaysPull = "Always"
+
+// settingsOf returns the requests, limits and pull policies of a template or a Pod, by
+// hash. Kubernetes changes them in Pods, but only in one direction: a LimitRange adds
+// requests and limits, a resize changes their values, and AlwaysPullImages sets the
+// policy to Always. A Pod therefore has all settings of its template, and one that always
+// pulls has every policy.
+func settingsOf(spec map[string]any, pod bool) map[uint64]bool {
+	settings := map[uint64]bool{}
+	add := func(setting ...string) {
+		var key [5]string
+		copy(key[:], setting)
+		settings[maphash.Comparable(settingSeed, key)] = true
+	}
+	addAmounts := func(field, container string, value any) {
+		resources, _ := value.(map[string]any)
+		for _, kind := range amounts {
+			list, _ := resources[kind].(map[string]any)
+			for name, amount := range list {
+				text, _ := amount.(string)
+				if quantity, err := resource.ParseQuantity(text); err == nil && quantity.IsZero() {
+					continue // the same as none
+				}
+				add("resources", field, container, kind, name)
+			}
+		}
+	}
+	addAmounts("", "", spec["resources"])
+	for _, field := range containerFields {
+		list, _ := spec[field].([]any)
+		for _, item := range list {
+			container, _ := item.(map[string]any)
+			name, _ := container["name"].(string)
+			addAmounts(field, name, container["resources"])
+			policy, _ := container["imagePullPolicy"].(string)
+			policies := []string{policy}
+			if pod && policy == alwaysPull {
+				policies = []string{alwaysPull, "IfNotPresent", "Never", ""}
+			}
+			for _, policy := range policies {
+				add("imagePullPolicy", field, name, policy)
+			}
+		}
+	}
+	return settings
+}
+
+var (
+	containerFields = []string{"containers", "initContainers"}
+	// amounts are the fields of resources that Kubernetes changes.
+	amounts = []string{"requests", "limits"}
+)
+
+func withoutAmounts(value any) map[string]any {
+	resources, _ := value.(map[string]any)
+	kept := maps.Clone(resources)
+	for _, field := range amounts {
+		delete(kept, field)
+	}
+	return kept
+}
+
+// ReplicaSetFingerprint is the same for the spec of a Deployment and those of its current
+// ReplicaSet. Nothing changes a template on its way from one to the other, so everything
+// in it counts, unlike in Pods.
+func ReplicaSetFingerprint(spec map[string]any) ([sha256.Size]byte, error) {
+	return fingerprintOf(exactTemplate(spec["template"], "pod-template-hash"))
+}
+
+// JobFingerprint is the same for the spec of a Job and that in the template of its
+// CronJob. Everything counts, except for what the API server adds.
+func JobFingerprint(spec map[string]any) ([sha256.Size]byte, error) {
+	kept := maps.Clone(spec)
+	if kept == nil {
+		kept = map[string]any{}
+	}
+	delete(kept, "selector") // generated, or else manualSelector is set
+	setDefault := func(field string, value any) {
+		if _, ok := kept[field]; !ok {
+			kept[field] = value
+		}
+	}
+	// As SetDefaults_Job in Kubernetes, which it doesn't apply to templates.
+	if _, ok := kept["parallelism"]; !ok {
+		setDefault("completions", 1)
+	}
+	setDefault("parallelism", 1)
+	setDefault("completionMode", "NonIndexed")
+	setDefault("suspend", false)
+	setDefault("manualSelector", false)
+	backoffLimit, replacement := 6, "TerminatingOrFailed"
+	if _, ok := kept["backoffLimitPerIndex"]; ok {
+		backoffLimit = math.MaxInt32
+	}
+	if _, ok := kept["podFailurePolicy"]; ok {
+		replacement = "Failed"
+	}
+	setDefault("backoffLimit", backoffLimit)
+	setDefault("podReplacementPolicy", replacement)
+	kept["template"] = exactTemplate(kept["template"],
+		"controller-uid", "job-name", "batch.kubernetes.io/controller-uid", "batch.kubernetes.io/job-name")
+	return fingerprintOf(kept)
+}
+
+// exactTemplate returns the template of Pods without the labels that Kubernetes adds.
+func exactTemplate(value any, added ...string) map[string]any {
+	template, _ := value.(map[string]any)
+	metadata, _ := template["metadata"].(map[string]any)
+	labels, _ := metadata["labels"].(map[string]any)
+	kept := map[string]any{}
+	for name, value := range labels {
+		if !slices.Contains(added, name) {
+			kept[name] = value
+		}
+	}
+	metadata = maps.Clone(metadata)
+	if metadata == nil {
+		metadata = map[string]any{}
+	}
+	metadata["labels"] = kept
+	delete(metadata, "creationTimestamp") // null in some versions
+	return map[string]any{"metadata": metadata, "spec": template["spec"]}
+}
+
+func fingerprintOf(value map[string]any) ([sha256.Size]byte, error) {
+	data, err := json.Marshal(value)
+	return sha256.Sum256(data), err
+}
+
+// podFingerprint is the same for a Pod and the template it was created from, apart from
+// the settings. The name of the Pod is empty for a template.
+func podFingerprint(owner schema.GroupResource, podName string, spec map[string]any) ([sha256.Size]byte, error) {
 	kept := map[string]any{}
 	for field, value := range spec {
 		if !slices.Contains(setByKubernetes, field) && !isUnset(value) {
@@ -108,7 +274,8 @@ func PodFingerprint(owner schema.GroupResource, podName string, spec map[string]
 		claim, _ := volume["persistentVolumeClaim"].(map[string]any)
 		return podName != "" && owner == statefulSetOwner.groupResource() && claim != nil && claim["claimName"] == name+"-"+podName
 	}))
-	for _, field := range []string{"containers", "initContainers"} {
+	replace("resources", withoutAmounts(spec["resources"]))
+	for _, field := range containerFields {
 		list, _ := spec[field].([]any)
 		containers := make([]any, 0, len(list))
 		for _, item := range list {
@@ -124,8 +291,7 @@ func PodFingerprint(owner schema.GroupResource, podName string, spec map[string]
 	if owner == daemonSetOwner.groupResource() {
 		replace("affinity", withoutNode(spec["affinity"], podName == ""))
 	}
-	data, err := json.Marshal(kept)
-	return sha256.Sum256(data), err
+	return fingerprintOf(kept)
 }
 
 // ClaimFingerprint is the same for the spec of a PersistentVolumeClaim and that of the
@@ -137,8 +303,7 @@ func ClaimFingerprint(spec map[string]any) ([sha256.Size]byte, error) {
 			kept[field] = value
 		}
 	}
-	data, err := json.Marshal(kept)
-	return sha256.Sum256(data), err
+	return fingerprintOf(kept)
 }
 
 // comparableContainer leaves out what Kubernetes changes in a container. token is the name
@@ -147,8 +312,10 @@ func comparableContainer(owner schema.GroupResource, container map[string]any, t
 	kept := map[string]any{}
 	for field, value := range container {
 		switch field {
-		case "resources", "imagePullPolicy": // AlwaysPullImages sets the latter
+		case "imagePullPolicy": // see settingsOf
 			continue
+		case "resources":
+			value = withoutAmounts(value)
 		case "volumeMounts":
 			value = without(value, func(mount map[string]any) bool {
 				return token != "" && len(mount) == 3 && mount["name"] == token && mount["readOnly"] == true && mount["mountPath"] == tokenMountPath

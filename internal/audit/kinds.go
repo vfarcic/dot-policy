@@ -75,12 +75,16 @@ func (a *Auditor) neverAudited(rule *policyv1alpha1.Rule, kinds []served.Kind) [
 // owners knows the objects that Kubernetes creates others for, and what it creates for
 // them. Users can write owner references, so a reference counts for nothing unless its
 // owner exists and the object is what Kubernetes would create for it.
+//
+// An object may only be skipped because of an owner that is judged itself, or that is
+// skipped because of an owner that is. Otherwise nobody would judge it. Whatever is
+// skipped for another reason, such as a ReplicaSet without replicas, must therefore
+// describe nothing.
 type owners struct {
 	lister lister
 	kinds  served.Kinds
-	// known has the owners of a kind, by hash because there can be very many. The value is
-	// what the Pods of its template look like, or zero if it has none.
-	known map[schema.GroupResource]map[ownerID]podHash
+	// known has the owners of a kind, by hash because there can be very many.
+	known map[schema.GroupResource]map[ownerID]description
 	// claims are those that owners have templates for.
 	claims map[claimID]bool
 }
@@ -88,8 +92,15 @@ type owners struct {
 type (
 	ownerID [sha256.Size / 2]byte
 	claimID [sha256.Size / 2]byte
-	podHash [sha256.Size]byte
 )
+
+// description is what an owner says about the objects that are created for it, except
+// for claims. The zero value describes nothing.
+type description struct {
+	pods match.PodTemplate
+	// spec is the fingerprint of the ReplicaSet of a Deployment or the Job of a CronJob.
+	spec [sha256.Size]byte
+}
 
 func newOwnerID(namespace, name, uid string) ownerID {
 	sum := sha256.Sum256([]byte(namespace + "/" + name + "/" + uid)) // none of them can have a slash
@@ -118,16 +129,18 @@ func (o *owners) describes(ctx context.Context, owner schema.GroupResource, refe
 	spec, _ := object.Object["spec"].(map[string]any)
 	switch created.Resource {
 	case "pods":
-		got, err := match.PodFingerprint(owner, object.GetName(), spec)
-		return err == nil && got == want
+		return want.pods.Describes(owner, object.GetName(), spec)
 	case "replicasets":
-		// Those of earlier versions of a Deployment differ from it, but have no Pods.
+		// Those of earlier versions of a Deployment differ from it, but nothing runs from
+		// them. This isn't because of the owner, so they describe no Pods, see list.
 		if replicas, ok, _ := unstructured.NestedInt64(spec, "replicas"); ok && replicas == 0 {
 			return true
 		}
-		return podsOf(owner, spec) == want
+		got, err := match.ReplicaSetFingerprint(spec)
+		return err == nil && got == want.spec
 	case "jobs":
-		return podsOf(owner, spec) == want
+		got, err := match.JobFingerprint(spec)
+		return err == nil && got == want.spec
 	case "persistentvolumeclaims":
 		name := object.GetName()
 		if owner.Resource == "statefulsets" {
@@ -143,29 +156,14 @@ func (o *owners) describes(ctx context.Context, owner schema.GroupResource, refe
 	return false
 }
 
-// podsOf returns what the Pods of a template look like. It is never what an owner
-// describes if there is no template.
-func podsOf(owner schema.GroupResource, spec map[string]any) podHash {
-	template, ok, err := unstructured.NestedMap(spec, "template", "spec")
-	if !ok || err != nil {
-		return podHash{1}
-	}
-	hash, err := match.PodFingerprint(owner, "", template)
-	if err != nil {
-		return podHash{1}
-	}
-	return hash
-}
-
 // ownerObject is what matters of the kinds that can be owners. Only one of the fields of
 // the spec is set, except for those of a StatefulSet.
 type ownerObject struct {
 	Metadata struct{ Namespace, Name, UID string }
 	Spec     struct {
-		Template    podTemplate
-		JobTemplate struct {
-			Spec struct{ Template podTemplate }
-		}
+		Replicas             *int64
+		Template             json.RawMessage
+		JobTemplate          struct{ Spec json.RawMessage }
 		VolumeClaimTemplates []claimTemplate
 		Volumes              []struct {
 			Name      string
@@ -177,7 +175,35 @@ type ownerObject struct {
 	}
 }
 
-type podTemplate struct{ Spec json.RawMessage }
+// describe returns what the owner says about the objects that are created for it.
+func (o *ownerObject) describe(r schema.GroupResource) (d description, err error) {
+	raw := o.Spec.Template
+	if len(o.Spec.JobTemplate.Spec) > 0 {
+		raw = o.Spec.JobTemplate.Spec
+	}
+	if len(raw) == 0 { // a Pod
+		return d, nil
+	}
+	var template map[string]any
+	if err := utiljson.Unmarshal(raw, &template); err != nil {
+		return d, err
+	}
+	switch r.Resource {
+	case "deployments":
+		d.spec, err = match.ReplicaSetFingerprint(map[string]any{"template": template})
+	case "cronjobs":
+		d.spec, err = match.JobFingerprint(template)
+	case "replicasets":
+		if o.Spec.Replicas != nil && *o.Spec.Replicas == 0 {
+			return d, nil // it may be skipped without having been judged
+		}
+		fallthrough
+	default:
+		spec, _ := template["spec"].(map[string]any)
+		d.pods, err = match.NewPodTemplate(r, spec)
+	}
+	return d, err
+}
 
 type claimTemplate struct {
 	Metadata struct{ Name string }
@@ -185,33 +211,23 @@ type claimTemplate struct {
 }
 
 // list reads all owners of a kind once.
-func (o *owners) list(ctx context.Context, r schema.GroupResource) map[ownerID]podHash {
+func (o *owners) list(ctx context.Context, r schema.GroupResource) map[ownerID]description {
 	k, ok := o.kinds.Find(r)
 	if !ok {
 		return nil
 	}
-	known := map[ownerID]podHash{}
+	known := map[ownerID]description{}
 	err := o.lister.each(ctx, kindPath(k, ""), nil, func(raw json.RawMessage) error {
 		var owner ownerObject
 		if err := json.Unmarshal(raw, &owner); err != nil {
 			return errors.New("an owner can't be read")
 		}
 		id := newOwnerID(owner.Metadata.Namespace, owner.Metadata.Name, owner.Metadata.UID)
-		var hash podHash
-		for _, template := range []podTemplate{owner.Spec.Template, owner.Spec.JobTemplate.Spec.Template} {
-			if len(template.Spec) == 0 {
-				continue
-			}
-			var spec map[string]any
-			err := utiljson.Unmarshal(template.Spec, &spec)
-			if err == nil {
-				hash, err = match.PodFingerprint(r, "", spec)
-			}
-			if err != nil {
-				return errors.New("an owner's template can't be read")
-			}
+		description, err := owner.describe(r)
+		if err != nil {
+			return errors.New("an owner's template can't be read")
 		}
-		known[id] = hash
+		known[id] = description
 		return o.addClaims(id, owner)
 	})
 	if err != nil {

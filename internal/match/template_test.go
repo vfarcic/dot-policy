@@ -18,6 +18,8 @@ package match
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -48,18 +50,22 @@ func testPod(env, mounts, volumes, fields string) string {
 		"volumes": [{"name": "v", "emptyDir": {}}` + comma(volumes) + `]` + comma(fields) + `}`
 }
 
-func TestPodFingerprint(t *testing.T) {
-	fingerprint := func(o owner, pod, spec string) [32]byte {
+func TestPodTemplate(t *testing.T) {
+	parse := func(spec string) map[string]any {
 		t.Helper()
 		var object map[string]any
 		if err := json.Unmarshal([]byte(spec), &object); err != nil {
 			t.Fatal(err, spec)
 		}
-		sum, err := PodFingerprint(o.groupResource(), pod, object)
+		return object
+	}
+	describes := func(o owner, template, pod string) bool {
+		t.Helper()
+		described, err := NewPodTemplate(o.groupResource(), parse(template))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return sum
+		return described.Describes(o.groupResource(), "web-0", parse(pod))
 	}
 	change := func(text, old, replacement string) string {
 		t.Helper()
@@ -114,8 +120,7 @@ func TestPodFingerprint(t *testing.T) {
 		"a field that is new in Kubernetes": {replicaSetOwner, testPod("", "", "", `"brandNew": "x"`), false},
 		"another toleration":                {replicaSetOwner, testPod("", "", "", `"tolerations": [{"operator": "Exists"}]`), false},
 	} {
-		template := fingerprint(test.owner, "", testPod("", "", "", ""))
-		if got := fingerprint(test.owner, "web-0", test.spec) == template; got != test.same {
+		if got := describes(test.owner, testPod("", "", "", ""), test.spec); got != test.same {
 			t.Errorf("%s: the same as the template: %v", name, got)
 		}
 	}
@@ -128,14 +133,77 @@ func TestPodFingerprint(t *testing.T) {
 		"schedulerName": `"s"`, "restartPolicy": `"Never"`, "terminationGracePeriodSeconds": "1", "activeDeadlineSeconds": "1",
 		"topologySpreadConstraints": "[{}]", "resourceClaims": `[{"name": "c"}]`, "hostnameOverride": `"h"`,
 	} {
-		template := fingerprint(replicaSetOwner, "", testPod("", "", "", ""))
-		if fingerprint(replicaSetOwner, "p", testPod("", "", "", `"`+field+`": `+value)) == template {
+		if describes(replicaSetOwner, testPod("", "", "", ""), testPod("", "", "", `"`+field+`": `+value)) {
 			t.Errorf("a difference in %s isn't noticed", field)
 		}
 	}
 	for _, o := range []owner{replicaSetOwner, daemonSetOwner, jobOwner, statefulSetOwner} { // must not panic
-		fingerprint(o, "p", `{"containers": [null, 1, {"env": 1, "volumeMounts": {}, "ports": [1]}], "volumes": "x", "initContainers": {},
-			"hostNetwork": true, "tolerations": 1, "affinity": {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [1]}}}}`)
-		fingerprint(o, "", `{"affinity": 1}`)
+		nonsense := `{"containers": [null, 1, {"env": 1, "volumeMounts": {}, "ports": [1], "resources": 1, "imagePullPolicy": 1},
+			{"resources": {"limits": 1, "requests": {"cpu": {}}}}], "volumes": "x", "initContainers": {}, "resources": [],
+			"hostNetwork": true, "tolerations": 1, "affinity": {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [1]}}}}`
+		describes(o, nonsense, nonsense)
+		describes(o, `{"affinity": 1}`, "null")
+	}
+	if (PodTemplate{}).Describes(replicaSetOwner.groupResource(), "p", parse(testPod("", "", "", ""))) {
+		t.Error("the zero value describes a Pod")
+	}
+}
+
+// TestSettings checks what Kubernetes changes in only one direction.
+func TestSettings(t *testing.T) {
+	const template = `{"containers": [{"name": "c", "imagePullPolicy": "IfNotPresent", "resources": {
+			"limits": {"memory": "1Gi", "cpu": "0"}, "requests": {"cpu": "1"}, "claims": [{"name": "gpu"}]}}],
+		"initContainers": [{"name": "i", "imagePullPolicy": "Always"}], "resources": {"limits": {"cpu": "2"}}}`
+	parse := func(text string) (spec map[string]any) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(text), &spec); err != nil {
+			t.Fatal(err, text)
+		}
+		return spec
+	}
+	owner := replicaSetOwner.groupResource()
+	described, err := NewPodTemplate(owner, parse(template))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct {
+		old, replacement string
+		same             bool
+	}{
+		"nothing":                    {"", "", true},
+		"a resize":                   {`"memory": "1Gi"`, `"memory": "2Gi"`, true},
+		"a limit from a LimitRange":  {`"limits": {"memory"`, `"limits": {"ephemeral-storage": "1Gi", "memory"`, true},
+		"AlwaysPullImages":           {`"IfNotPresent"`, `"Always"`, true},
+		"no limits":                  {`"limits": {"memory": "1Gi", "cpu": "0"}, `, "", false},
+		"no memory limit":            {`"memory": "1Gi", `, "", false},
+		"a limit of nothing":         {`"memory": "1Gi"`, `"memory": "0"`, false},
+		"no requests":                {`"requests": {"cpu": "1"}, `, "", false},
+		"a request that moved":       {`"requests": {"cpu": "1"}`, `"requests": {"memory": "1"}`, false},
+		"no limit of the whole Pod":  {`, "resources": {"limits": {"cpu": "2"}}}`, "}", false},
+		"no claims":                  {`, "claims": [{"name": "gpu"}]`, "", false},
+		"never pulls":                {`"IfNotPresent"`, `"Never"`, false},
+		"no longer pulls every time": {`"Always"`, `"IfNotPresent"`, false},
+	} {
+		if test.old != "" && !strings.Contains(template, test.old) {
+			t.Fatalf("%s: the template has no %s", name, test.old)
+		}
+		if got := described.Describes(owner, "p", parse(strings.Replace(template, test.old, test.replacement, 1))); got != test.same {
+			t.Errorf("%s: described by the template: %v", name, got)
+		}
+	}
+
+	many := []any{}
+	for i := range maxSettings {
+		many = append(many, map[string]any{"name": fmt.Sprint(i)})
+	}
+	for count, want := range map[int]bool{maxSettings: true, maxSettings + 1: false} {
+		spec := map[string]any{"containers": append(slices.Clone(many), map[string]any{"name": "last"})[:count]}
+		described, err := NewPodTemplate(owner, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := described.Describes(owner, "p", spec); got != want {
+			t.Errorf("a template with %d settings describes its Pods: %v", count, got)
+		}
 	}
 }

@@ -18,6 +18,7 @@ package audit
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -41,7 +42,8 @@ import (
 // their source code, because envtest has none.
 func TestWhatKubernetesAdds(t *testing.T) {
 	server := &envtest.Environment{}
-	server.ControlPlane.GetAPIServer().Configure().Disable("disable-admission-plugins") // envtest leaves out ServiceAccount
+	server.ControlPlane.GetAPIServer().Configure().Disable("disable-admission-plugins"). // envtest leaves out ServiceAccount
+												Append("enable-admission-plugins", "AlwaysPullImages")
 	config, err := server.Start()
 	if err != nil {
 		t.Fatal(err)
@@ -64,6 +66,11 @@ func TestWhatKubernetesAdds(t *testing.T) {
 	}
 	create(&corev1.ServiceAccount{Name: "default", Namespace: namespace, ImagePullSecrets: []corev1.LocalObjectReference{{Name: "registry"}}})
 	create(&schedulingv1.PriorityClass{Name: "usual", Value: 7, GlobalDefault: true})
+	create(&corev1.LimitRange{Name: "usual", Namespace: namespace, Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
+		Type:           corev1.LimitTypeContainer,
+		Default:        corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+		DefaultRequest: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m")},
+	}}}})
 
 	labels := map[string]string{appLabel: "a"}
 	selector := &metav1.LabelSelector{MatchLabels: labels}
@@ -71,7 +78,7 @@ func TestWhatKubernetesAdds(t *testing.T) {
 	template := corev1.PodTemplateSpec{Labels: labels, Spec: corev1.PodSpec{
 		InitContainers: []corev1.Container{{Name: "init", Image: "i"}},
 		Containers: []corev1.Container{{
-			Name: "c", Image: "i:latest", Resources: corev1.ResourceRequirements{Limits: limits},
+			Name: "c", Image: "i:1", Resources: corev1.ResourceRequirements{Limits: limits},
 			Ports:         []corev1.ContainerPort{{ContainerPort: 80}, {ContainerPort: 81, HostPort: 81}},
 			LivenessProbe: &corev1.Probe{HTTPGet: &corev1.HTTPGetAction{Port: intstr.FromInt32(80)}},
 			Env:           []corev1.EnvVar{{Name: "IP", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "status.podIP"}}}},
@@ -153,7 +160,12 @@ func TestWhatKubernetesAdds(t *testing.T) {
 		owner := stored(gvk, client.ObjectKeyFromObject(test.owner))
 		ownerResource := schema.GroupResource{Group: gvk.Group, Resource: test.resource}
 		ownerSpec, _ := owner.Object["spec"].(map[string]any)
-		want := podsOf(ownerResource, ownerSpec)
+		template, _ := ownerSpec["template"].(map[string]any)
+		templateSpec, _ := template["spec"].(map[string]any)
+		want, err := match.NewPodTemplate(ownerResource, templateSpec)
+		if err != nil {
+			t.Fatal(err)
+		}
 
 		// The controller creates it from the template it reads.
 		var spec corev1.PodSpec
@@ -172,15 +184,79 @@ func TestWhatKubernetesAdds(t *testing.T) {
 		create(pod)
 		object := stored(corev1.SchemeGroupVersion.WithKind("Pod"), client.ObjectKeyFromObject(pod))
 		podSpec, _ := object.Object["spec"].(map[string]any)
-		if len(pod.Spec.Volumes) < 2 || pod.Spec.PriorityClassName != "usual" || len(pod.Spec.ImagePullSecrets) != 1 {
+		if len(pod.Spec.Volumes) < 2 || pod.Spec.PriorityClassName != "usual" || len(pod.Spec.ImagePullSecrets) != 1 ||
+			pod.Spec.Containers[0].ImagePullPolicy != corev1.PullAlways || len(pod.Spec.Containers[0].Resources.Limits) != 2 {
 			t.Fatalf("the admission plugins added nothing: %+v", pod.Spec)
 		}
-		got, err := match.PodFingerprint(ownerResource, pod.Name, podSpec)
+		if !want.Describes(ownerResource, pod.Name, podSpec) {
+			t.Errorf("%s: the Pod differs from the template: %v", test.name, podSpec)
+		}
+	}
+	compareTemplates(t, c, namespace, template, once)
+}
+
+// compareTemplates checks a ReplicaSet and Jobs, created as the controllers do it.
+func compareTemplates(t *testing.T, c client.Client, namespace string, template, once corev1.PodTemplateSpec) {
+	t.Helper()
+	spec := func(object client.Object) map[string]any {
+		t.Helper()
+		if err := c.Create(t.Context(), object); err != nil {
+			t.Fatal(err)
+		}
+		gvk, err := c.GroupVersionKindFor(object)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got != want {
-			t.Errorf("%s: the Pod differs from the template: %v", test.name, podSpec)
+		stored := &unstructured.Unstructured{}
+		stored.SetGroupVersionKind(gvk)
+		if err := c.Get(t.Context(), client.ObjectKeyFromObject(object), stored); err != nil {
+			t.Fatal(err)
 		}
+		content, _ := stored.Object["spec"].(map[string]any)
+		return content
+	}
+	same := func(name string, fingerprint func(map[string]any) ([32]byte, error), owner, created map[string]any) {
+		t.Helper()
+		want, err := fingerprint(owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := fingerprint(created); err != nil || got != want {
+			t.Errorf("%s differs from its owner (%v): %v, %v", name, err, created, owner)
+		}
+	}
+
+	template.Annotations = map[string]string{"a": "b"}
+	deployment := &appsv1.Deployment{Name: "d", Namespace: namespace, Spec: appsv1.DeploymentSpec{
+		Selector: &metav1.LabelSelector{MatchLabels: template.Labels}, Template: template,
+	}}
+	owner := spec(deployment)
+	withHash := *deployment.Spec.Template.DeepCopy()
+	withHash.Labels[appsv1.DefaultDeploymentUniqueLabelKey] = "h"
+	same("the ReplicaSet", match.ReplicaSetFingerprint, owner, spec(&appsv1.ReplicaSet{Name: "d-h", Namespace: namespace, Spec: appsv1.ReplicaSetSpec{
+		Replicas: new(int32(3)), Selector: &metav1.LabelSelector{MatchLabels: withHash.Labels}, Template: withHash,
+	}}))
+
+	for name, job := range map[string]batchv1.JobSpec{
+		"plain":    {},
+		"parallel": {Parallelism: new(int32(3))},
+		"indexed":  {Completions: new(int32(2)), CompletionMode: new(batchv1.IndexedCompletion), BackoffLimitPerIndex: new(int32(1))},
+		"with a policy": {PodFailurePolicy: &batchv1.PodFailurePolicy{Rules: []batchv1.PodFailurePolicyRule{{
+			Action: batchv1.PodFailurePolicyActionFailJob, OnExitCodes: &batchv1.PodFailurePolicyOnExitCodesRequirement{
+				Operator: batchv1.PodFailurePolicyOnExitCodesOpIn, Values: []int32{42},
+			},
+		}}}},
+		"suspended": {Suspend: new(true), TTLSecondsAfterFinished: new(int32(9))},
+	} {
+		job.Template = once
+		objectName := strings.ReplaceAll(name, " ", "-")
+		cronJob := &batchv1.CronJob{Name: objectName, Namespace: namespace, Spec: batchv1.CronJobSpec{
+			Schedule: "0 0 1 1 *", JobTemplate: batchv1.JobTemplateSpec{Spec: job},
+		}}
+		content := spec(cronJob)
+		jobTemplate, _ := content["jobTemplate"].(map[string]any)
+		owner, _ := jobTemplate["spec"].(map[string]any)
+		same("the Job "+name, match.JobFingerprint, owner,
+			spec(&batchv1.Job{Name: objectName, Namespace: namespace, Spec: *cronJob.Spec.JobTemplate.Spec.DeepCopy()}))
 	}
 }
