@@ -330,6 +330,15 @@ func TestPrinterColumns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	obj.Object["status"] = map[string]any{
+		"violations": int64(3),
+		"conditions": []any{map[string]any{
+			"type": "Audited", "status": "True", "reason": "Complete", "message": "", "lastTransitionTime": "2026-12-27T00:00:00Z",
+		}},
+	}
+	if err := k8s.Status().Update(t.Context(), obj); err != nil {
+		t.Fatal(err)
+	}
 	raw, err := disc.RESTClient().Get().
 		AbsPath("/apis/policy.devopstoolkit.ai/v1alpha1/rules", obj.GetName()).
 		SetHeader("Accept", "application/json;as=Table;v=v1;g=meta.k8s.io").
@@ -348,6 +357,7 @@ func TestPrinterColumns(t *testing.T) {
 	for column, want := range map[string]any{
 		"Mode": "Enforce", "Severity": "high",
 		"Rule": "r", "API Groups": `["apps"]`, "Resources": `["*"]`, "Scope": "*",
+		"Violations": 3.0, "Audited": "True",
 	} {
 		if got[column] != want {
 			t.Errorf("column %q = %v, want %v", column, got[column], want)

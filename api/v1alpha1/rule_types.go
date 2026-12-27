@@ -176,14 +176,90 @@ type NamespaceMatch struct {
 	Exclude []string `json:"exclude,omitempty"`
 }
 
+// Condition types and reasons in a Rule's status.
+const (
+	// ConditionAudited is true when the last audit judged everything the rule
+	// covers.
+	ConditionAudited = "Audited"
+
+	// ReasonComplete goes with true.
+	ReasonComplete = "Complete"
+	// ReasonJudgesNotConfigured means that there are no judges, for example because
+	// an API key is missing.
+	ReasonJudgesNotConfigured = "JudgesNotConfigured"
+	// ReasonReportsUnavailable means that results can't be stored, because the CRDs
+	// of the policy reports aren't installed or reports can't be written. Without
+	// stored results every audit would pay for everything again, so nothing is
+	// judged.
+	ReasonReportsUnavailable = "ReportsUnavailable"
+	// ReasonJudgeFailing means that a judge keeps failing, so audit asks it again
+	// only after a while.
+	ReasonJudgeFailing = "JudgeFailing"
+	// ReasonLimitReached means that the limit on judgments per audit was reached.
+	ReasonLimitReached = "LimitReached"
+	// ReasonKindsUnreadable means that audit couldn't read some of the kinds.
+	ReasonKindsUnreadable = "KindsUnreadable"
+	// ReasonNotJudged means that some resources couldn't be judged.
+	ReasonNotJudged = "NotJudged"
+)
+
+// RuleStatus is what audit found out. Violations are described in policy reports.
+type RuleStatus struct {
+	// observedGeneration is the generation of the rule that was audited last.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// conditions has the condition Audited. It is false, with a reason, when
+	// something the rule covers wasn't judged.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// covered counts the resources that the rule covers and audit could read.
+	// +optional
+	Covered *int32 `json:"covered,omitempty"`
+
+	// violations counts the resources that violate the rule.
+	// +optional
+	Violations *int32 `json:"violations,omitempty"`
+
+	// notJudged counts the resources that couldn't be judged, because a judge
+	// failed or they are too big, for example. They are not known to comply.
+	// +optional
+	NotJudged *int32 `json:"notJudged,omitempty"`
+
+	// pending counts the resources that are new or changed and still have to be
+	// judged. violations can include some of them, with an older judgment.
+	// +optional
+	Pending *int32 `json:"pending,omitempty"`
+
+	// lastAuditTime is when the last audit finished.
+	// +optional
+	LastAuditTime *metav1.Time `json:"lastAuditTime,omitempty"`
+
+	// unreadableKinds lists kinds the rule covers that audit couldn't read, with
+	// the reason. The list ends after 50 of them.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=51
+	UnreadableKinds []string `json:"unreadableKinds,omitempty"`
+}
+
 // +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.spec.mode`
 // +kubebuilder:printcolumn:name="Severity",type=string,JSONPath=`.spec.severity`
+// +kubebuilder:printcolumn:name="Violations",type=integer,JSONPath=`.status.violations`
+// +kubebuilder:printcolumn:name="Audited",type=string,JSONPath=`.status.conditions[?(@.type=="Audited")].status`
 // +kubebuilder:printcolumn:name="Rule",type=string,JSONPath=`.spec.rule`
 // +kubebuilder:printcolumn:name="API Groups",type=string,JSONPath=`.spec.match.apiGroups`
 // +kubebuilder:printcolumn:name="Resources",type=string,JSONPath=`.spec.match.resources`,priority=1
 // +kubebuilder:printcolumn:name="Scope",type=string,JSONPath=`.spec.match.scope`,priority=1
+// +kubebuilder:printcolumn:name="Not Judged",type=integer,JSONPath=`.status.notJudged`,priority=1
+// +kubebuilder:printcolumn:name="Pending",type=integer,JSONPath=`.status.pending`,priority=1
+// +kubebuilder:printcolumn:name="Last Audit",type=date,JSONPath=`.status.lastAuditTime`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // Rule is a Kubernetes policy written in plain English.
@@ -197,6 +273,10 @@ type Rule struct {
 	// spec is the policy and the resources it covers
 	// +required
 	Spec RuleSpec `json:"spec"`
+
+	// status is written by audit
+	// +optional
+	Status RuleStatus `json:"status,omitzero"`
 }
 
 // +kubebuilder:object:root=true
