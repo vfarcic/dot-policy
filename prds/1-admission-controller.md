@@ -137,10 +137,31 @@ For the webhook slice:
 
 - The expected answer is the folder, `admit/` or `reject/`. With several rules, `reject/<rule name>/` says which rule has to reject the example. Other rules may reject it too.
 - A manifest is judged against all given rules that cover it, in one request, as at admission.
-- Mistakes in files stop the run before any paid call. They include unknown fields in a Rule, as with `kubectl`, and examples that no rule covers. A rule without examples is only a warning.
+- Mistakes in files stop the run before any paid call. They include unknown fields in a Rule, as with `kubectl`, examples that no rule covers, and anything in a file that would otherwise be skipped silently, such as a second JSON object.
+- A rule without a `reject` example of its own is only a warning, also when it covers another rule's examples. So are empty folders and ignored files that look like manifests. `-fail-on-warnings` treats them like mistakes in files; it is off by default.
+- Files are treated as hostile, because CI runs on pull requests: only regular files of limited size, no links that leave the examples folder, and no text from them that a terminal or CI system could take for a command.
+- CRD files need a group, a plural name and a valid scope. They can't define a kind twice or redefine a built-in one, which could turn off the namespace exclusions.
 - An example that is unstable across repeats fails the test. An incomplete test (exit code 2) takes precedence over a failed one (1).
 - Built-in kinds come from a table generated from the API server that envtest runs, so a test fails when a new Kubernetes minor changes it.
-- **Known difference from admission:** the webhook gets objects after the API server has filled in defaults; the CLI judges the example as written.
+- **Known differences from admission** (the README explains them to users):
+  - Only the given rules are judged together. At admission it is every rule in the cluster that covers the manifest, which changes answers (see [Evidence](#evidence)), so rules that will be enabled together should be tested together.
+  - The webhook gets objects after the API server has filled in defaults and pruned unknown fields of custom resources; the CLI judges the example as written.
+  - An example without a namespace is matched as `default`, but the judges don't see one.
+  - The cluster's namespace exclusions, including dot-policy's own namespace, and its extra redaction paths aren't known.
+  - Mutating webhooks, exemptions, and skipped updates and writes aren't simulated.
+
+### Helm chart and releases
+
+For the Helm chart milestone. **These are provisional choices by the orchestrator, to be confirmed by the user:**
+
+- Any change to the image or the chart releases at least a patch version, whatever the commit type. Otherwise Renovate's `chore(deps)` commits, which include security updates, would never be published. Published tags are never overwritten.
+- The chart refers to the image by version and digest.
+- Uninstalling must not leave a webhook configuration behind that blocks requests. The manager creates it, so Helm won't delete it by itself.
+- Uninstalling the chart must not delete the user's Rules, and upgrading the chart must upgrade the CRDs. Helm does only one of them by itself: it never upgrades CRDs in `crds/`, and uninstalling deletes CRDs in templates, with every Rule.
+- With cert-manager enabled, the manager and cert-manager must not overwrite each other's CA in the webhook configuration.
+- Permission to write `Secret` objects only for the certificate, by name and in dot-policy's own namespace. Permission to update webhook configurations only by name.
+- The install test in CI uses fake judges, because pull requests from forks have no keys. `CLAUDE.md` says that tests never use a real cluster, so it needs an exception for KinD on CI runners.
+- Only the publishing job on `main` may write packages.
 
 ### Limits that are accepted
 
