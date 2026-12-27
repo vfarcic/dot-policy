@@ -76,6 +76,10 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 check-versions: ## Verify that versions kept in several files agree
 	hack/check-versions.sh
 
+.PHONY: check-config
+check-config: kustomize ## Verify that config/default builds with Kustomize
+	"$(KUSTOMIZE)" build config/default >/dev/null
+
 .PHONY: vulncheck
 vulncheck: govulncheck ## Report known vulnerabilities the code can reach. Fails if there are any.
 	"$(GOVULNCHECK)" ./...

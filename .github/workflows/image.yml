@@ -20,3 +20,7 @@ jobs:
 
       - name: Build the image
         run: make docker-build IMG=dot-policy:ci
+
+      # The tests start the manager itself. This checks that it runs on the base image.
+      - name: Check that the image starts
+        run: docker run --rm --read-only dot-policy:ci --help

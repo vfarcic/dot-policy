@@ -21,5 +21,5 @@ jobs:
       - name: Set up devbox
         uses: ./.github/actions/devbox
 
-      - name: Check versions, linter configuration, code and workflows
+      - name: Check versions, Kustomize manifests, linter configuration, code and workflows
         run: devbox run lint

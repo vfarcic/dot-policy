@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Finds vulnerabilities published while nothing is being merged.
+  schedule:
+    - cron: "17 6 * * 1"
 
 permissions: {}
 
