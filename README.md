@@ -22,7 +22,7 @@ In development: the `Rule` kind exists, but nothing judges manifests yet. See th
 
 | PRD | Status |
 |---|---|
-| [#1 Admission controller](prds/1-admission-controller.md) | Planned |
+| [#1 Admission controller](prds/1-admission-controller.md) | In progress |
 | [#2 Scanner](prds/2-scanner.md) | Placeholder, after #1 |
 
 ## Rules
@@ -68,6 +68,8 @@ These are never covered, even with `*`:
 - policy reports (`wgpolicyk8s.io` and `openreports.io`), which are audit's own output
 - subresources, such as `status`, `scale` and `exec`. The exceptions are `pods/ephemeralcontainers` (used by `kubectl debug`) and `pods/resize`: their requests carry the whole Pod, so they are judged as `pods`
 
+For some built-in kinds, requests to `status` or `finalize` can also change labels or annotations: `namespaces/status` and `namespaces/finalize`, for example. Anyone allowed to write those subresources can avoid rules about labels and annotations.
+
 A rule about replica counts therefore sees changes to a Deployment, but not `kubectl scale`. A `Rule` that names nothing but never-covered kinds or groups, such as `secrets` in the core group, is rejected.
 
 `rule` can have up to 4000 characters, and each list in `match` up to 100 entries.
@@ -79,12 +81,18 @@ A rule about replica counts therefore sees changes to a Deployment, but not `kub
 | Command | What it does |
 |---|---|
 | `devbox run build` | Regenerates code and manifests, builds `bin/manager` |
-| `devbox run test` | Unit tests, and tests of the CRD against a local kube-apiserver and etcd (envtest, downloaded to `bin/`) |
-| `devbox run lint` | Checks that versions kept in several files agree (`hack/check-versions.sh`), then runs golangci-lint and actionlint. The first run builds golangci-lint with the plugins in `.custom-gcl.yml`, which takes longer |
+| `devbox run test` | Unit tests, and tests of the CRD and of starting the manager against a local kube-apiserver and etcd (envtest, downloaded to `bin/`) |
+| `devbox run lint` | Checks that versions kept in several files agree (`hack/check-versions.sh`) and that `config/default` builds with Kustomize, then runs golangci-lint and actionlint. The first run builds golangci-lint with the plugins in `.custom-gcl.yml`, which takes longer |
 | `devbox run vulncheck` | govulncheck: known vulnerabilities in dependencies and the Go standard library that the code can reach. Needs network access |
 | `devbox run generate` | Regenerates the CRD and deepcopy code. Run it after changing `api/` and commit the result; CI fails if it is out of date |
 
-CI runs the same commands through devbox, and builds the image. Renovate merges its own minor, patch, pin and digest updates once every check has passed; major updates, and new Python minors, are merged by hand.
+CI runs the same commands through devbox, builds the image and checks that it starts. It also runs govulncheck every week. Renovate merges its own minor, patch, pin and digest updates once every check has passed; major updates, and new Python minors, are merged by hand.
+
+Renovate doesn't track these pinned versions, so check them for updates by hand:
+
+- `KUSTOMIZE_VERSION`, `CONTROLLER_TOOLS_VERSION` (controller-gen) and `GOVULNCHECK_VERSION` in `Makefile`
+- the logcheck plugin (`sigs.k8s.io/logtools`) in `.custom-gcl.yml`
+- the Kyverno CLI and its nixpkgs revision in `kyverno/flake.nix`
 
 `make help` lists everything else. `make install`, `deploy`, `uninstall` and `undeploy` act on the cluster your current kubeconfig context points at.
 

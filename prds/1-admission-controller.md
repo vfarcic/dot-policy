@@ -1,7 +1,7 @@
 # PRD #1: Admission controller for plain-English policies
 
 **Issue**: [#1](https://github.com/vfarcic/dot-policy/issues/1)
-**Status**: Planned
+**Status**: In progress
 **Priority**: High
 **Created**: 2026-12-26
 
@@ -23,7 +23,7 @@ Kyverno and Alertmanager stay. They handle rules that can be spelled out exactly
 | All rules for a manifest in one Jev request | Fewer wrong rejections than one rule per request (5/47 vs 8/47 clean manifests blocked) |
 | The LLM gets the CRD field descriptions | Upjet CRDs carry the cloud defaults (DynamoDB encryption, sizes) that models otherwise guess wrong |
 | No agent loop at admission | Webhooks time out after at most 30 s; an agent with cluster access adds latency and can leak what it reads into the denial message |
-| Only changes made by users are judged, whether made directly or through a tool such as Argo CD. Parts of a manifest that Kubernetes maintains are left out. See [What counts as a change](#what-counts-as-a-change) | Kubernetes rewrites objects constantly. Judging those writes costs time and money, and a rejection would block Kubernetes instead of a person who can fix the manifest |
+| Only changes made by users are judged, whether made directly or through a tool such as Argo CD. Writes by Kubernetes' own components are skipped, except objects they create without an owner that the rule covers. Parts of a manifest that Kubernetes maintains are left out. See [What counts as a change](#what-counts-as-a-change) for the exact conditions; the exception awaits the user's confirmation | Kubernetes rewrites objects constantly. Judging those writes costs time and money, and a rejection would block Kubernetes instead of a person who can fix the manifest. Without the exception, a rule that names only `pods` could be avoided by creating a Deployment |
 | Verdict cache per manifest hash | Answers vary slightly between runs; without a cache, reapplying until it passes is a way through |
 | Every LLM overturn is logged | Overturns are the only way a Jev rejection becomes an admission, so they're the record of misses |
 | Exemptions, like Kyverno's PolicyException: a namespaced `Exemption` kind that lists rule names and specific resources, with a required reason and an optional expiry | A wrong block costs minutes instead of a stuck deployment. The reason and expiry keep exemptions reviewable |
@@ -63,7 +63,7 @@ spec:
   - everything in `authentication.k8s.io` and `authorization.k8s.io` (a `TokenReview` holds a live bearer token)
   - everything in `policy.devopstoolkit.ai`, so that a badly worded rule can't reject the edit that fixes it
   - policy reports (`wgpolicyk8s.io` and `openreports.io`), which are audit's own output
-  - subresources, such as `status`, `scale` and `exec`. The exceptions are `pods/ephemeralcontainers` (used by `kubectl debug`) and `pods/resize`: their requests carry the whole Pod, so they are judged as `pods`
+  - subresources, such as `status`, `scale` and `exec`. The exceptions are `pods/ephemeralcontainers` (used by `kubectl debug`) and `pods/resize`: their requests carry the whole Pod, so they are judged as `pods`. For some built-in kinds, requests to `status` or `finalize` can also change labels or annotations, which no rule sees. What to do about it is [open](#what-counts-as-a-change)
 - Rules about replica counts don't see `kubectl scale`: it sends a `Scale` object, not the manifest.
 - A Rule that names nothing but never-judged kinds or groups is rejected. Mixed and wildcard rules are accepted.
 - Upper limits: 4000 characters for `rule`, 100 entries for each list in `match`. All rules for a manifest share one request to the decision model, so one oversized rule could make every request too big.
@@ -71,13 +71,34 @@ spec:
 
 #### What counts as a change
 
-Work for the webhook and audit slices:
+Work for the webhook and audit slices.
 
-- The parts Kubernetes maintains are left out: `status`, and in `metadata` fields such as `managedFields`, `resourceVersion`, `generation`, `uid` and `creationTimestamp`.
-- On update, the webhook compares the old and the new object without those parts. If nothing else changed, it admits without judging.
-- Writes made by Kubernetes' own components are skipped, such as Endpoints and EndpointSlices written by the control plane. GitOps tools, Crossplane and other operators are not Kubernetes' own components: their writes are judged. Being in `kube-system` is not enough to count as one, because operators can run there too.
-- Audit has no request to look at, so it sees neither the old object nor who wrote it. It leaves out the same parts, so a change in them alone doesn't cause a new judgment. How it recognizes objects written by Kubernetes' own components is for the audit slice to work out.
-- **Proposal, awaiting the user's confirmation:** when a Kubernetes controller creates an object for an owner (a Pod for a Deployment), skip it only if the rule also covers the owner's kind. Otherwise a rule that names only `pods` could be avoided by creating a Deployment.
+**What is compared:**
+
+- Exactly these parts, which Kubernetes maintains, are left out:
+  - In `metadata`: `managedFields`, `resourceVersion`, `generation`, `uid`, `creationTimestamp`, `deletionTimestamp`, `deletionGracePeriodSeconds` and `selfLink`.
+  - `status`, but only for resources that have the `status` subresource. Elsewhere it is ordinary data that users can write, so it is judged like the rest.
+- Everything else counts as a change, including labels, annotations, finalizers and owner references.
+- On update, the webhook compares the old and the new object without the parts left out. If nothing else changed, it admits without judging.
+
+**Who made the change:**
+
+- Writes by Kubernetes' own components are skipped, except for some of the objects they create (next point). GitOps tools, Crossplane and other operators are not Kubernetes' own components: their writes are judged.
+- **Proposal, awaiting the user's confirmation:** when a Kubernetes controller creates an object, it is skipped only if its owner can be identified and the rule also covers the owner's kind (a Pod created for a ReplicaSet, by a rule that covers `replicasets`). Otherwise it is judged. This applies to each rule separately.
+  - Without this, a rule that names only `pods` could be avoided by creating a Deployment.
+  - Some objects have no owner reference, such as the PersistentVolumeClaims from a StatefulSet's `volumeClaimTemplates` with the default retention policy. They are judged.
+  - A short explicit list of objects is skipped regardless, such as Endpoints and EndpointSlices. The webhook slice settles the list. The `kube-root-ca.crt` ConfigMap and the `default` ServiceAccount, which Kubernetes creates in every namespace without an owner, are candidates.
+  - Remaining limit: a covered owner may never have been judged, because it predates the rule or was admitted during an outage. What is created for it is then skipped at admission, and only audit reports the violation.
+- Kubernetes' own components are recognized only by the authenticated username in the admission request, matched against an exact list. The list includes the controllers' own service accounts and `system:kube-controller-manager`, which all controllers share on some clusters. These are never used:
+  - anything in the object, such as owner references or manager names in `managedFields`, because users can set it
+  - the `kube-system` service account group, because operators can run there too
+
+**Audit** has no request to look at, so it sees neither the old object nor who wrote it. It leaves out the same parts, so a change in them alone doesn't cause a new judgment. How it recognizes objects written by Kubernetes' own components is for the audit slice to work out.
+
+**Open:**
+
+- **For the webhook slice:** requests to `status` and `finalize` can change metadata that no rule sees. Checked with envtest on Kubernetes 1.37.0: requests to `status` of namespaces, pods, services and ingresses, and to `namespaces/finalize`, can change labels and annotations; `deployments/status` can change only annotations. Whoever may write these subresources can therefore avoid rules about labels and annotations. Either accept it, with audit as the backstop, or judge such requests when something other than `status` changed. The second option makes the API server call the webhook for every status update of the covered kinds.
+- **Awaiting the user:** whether to skip updates that only remove finalizers from an object that is already being deleted. If they are judged, an enforced rule that the object violates can leave it stuck in deletion.
 
 For the webhook slice:
 
@@ -170,7 +191,7 @@ A simulation on 2026-12-26: 6 plain-English rules, 115 manifests valid against r
 
 ## Milestones
 
-- [ ] Rule CRD with plain-English text, scope (API groups, resources, namespaces) and severity
+- [x] Rule CRD with plain-English text, scope (API groups, resources, namespaces) and severity
 - [ ] Judge engine: pluggable decision model (Jev first) for every manifest, pluggable LLM with CRD descriptions on rejections, threshold, redaction, verdict cache, overturn log
 - [ ] Audit mode: existing resources checked against rules, violations reported with explanations
 - [ ] Rule-testing workflow: example manifests per rule, run before a rule is enabled

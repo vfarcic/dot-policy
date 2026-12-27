@@ -105,8 +105,13 @@ func neverCovered(r Resource) bool {
 
 // carriesPod reports whether the subresource's requests contain the whole Pod, so
 // that rules on pods apply to them. Otherwise `kubectl debug`, for example, could
-// add a container no rule sees. Other subresources, such as status, scale or
-// exec, are status updates or don't carry the manifest a rule is about.
+// add a container no rule sees.
+//
+// Most other subresources, such as scale or exec, don't carry the manifest. status
+// and namespaces/finalize do, and for some built-in kinds such requests can also
+// change labels or annotations, which no rule sees. The PRD keeps open whether the
+// webhook should judge those (prds/1-admission-controller.md, "What counts as a
+// change").
 func carriesPod(r Resource) bool {
 	return r.Group == "" && r.Resource == "pods" &&
 		(r.Subresource == "ephemeralcontainers" || r.Subresource == "resize")
