@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"sync"
 	"time"
+	"unsafe"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -33,9 +34,11 @@ import (
 )
 
 const (
-	// maxCached is the number of schemas kept. A parsed schema can take megabytes,
-	// and a cluster can have thousands. Audit needs one kind after the other.
-	maxCached = 20
+	// maxCached is the number of schemas kept, and maxCachedBytes about the memory that they
+	// take together. A parsed schema can take megabytes, and a cluster can have thousands.
+	// Audit needs one kind after the other.
+	maxCached      = 20
+	maxCachedBytes = 32 << 20
 	// maxAge is how long a change of a CRD can go unnoticed.
 	maxAge = 5 * time.Minute
 	// maxReads is how many are read at the same time. The others wait here, and not for a
@@ -53,6 +56,7 @@ type Cluster struct {
 
 	mu      sync.Mutex
 	schemas map[schema.GroupVersionKind]*cached
+	bytes   int // of all schemas
 }
 
 // cached is a schema that was read or is being read.
@@ -61,7 +65,8 @@ type cached struct {
 	schema *apiextensionsv1.JSONSchemaProps
 	err    error
 	read   time.Time
-	used   time.Time // guarded by Cluster.mu
+	used   time.Time // guarded by Cluster.mu, like bytes
+	bytes  int       // 0 while it is being read
 }
 
 // NewCluster returns a source of schemas. The reader should not keep CRDs in a cache
@@ -84,6 +89,8 @@ func (c *Cluster) Schema(ctx context.Context, kind schema.GroupVersionKind) (*ap
 			entry.read = c.now()
 			if entry.err != nil {
 				c.forget(kind, entry)
+			} else {
+				c.weigh(kind, entry)
 			}
 			close(entry.ready)
 			return entry.schema, entry.err
@@ -111,7 +118,7 @@ func (c *Cluster) entry(kind schema.GroupVersionKind) (entry *cached, mine bool)
 	entry, ok := c.schemas[kind]
 	if !ok {
 		if len(c.schemas) >= maxCached {
-			c.evict()
+			c.evict(nil)
 		}
 		entry = &cached{ready: make(chan struct{})}
 		c.schemas[kind] = entry
@@ -120,21 +127,74 @@ func (c *Cluster) entry(kind schema.GroupVersionKind) (entry *cached, mine bool)
 	return entry, !ok
 }
 
-func (c *Cluster) evict() {
-	var oldest schema.GroupVersionKind
-	var used time.Time
-	for kind, entry := range c.schemas {
-		if used.IsZero() || entry.used.Before(used) {
-			oldest, used = kind, entry.used
+// weigh makes room for a schema that was read. One that is too big on its own is kept until
+// the next one comes.
+func (c *Cluster) weigh(kind schema.GroupVersionKind, entry *cached) {
+	bytes := memoryOf(entry.schema)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.schemas[kind] != entry { // evicted meanwhile
+		return
+	}
+	entry.bytes, entry.used = bytes, c.now()
+	c.bytes += bytes
+	for c.bytes > maxCachedBytes && c.bytes > bytes {
+		c.evict(entry)
+	}
+}
+
+// memoryOf estimates what a parsed schema takes: every field is a big struct, however little
+// the CRD says about it.
+func memoryOf(s *apiextensionsv1.JSONSchemaProps) int {
+	if s == nil {
+		return 0
+	}
+	return s.Size() + fieldsOf(s)*int(unsafe.Sizeof(*s)+100)
+}
+
+func fieldsOf(s *apiextensionsv1.JSONSchemaProps) int {
+	fields := 1
+	for _, list := range [][]apiextensionsv1.JSONSchemaProps{s.AllOf, s.AnyOf, s.OneOf} {
+		for i := range list {
+			fields += fieldsOf(&list[i])
 		}
 	}
-	delete(c.schemas, oldest)
+	for _, property := range s.Properties {
+		fields += fieldsOf(&property)
+	}
+	if s.Items != nil && s.Items.Schema != nil {
+		fields += fieldsOf(s.Items.Schema)
+	}
+	if s.AdditionalProperties != nil && s.AdditionalProperties.Schema != nil {
+		fields += fieldsOf(s.AdditionalProperties.Schema)
+	}
+	if s.Not != nil {
+		fields += fieldsOf(s.Not)
+	}
+	return fields
+}
+
+// evict removes the schema that was used longest ago, except for keep. The caller holds mu.
+func (c *Cluster) evict(keep *cached) {
+	var oldest schema.GroupVersionKind
+	var found *cached
+	for kind, entry := range c.schemas {
+		// One that is being read weighs nothing yet.
+		if entry != keep && (keep == nil || entry.bytes > 0) && (found == nil || entry.used.Before(found.used)) {
+			oldest, found = kind, entry
+		}
+	}
+	if found != nil {
+		c.bytes -= found.bytes
+		delete(c.schemas, oldest)
+	}
 }
 
 func (c *Cluster) forget(kind schema.GroupVersionKind, entry *cached) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.schemas[kind] == entry {
+		c.bytes -= entry.bytes
 		delete(c.schemas, kind)
 	}
 }

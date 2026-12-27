@@ -31,6 +31,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"weak"
 
 	"github.com/go-logr/logr/funcr"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -567,6 +568,72 @@ func TestManifestsThatFit(t *testing.T) {
 			t.Errorf("%s: got %+v, %v", name, result, err)
 		}
 	}
+}
+
+// TestWaitingWithoutSchema: schemas can take megabytes, so manifests that wait to be prepared
+// don't hold them.
+func TestWaitingWithoutSchema(t *testing.T) {
+	var mu sync.Mutex
+	var given []weak.Pointer[apiextensionsv1.JSONSchemaProps]
+	lookups := map[string]int{}
+	busy, proceed := make(chan struct{}), make(chan struct{})
+	engine := newEngine(t, scores(map[string]float64{"a": 1}), reviews(), func(c *judge.Config) {
+		c.Schemas = schemaFunc(func(kind schema.GroupVersionKind) (*apiextensionsv1.JSONSchemaProps, error) {
+			mu.Lock()
+			lookups[kind.Kind]++
+			again := lookups[kind.Kind] > 1
+			mu.Unlock()
+			if strings.HasPrefix(kind.Kind, "Busy") {
+				if again { // it has a slot now
+					busy <- struct{}{}
+					<-proceed
+				}
+				return nil, nil
+			}
+			s := &apiextensionsv1.JSONSchemaProps{Description: kind.Kind}
+			mu.Lock()
+			given = append(given, weak.Make(s))
+			mu.Unlock()
+			return s, nil
+		})
+	})
+	var wg sync.WaitGroup
+	start := func(kind string) {
+		wg.Go(func() {
+			if v := mustJudge(t, engine, fmt.Sprintf(`{apiVersion: x/v1, kind: %s, metadata: {name: a}}`, kind), rules("a")).Verdicts[0]; v.Outcome != judge.Passed {
+				t.Errorf("%s: %+v", kind, v)
+			}
+		})
+	}
+	for i := range runtime.GOMAXPROCS(0) {
+		start(fmt.Sprint("Busy", i))
+		select {
+		case <-busy:
+		case <-time.After(5 * time.Second):
+			t.Fatal("schemas are read before there is a slot, and kept")
+		}
+	}
+	const waiting = 5
+	for i := range waiting {
+		start(fmt.Sprint("Big", i))
+	}
+	held := waiting
+	for deadline := time.Now().Add(5 * time.Second); held > 0 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		runtime.GC()
+		mu.Lock()
+		held = waiting - len(given)
+		for _, s := range given {
+			if s.Value() != nil {
+				held++
+			}
+		}
+		mu.Unlock()
+	}
+	if held > 0 {
+		t.Errorf("%d manifests that wait hold a schema", held)
+	}
+	close(proceed)
+	wg.Wait()
 }
 
 // TestSlowSchemasDontBlockOthers uses more lookups that hang than there are slots

@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,6 +40,8 @@ type definitions struct {
 	reads atomic.Int32
 	err   error
 	block chan struct{} // if set, reads wait until it is closed
+	// fields is the number of fields of every schema.
+	fields int
 }
 
 func (d *definitions) Get(_ context.Context, key client.ObjectKey, object client.Object, _ ...client.GetOption) error {
@@ -57,7 +60,70 @@ func (d *definitions) Get(_ context.Context, key client.ObjectKey, object client
 			OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Description: key.Name},
 		},
 	}}
+	if d.fields > 0 {
+		object.(*apiextensionsv1.CustomResourceDefinition).Spec.Versions[0].Schema.OpenAPIV3Schema.Properties = properties(d.fields)
+	}
 	return nil
+}
+
+func properties(fields int) map[string]apiextensionsv1.JSONSchemaProps {
+	p := map[string]apiextensionsv1.JSONSchemaProps{}
+	for i := range fields {
+		p[fmt.Sprint("field", i)] = apiextensionsv1.JSONSchemaProps{Type: "string", Description: fmt.Sprint("The field number ", i)}
+	}
+	return p
+}
+
+// TestClusterMemory: the cache has a limit in bytes, because a schema can have very many
+// fields.
+func TestClusterMemory(t *testing.T) {
+	const fields = 10_000
+	heap := func() int {
+		var stats runtime.MemStats
+		runtime.GC()
+		runtime.GC()
+		runtime.ReadMemStats(&stats)
+		return int(stats.HeapAlloc)
+	}
+	before := heap()
+	s := &apiextensionsv1.JSONSchemaProps{Properties: properties(fields)}
+	takes, estimate := heap()-before, memoryOf(s)
+	runtime.KeepAlive(s)
+	if estimate < takes*2/3 || estimate > takes*3/2 {
+		t.Errorf("a schema takes %d bytes, estimated %d", takes, estimate)
+	}
+
+	d := &definitions{fields: fields}
+	c := newCluster(d)
+	for round := range 2 {
+		for i := range maxCached {
+			if got, err := c.Schema(t.Context(), exampleKind(i)); err != nil || len(got.Properties) != fields {
+				t.Fatalf("%d: %v", i, err)
+			}
+			total := 0
+			for _, entry := range c.schemas {
+				total += entry.bytes
+			}
+			if c.bytes != total || total > maxCachedBytes || c.schemas[exampleKind(i)] == nil {
+				t.Fatalf("round %d, kind %d: %d bytes, counted %d", round, i, total, c.bytes)
+			}
+		}
+	}
+	if want := maxCachedBytes / estimate; len(c.schemas) != want {
+		t.Errorf("%d schemas are cached, want %d", len(c.schemas), want)
+	}
+
+	// Bigger than the limit: it works, and doesn't stay.
+	d.fields = 6 * fields
+	for i := range 2 {
+		if got, err := c.Schema(t.Context(), exampleKind(maxCached+i)); err != nil || len(got.Properties) != d.fields || len(c.schemas) != 1 {
+			t.Errorf("%d schemas, %v", len(c.schemas), err)
+		}
+	}
+	c.forget(exampleKind(maxCached+1), c.schemas[exampleKind(maxCached+1)])
+	if c.bytes != 0 {
+		t.Errorf("%d bytes are left", c.bytes)
+	}
 }
 
 func exampleKind(i int) schema.GroupVersionKind {

@@ -404,13 +404,18 @@ func (e *Engine) prepare(ctx context.Context, object map[string]any, rules []ord
 	j := judgment{resource: resourceOf(object), rules: rules}
 	const interrupted = "there was no time left to prepare the manifest"
 	// The slots are for work that takes CPU. A lookup can wait for the API server, so
-	// it doesn't hold one.
-	schema, schemaErr := e.schema(ctx, object)
+	// it doesn't hold one. The schema isn't kept while waiting for a slot, because it can take
+	// megabytes: the source has it in its cache, or else reads it again.
+	_, schemaErr := e.schema(ctx, object)
 	select {
 	case e.preparing <- struct{}{}:
 		defer func() { <-e.preparing }()
 	case <-ctx.Done():
 		return j, e.failAll(j, waitFailure(ctx.Err(), interrupted))
+	}
+	var schema *apiextensionsv1.JSONSchemaProps
+	if schemaErr == nil {
+		schema, schemaErr = e.schema(ctx, object)
 	}
 
 	// Before anything whose cost depends on what is in the manifest.
