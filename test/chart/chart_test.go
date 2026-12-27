@@ -549,6 +549,77 @@ func eventually(t *testing.T, what string, try func() error) {
 	}
 }
 
+// TestFromConfig moves from config/ to Helm as README.md says.
+func TestFromConfig(t *testing.T) {
+	const namespace = "dot-policy-system"
+	deleteCRDs := func() {
+		for _, name := range []string{rulesCRD, "exemptions.policy.devopstoolkit.ai"} {
+			crd := &apiextensionsv1.CustomResourceDefinition{Name: name}
+			if err := client.IgnoreNotFound(k8s.Delete(context.Background(), crd)); err != nil {
+				t.Error(err)
+			}
+			eventually(t, name+" to be deleted", func() error {
+				if err := k8s.Get(context.Background(), client.ObjectKey{Name: name}, crd); !apierrors.IsNotFound(err) {
+					return fmt.Errorf("it still exists, or %v", err)
+				}
+				return nil
+			})
+		}
+	}
+	deleteCRDs() // from other tests
+	t.Cleanup(deleteCRDs)
+	built, err := run("../../bin/kustomize", "build", "../../config/default")
+	if err != nil {
+		t.Fatalf("building config/default (run through `make test`): %v\n%s", err, built)
+	}
+	file := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(file, []byte(built), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := run("kubectl", "apply", "--filename", file); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	// What the manager writes.
+	secret, webhooks := &corev1.Secret{}, &admissionregistrationv1.ValidatingWebhookConfiguration{}
+	secretKey := client.ObjectKey{Namespace: namespace, Name: secretName}
+	webhooksKey := client.ObjectKey{Name: configuration}
+	read := func() {
+		t.Helper()
+		if err := k8s.Get(t.Context(), secretKey, secret); err != nil {
+			t.Fatal(err)
+		}
+		if err := k8s.Get(t.Context(), webhooksKey, webhooks); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read()
+	secret.Data = map[string][]byte{"audit-key": []byte("a")}
+	webhook := entry()
+	webhook.ClientConfig.Service.Namespace = namespace
+	webhooks.Webhooks = []admissionregistrationv1.ValidatingWebhook{webhook}
+	for _, o := range []client.Object{secret, webhooks} {
+		// The API server takes a moment to forget the policy of a chart that another test
+		// uninstalled, which had another namespace.
+		eventually(t, "the manager's update", func() error {
+			return k8s.Update(t.Context(), o, client.FieldOwner("manager"))
+		})
+	}
+	rule := &policyv1alpha1.Rule{Name: "from-config", Spec: policyv1alpha1.RuleSpec{
+		Rule: "Never.", Match: policyv1alpha1.RuleMatch{APIGroups: []string{""}, Resources: []string{"configmaps"}},
+	}}
+	eventually(t, "the CRD", func() error { return k8s.Create(t.Context(), rule) })
+
+	helm(t, "install", release, chart, "--namespace="+namespace, "--take-ownership", "--force-conflicts")
+	read()
+	if string(secret.Data["audit-key"]) != "a" || len(webhooks.Webhooks) != 1 {
+		t.Errorf("Helm removed something: %d entries in the Secret, webhooks %+v", len(secret.Data), webhooks.Webhooks)
+	}
+	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(rule), &policyv1alpha1.Rule{}); err != nil {
+		t.Error(err)
+	}
+	helm(t, "uninstall", release, "--namespace="+namespace)
+}
+
 // TestReportsOfOthers: the CRDs of policy reports may belong to Kyverno.
 func TestReportsOfOthers(t *testing.T) {
 	existing := &apiextensionsv1.CustomResourceDefinition{}

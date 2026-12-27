@@ -5,6 +5,7 @@
     ":semanticCommits"
   ],
   "labels": ["dependencies"],
+  "ignorePaths": ["**/node_modules/**", "**/vendor/**", "**/examples/**"],
   "platformAutomerge": false,
   "postUpdateOptions": ["gomodTidy"],
   "customManagers": [

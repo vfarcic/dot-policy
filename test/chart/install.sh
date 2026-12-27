@@ -176,11 +176,17 @@ case ${1:-} in
     uninstall
     ;;
   published)
-    if ! helm show chart "$published_chart" >"$work/published" 2>"$work/error"; then
+    for attempt in 1 2 3 4 5; do
+      if helm show chart "$published_chart" >"$work/published" 2>"$work/error"; then break; fi
       cat "$work/error"
-      echo "::notice::There is no published chart to upgrade from, or it can't be reached."
-      exit 0
-    fi
+      # Without a login, the registry doesn't say whether a chart is private or missing.
+      if grep -qE 'status code 40[134]|denied|name unknown' "$work/error"; then
+        echo "::warning::Upgrades weren't tested: there is no published chart, or it isn't public."
+        exit 0
+      fi
+      ((attempt < 5)) || fail "The published chart can't be read."
+      sleep $((attempt * 10))
+    done
     version=$(yq .version "$work/published")
     revision=$(yq '.annotations["org.opencontainers.image.revision"]' "$work/published")
     [[ $revision =~ ^[0-9a-f]{40}$ ]] || fail "The published chart doesn't say which commit it is from."
