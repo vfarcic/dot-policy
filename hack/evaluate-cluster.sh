@@ -11,7 +11,7 @@
 #   --only LIST        IDs of manifests, separated by commas
 #   --max-calls N      calls to the judges after which everything stops: 100 with real ones
 #   --max-cost USD     the same for the estimated cost: 0.10 with real ones
-#   --out FOLDER       for the results. The default is a new one in bin/
+#   --out FOLDER       for the results: a new or empty one. The default is a new one in bin/
 #   --keep             keeps the cluster and says how to use and delete it
 #
 # It only touches the cluster, images and files with the name of its own run, and never reads
@@ -51,6 +51,12 @@ fi
 [[ $max_calls =~ ^[1-9][0-9]*$ ]] || fail "--max-calls has to be a whole number above 0"
 [[ $max_cost =~ ^[0-9]+(\.[0-9]+)?$ ]] || fail "--max-cost has to be a number such as 0.50"
 
+if [[ -e $out || -L $out ]]; then
+  [[ -d $out ]] || fail "$out isn't a folder"
+  content=$(ls -A -- "$out") || fail "$out can't be read"
+  [[ -z $content ]] || fail "$out isn't empty: choose a new folder for the results"
+fi
+
 # From here on no other program gets the keys, except for the one that writes the Secret.
 jev_key=not-a-real-key llm_key=not-a-real-key
 if [[ $real == true ]]; then
@@ -59,6 +65,8 @@ if [[ $real == true ]]; then
     fail "TYPESAFE_API_KEY and OPENAI_API_KEY have to be set, for example with USE_VALS=true devbox run"
 fi
 unset TYPESAFE_API_KEY OPENAI_API_KEY
+# These would count more than the kubeconfig that Helm is told to use.
+unset "${!HELM_KUBE@}"
 
 for tool in docker kind kubectl helm jq go; do
   command -v "$tool" >/dev/null || fail "$tool is missing: use devbox run"
@@ -81,8 +89,8 @@ for image in "${images[@]}"; do
 done
 
 : "${out:=bin/$cluster-results}"
-[[ ! -e $out/summary.json && ! -e $out/no-rules-1.jsonl ]] || fail "$out already has results"
-mkdir -p bin "$out"
+mkdir -p -- bin "$out"
+out=$(cd -- "$out" && pwd)
 work=$(mktemp -d "$PWD/bin/$cluster.XXXXXX")
 kubeconfig=$work/kubeconfig
 # Every call names the file. The variables are for what doesn't know the option.
@@ -93,11 +101,20 @@ kubectl=(kubectl --kubeconfig "$kubeconfig")
 source test/chart/debug.sh
 
 step=starting created=false
+# The user's terminal or pipe may be gone. A tool that can't write to it could stop before it
+# has done its work, so it writes to this script.
+captured() {
+  local text code=0
+  text=$("$@" 2>&1) || code=$?
+  [[ -z $text ]] || printf '%s\n' "$text"
+  return "$code"
+}
+
 delete_cluster() {
   local try
   # If "kind create" was interrupted, Docker may still be starting the container.
   for try in 1 2 3 4 5; do
-    kind delete cluster --name "$cluster" --kubeconfig "$kubeconfig" || true
+    captured kind delete cluster --name "$cluster" --kubeconfig "$kubeconfig" || true
     sleep 2
     [[ -n $(docker ps --all --quiet --filter "label=io.x-k8s.kind.cluster=$cluster") ]] || return 0
   done
@@ -105,19 +122,23 @@ delete_cluster() {
   return 1
 }
 
+# What this script and the client write to $out
+results() { find "$out" -maxdepth 1 -type f \( -name '*.jsonl' -o -name summary.json -o -name environment.json -o -name failure.log \) "$@"; }
+
 finish() {
   local code=$?
+  trap '' INT TERM HUP PIPE # a second Ctrl+C must not stop this, so it comes first
   trap - ERR EXIT
-  trap '' INT TERM HUP # a second Ctrl+C must not stop this
   set +e
   if ((code != 0)) && [[ $created == true && $interrupted == false ]]; then
     show_everything "$namespace" >"$out/failure.log" 2>&1
     echo "The state of the cluster is in $out/failure.log"
   fi
   # Also what a failed run leaves
-  if [[ $real == true ]] && grep -rqF -f <(printf '%s\n%s\n' "$jev_key" "$llm_key") "$out"; then
-    rm -rf "$out"
-    echo "An API key was in the results, so $out was deleted." >&2
+  if [[ $real == true ]] && results -exec cat {} + | grep -F -f <(printf '%s\n%s\n' "$jev_key" "$llm_key") >/dev/null; then
+    results -delete
+    rmdir -- "$out" 2>/dev/null # unless somebody else put something there
+    echo "An API key was in the results, so those in $out were deleted." >&2
     code=1
   fi
   if [[ $keep == true && $created == true ]]; then
@@ -134,7 +155,7 @@ EOF
     printf '\n=== Cleaning up\n'
     delete_cluster || code=1
     for image in "${images[@]}"; do
-      if [[ -n $(docker images --quiet "$image") ]]; then docker image rm "$image" >/dev/null; fi
+      if [[ -n $(docker images --quiet "$image") ]]; then captured docker image rm "$image"; fi
     done
     rm -rf "$work"
   fi
@@ -145,6 +166,8 @@ interrupted=false
 trap finish EXIT
 trap 'interrupted=true; exit 130' INT
 trap 'interrupted=true; exit 143' TERM HUP
+# For example in "evaluate-cluster.sh | tee log", where Ctrl+C also ends tee
+trap 'interrupted=true; exit 141' PIPE
 trap 'echo "line $LINENO failed: $BASH_COMMAND" >&2' ERR
 
 log "Building the evaluation"

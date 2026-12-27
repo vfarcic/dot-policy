@@ -21,10 +21,12 @@ package evaluation
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -61,6 +63,14 @@ func (r result) clean(t *testing.T) {
 // start runs the script. stop is optional and gets the process once a tool waits.
 func start(t *testing.T, stop func(*os.Process), environment []string, args ...string) result {
 	t.Helper()
+	var log bytes.Buffer
+	r := startWith(t, &log, stop, environment, args...)
+	r.log = log.String()
+	return r
+}
+
+func startWith(t *testing.T, log io.Writer, stop func(*os.Process), environment []string, args ...string) result {
+	t.Helper()
 	tools, r := t.TempDir(), result{state: t.TempDir(), out: filepath.Join(t.TempDir(), "results")}
 	tool, err := filepath.Abs("testdata/tool.sh")
 	if err != nil {
@@ -71,12 +81,15 @@ func start(t *testing.T, stop func(*os.Process), environment []string, args ...s
 			t.Fatal(err)
 		}
 	}
-	var log bytes.Buffer
-	command := exec.Command("../../hack/evaluate-cluster.sh", append(args, "--out", r.out)...)
+	if !slices.Contains(args, "--out") {
+		args = append(args, "--out", r.out)
+	}
+	command := exec.Command("../../hack/evaluate-cluster.sh", args...)
 	command.Env = append(os.Environ(), "PATH="+tools+":"+os.Getenv("PATH"), "STATE="+r.state,
-		"TYPESAFE_API_KEY=", "OPENAI_API_KEY=", "KUBECONFIG=/the/users/config")
+		"TYPESAFE_API_KEY=", "OPENAI_API_KEY=", "KUBECONFIG=/the/users/config",
+		"HELM_KUBEAPISERVER=https://the.users.server")
 	command.Env = append(command.Env, environment...)
-	command.Stdout, command.Stderr = &log, &log
+	command.Stdout, command.Stderr = log, log
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // to interrupt all of it, like a terminal
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
@@ -96,7 +109,6 @@ func start(t *testing.T, stop func(*os.Process), environment []string, args ...s
 	} else if err != nil {
 		t.Fatal(err)
 	}
-	r.log = log.String()
 	calls, _ := os.ReadFile(filepath.Join(r.state, "calls"))
 	r.calls = strings.Split(strings.TrimSpace(string(calls)), "\n")
 	if match := regexp.MustCompile(`dot-policy-eval-[0-9a-f]{8}`).FindString(string(calls)); match != "" {
@@ -133,6 +145,9 @@ func TestSucceeds(t *testing.T) {
 	}
 	if runs != 3 {
 		t.Errorf("%d runs", runs)
+	}
+	if r.exists("other-server") {
+		t.Error("Helm got a variable with another server")
 	}
 	if r.exists("got-keys") {
 		t.Error("a tool got the keys in its environment")
@@ -197,6 +212,68 @@ func TestInterrupted(t *testing.T) {
 			}
 			r.clean(t)
 		})
+	}
+}
+
+// TestReaderGone: "evaluate-cluster.sh | tee log" and Ctrl+C, which also ends tee, or "| head".
+func TestReaderGone(t *testing.T) {
+	for name, signal := range map[string]syscall.Signal{"interrupted": syscall.SIGINT, "only the reader": 0} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reader, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stop := func(p *os.Process) {
+				_ = writer.Close()
+				_ = reader.Close()
+				if signal != 0 {
+					_ = syscall.Kill(-p.Pid, signal)
+				}
+			}
+			r := startWith(t, writer, stop, []string{"WAIT_ON=^client preflight", "WAIT=1"}, "--scenarios", "six")
+			if r.code == 0 {
+				t.Error("exit code 0")
+			}
+			if !r.exists("waiting") {
+				t.Error("it didn't get to the step")
+			}
+			r.clean(t)
+		})
+	}
+}
+
+// TestOutWithFiles: the results never share a folder with anything else, because they are
+// deleted if a key is in them.
+func TestOutWithFiles(t *testing.T) {
+	t.Parallel()
+	out := t.TempDir()
+	mine := filepath.Join(out, ".env")
+	if err := os.WriteFile(mine, []byte(llmKey), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := start(t, nil, withKeys(), "--real-judges", "--scenarios", "six", "--out", out)
+	_, err := os.Stat(mine)
+	if err != nil || r.code == 0 || r.exists("cluster") || !strings.Contains(r.log, "isn't empty") {
+		t.Errorf("exit code %d, %v\n%s", r.code, err, r.log)
+	}
+}
+
+// TestOutGetsFiles: what appears in the folder during the run stays, even if it has a key.
+func TestOutGetsFiles(t *testing.T) {
+	t.Parallel()
+	out := t.TempDir()
+	mine := filepath.Join(out, "notes.txt")
+	write := func(*os.Process) {
+		if err := os.WriteFile(mine, []byte(llmKey), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	r := start(t, write, withKeys("RESULT=x"+llmKey, "WAIT_ON=^client preflight", "WAIT=1"),
+		"--real-judges", "--scenarios", "six", "--out", out)
+	left, err := os.ReadDir(out)
+	if err != nil || r.code == 0 || len(left) != 1 || left[0].Name() != "notes.txt" {
+		t.Errorf("exit code %d, left: %v, %v\n%s", r.code, left, err, r.log)
 	}
 }
 
