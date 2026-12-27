@@ -40,6 +40,8 @@ The numbers are slightly worse than before: one more violation was let through i
 - **Blocked once each:** a Deployment with `AWS_REGION: eu-west-1`, and a DynamoDB table as "reachable from the public internet".
 - 11 of 690 pairs did not get the same answer in all three runs, against six before.
 
+The later redesign of redaction, which edits strings in place, didn't change what the judges get for these manifests either, so the engine wasn't evaluated again.
+
 ## How far to trust this
 
 - Prompt 2 was written after seeing where prompt 1 failed on these manifests, and there is no separate set to test it on. It names no kind or field from the set, but its result is still optimistic. No further changes were tried.

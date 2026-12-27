@@ -7,7 +7,7 @@ Kubernetes policies written in plain English: a fast classifier (Jev) judges eac
 - `api/v1alpha1/`: the `Rule` kind. Validation and defaults are markers here; `config/crd/bases/` and `zz_generated.deepcopy.go` are generated from them.
 - `internal/match/`: decides whether a rule covers a resource. Pure Go, no cluster access. What it never covers is repeated in the CEL validation on `RuleMatch` in `api/v1alpha1/`; change them together.
 - `internal/judge/`: the engine that judges a manifest against its rules, without admission or cluster access. Adapters: `jev/` (decision model) and `openai/` (LLM). Raise an adapter's `promptVersion` whenever you change its prompt.
-- `internal/redact/`: removes secrets before anything is sent. `internal/crd/`: reads CRD schemas and picks the field descriptions the LLM gets.
+- `internal/redact/`: removes secrets before anything is sent. It only finds positions in text and never writes documents back; charge new work to its budget. `go test -fuzz` with `FuzzGenerated` or `FuzzText` checks the guarantees in the README: run it after a change. `internal/crd/`: reads CRD schemas and picks the field descriptions the LLM gets.
 - `cmd/main.go`: the manager. It has no controllers or webhooks yet, and doesn't use the engine.
 - `cmd/evaluate/`: judges the research manifests with live models. It makes paid calls: run it only when asked, with a low `-max-calls` first (README, "Evaluation").
 - `cmd/rule-test/`: the CLI that tests rules on example manifests (README, "Testing rules"). It isn't part of the image. Running it makes paid calls; its tests use fake judges. `examples/` holds its bundled example.

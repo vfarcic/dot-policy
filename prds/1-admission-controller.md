@@ -121,7 +121,7 @@ For the webhook slice:
 
 - **Decision model or LLM down:** admit, log it, count it in a metric, return an admission warning, and have audit recheck the resource. Never cache it as a pass. A rule can opt into blocking instead (`spec.onJudgeFailure: Block`; the default is `Admit`).
 - **dot-policy itself down:** admit by default (webhook `failurePolicy: Ignore`). Kubernetes sets this per webhook, so rules that opt into blocking need a separate webhook entry.
-- **The manifest is the cause** (too big to judge, for example): deny with a clear message. Admitting it would be a way around the rules.
+- **The manifest is the cause** (too big to judge, or too much work to redact): deny with a clear message. Admitting it would be a way around the rules.
 - **Too many manifests at once:** the engine limits simultaneous judgments. One that runs out of time while waiting is a judge failure like any other.
 
 For the webhook slice:
@@ -151,8 +151,10 @@ For the webhook slice:
 
 - Only resources that a rule covers are sent, without the last-applied annotation and the [parts Kubernetes maintains](#what-counts-as-a-change).
 - Values are redacted on a best-effort basis: known formats (private keys, AWS keys, JWTs, tokens with a known prefix), field names such as `password` or `token`, CRD fields with `format: password`, and paths users add. A `<redacted>` marker shows the judge that a value was there.
-- Only what looks like a secret is hidden, not what surrounds it. Otherwise a fake private-key header in a comment would hide content from the judges.
-- API keys and manifests go over https. Plain http with a key has to be allowed explicitly, for models inside the cluster.
+- Secrets are replaced where they are. YAML and JSON in strings are parsed to find them, but never written back, so only the markers add to their size.
+- Only what looks like a secret is hidden, not what surrounds it. Otherwise a fake private-key header in a comment would hide content from the judges. Keys are therefore recognized by their content, line by line.
+- All work on a manifest counts against one budget. When it is used up, the manifest is the cause: it is refused like one that is too big, and nothing is sent.
+- API keys go over https only. Plain http with a key has to be allowed explicitly, for models inside the cluster. Without a key, http is accepted, and manifests are sent unencrypted. The engine reports judges reached over http, and the manager has to warn about them at startup (work for the slice that adds the engine to it).
 - Redaction can't find every secret. Document that, and point users who can't accept it to self-hosted models.
 
 ## Evidence

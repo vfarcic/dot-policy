@@ -177,12 +177,12 @@ With `-output json`, the JSON has `result` (`passed`, `failed` or `incomplete`),
 | `Overturned` | The score was too low, but the LLM found no violation |
 | `Violated` | The LLM confirmed the violation |
 | `CouldNotJudge` | A judge failed. The verdict says which one and why; refusals (`Refused`) and answers that reached the token limit (`CutOff`) have their own reasons, because the manifest may have caused them. Never treated as a pass |
-| `ManifestTooBig` | The manifest is too big to judge: over 128 KiB by default, before or after redaction, or more than a model accepts |
+| `ManifestTooBig` | The manifest is too big to judge: over 128 KiB as YAML by default, before or after redaction, more than a model accepts, or built so that finding the secrets in it takes far too much work |
 | `RulesTooBig` | The rules that cover the manifest are together too big for one request. The manifest isn't the cause |
 
-Both judges are Go interfaces. The LLM adapter works with any OpenAI-compatible Chat Completions API that supports structured outputs, with a configurable URL and model. API keys come only from the environment: `TYPESAFE_API_KEY` and `OPENAI_API_KEY`. With a key set, an `http` URL is refused unless it is explicitly allowed, which is meant for models inside the cluster.
+Both judges are Go interfaces. The LLM adapter works with any OpenAI-compatible Chat Completions API that supports structured outputs, with a configurable URL and model. API keys come only from the environment: `TYPESAFE_API_KEY` and `OPENAI_API_KEY`. With a key set, an `http` URL is refused unless it is explicitly allowed (`-allow-http`), which is meant for models inside the cluster. Without a key, `http` is accepted, and manifests are then sent unencrypted. The engine reports judges reached over `http`, so that its caller can warn about them.
 
-At most 16 manifests are judged at the same time by default; the others wait. A judgment that doesn't finish within 25 seconds, including the wait, is a judge failure. A judge that answers with HTTP status 429 or 5xx is asked once more if there is time.
+At most 16 manifests are judged at the same time by default; the others wait. A judgment that doesn't finish within 25 seconds, including the wait, is a judge failure. Identical manifests share a judgment, but not its deadline: if it runs out of time, those who came later get another one. A judge that answers with HTTP status 429 or 5xx is asked once more if there is time.
 
 CRD authors are trusted: the LLM relies on the defaults that field descriptions document, so a false one ("always private") can get a violation overturned.
 
@@ -193,16 +193,26 @@ Manifests leave the cluster unless both models are self-hosted. A `Secret` is ne
 - what Kubernetes maintains (`managedFields`, `uid` and similar, and `status` where it is a subresource) and the last-applied annotation
 - values that look like secrets, replaced with `<redacted>`:
   - fields, environment variables, command-line flags and `name=value` text with names such as `password`, `token` or `apiKey`
-  - private keys, AWS keys, JWTs, bearer tokens, passwords in URLs, and tokens with a known prefix (GitHub, GitLab, Slack, Stripe and others), wherever they are
+  - private keys in PEM format, also in base64
+  - AWS keys, JWTs, bearer tokens, passwords in URLs, and tokens with a known prefix (GitHub, GitLab, Slack, Stripe and others)
   - CRD fields with `format: password`
   - the data of Secrets embedded in other manifests, or in strings that hold YAML or JSON
   - paths configured in addition
 
 Each result lists the paths of the redacted fields, without their values.
 
-YAML inside strings is parsed only while its aliases and indentation add less than 256 KiB per manifest. Beyond that, a string is searched for known formats and `name=value` text only.
+What redaction guarantees:
 
-**Redaction can't find every secret.** A password in a field called `note` is sent. If you can't accept that, use self-hosted models. It also works the other way: the judges can't see a value that is redacted, so whoever writes a manifest can hide a value from the rules by giving it a name like `token`.
+- **It is bounded.** All work on a manifest is counted against one budget. A manifest that uses it up is refused with `ManifestTooBig`, and nothing of it is sent.
+- **It replaces secrets where they are.** The rest of a string that holds YAML, JSON or a script stays as it was written.
+- **A private-key header hides nothing by itself.** After a `BEGIN` line, only what looks like the lines of a key is hidden, however the lines are separated: escaped line breaks, quotes, comment signs, lists or `echo` commands.
+
+What it doesn't guarantee:
+
+- **It can't find every secret.** A password in a field called `note` is sent, and so is a private key that is compressed, encoded in base64 twice or split over several fields. If you can't accept that, use self-hosted models.
+- The last line of a private key stays visible if it is under 20 characters and could be a name. The other lines are hidden. Conversely, random base64 of 40 characters or more shortly after a `BEGIN` line, such as a checksum, is hidden like a line of a key.
+- YAML and JSON inside strings are parsed four levels deep. Below that, and in text that isn't valid YAML, only known formats and `name=value` text are found.
+- It also works the other way: the judges can't see a value that is redacted, so whoever writes a manifest can hide a value from the rules by giving it a name like `token`.
 
 ### Verdict cache
 
@@ -221,6 +231,13 @@ Changing anything, even an annotation, gets a new judgment. Since answers vary s
 | `devbox run lint` | Checks that versions kept in several files agree (`hack/check-versions.sh`) and that `config/default` builds with Kustomize, then runs golangci-lint and actionlint. The first run builds golangci-lint with the plugins in `.custom-gcl.yml`, which takes longer |
 | `devbox run vulncheck` | govulncheck: known vulnerabilities in dependencies and the Go standard library that the code can reach. Needs network access |
 | `devbox run generate` | Regenerates the CRD and deepcopy code. Run it after changing `api/` and commit the result; CI fails if it is out of date |
+
+Redaction has fuzz tests. `devbox run test` runs only their fixed inputs and 300 generated manifests. After a change to `internal/redact`, run each for a few minutes:
+
+```sh
+devbox run -- go test ./internal/redact -run xxx -fuzz FuzzGenerated -fuzztime 3m -parallel 3
+devbox run -- go test ./internal/redact -run xxx -fuzz FuzzText -fuzztime 3m -parallel 3
+```
 
 ### Evaluation
 
