@@ -17,6 +17,7 @@ limitations under the License.
 package match
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -121,7 +122,7 @@ func TestExpandGroups(t *testing.T) {
 
 func TestIsKubernetes(t *testing.T) {
 	for username, want := range map[string]bool{
-		"system:kube-controller-manager":                            true,
+		controllerManager: true,
 		"system:serviceaccount:kube-system:replicaset-controller":   true,
 		"system:serviceaccount:default:replicaset-controller":       false,
 		"system:serviceaccount:kube-system:some-operator":           false,
@@ -136,5 +137,40 @@ func TestIsKubernetes(t *testing.T) {
 	if !IsCreatedWithoutOwner(schema.GroupResource{Resource: "serviceaccounts"}, "default") ||
 		IsCreatedWithoutOwner(schema.GroupResource{Resource: "serviceaccounts"}, "other") {
 		t.Error("wrong ServiceAccounts")
+	}
+}
+
+func TestCreatedFor(t *testing.T) {
+	const controllers, apps, replicaSet, podKind = "system:serviceaccount:kube-system:", "apps/v1", "ReplicaSet", "Pod"
+	claims := schema.GroupResource{Resource: "persistentvolumeclaims"}
+	pod := schema.GroupResource{Resource: pods}
+	statefulSets, replicaSets := schema.GroupResource{Group: appsGroup, Resource: "statefulsets"}, schema.GroupResource{Group: appsGroup, Resource: "replicasets"}
+	for name, tt := range map[string]struct {
+		username         string
+		created          schema.GroupResource
+		apiVersion, kind string
+		want             []schema.GroupResource
+	}{
+		"Pod of a ReplicaSet":              {controllers + "replicaset-controller", pod, apps, replicaSet, []schema.GroupResource{replicaSets}},
+		"claim of a StatefulSet":           {controllers + "statefulset-controller", claims, apps, "StatefulSet", []schema.GroupResource{statefulSets}},
+		"claim of a Pod":                   {controllers + "ephemeral-volume-controller", claims, "v1", podKind, []schema.GroupResource{pod}},
+		"crafted claim template":           {controllers + "statefulset-controller", claims, "v1", podKind, nil},
+		"another controller":               {controllers + "job-controller", pod, apps, replicaSet, nil},
+		"a controller that creates none":   {controllers + "node-controller", pod, apps, replicaSet, nil},
+		"one name for all, claim":          {controllerManager, claims, "v1", podKind, []schema.GroupResource{statefulSets, pod}},
+		"one name for all, Pod":            {controllerManager, pod, apps, replicaSet, []schema.GroupResource{replicaSets}},
+		"a kind that is never an owner":    {controllers + "replicaset-controller", pod, "example.com/v1", replicaSet, nil},
+		"a user":                           {"jane", pod, apps, replicaSet, nil},
+		"the same name in other namespace": {"system:serviceaccount:default:replicaset-controller", pod, apps, replicaSet, nil},
+	} {
+		object := &metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{APIVersion: tt.apiVersion, Kind: tt.kind, Name: "x", Controller: new(true)}}}
+		if got := CreatedFor(tt.username, tt.created, object); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: %v, want %v", name, got, tt.want)
+		}
+	}
+	for controller := range createdBy {
+		if !IsKubernetes(controllers + controller) {
+			t.Errorf("%s isn't a controller of Kubernetes", controller)
+		}
 	}
 }

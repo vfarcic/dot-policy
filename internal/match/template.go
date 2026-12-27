@@ -85,6 +85,19 @@ func PodFingerprint(podName string, spec map[string]any) ([sha256.Size]byte, err
 	return sha256.Sum256(data), err
 }
 
+// ClaimFingerprint is the same for the spec of a PersistentVolumeClaim and that of the
+// template it was created from, apart from what Kubernetes sets.
+func ClaimFingerprint(spec map[string]any) ([sha256.Size]byte, error) {
+	kept := map[string]any{}
+	for field, value := range spec {
+		if field != "volumeName" && (field != "volumeMode" || value != "Filesystem") {
+			kept[field] = value
+		}
+	}
+	data, err := json.Marshal(kept)
+	return sha256.Sum256(data), err
+}
+
 // isTokenVolume recognizes the volume that the API server adds to every Pod.
 func isTokenVolume(name string) bool { return strings.HasPrefix(name, "kube-api-access-") }
 

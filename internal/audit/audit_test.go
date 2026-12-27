@@ -739,7 +739,7 @@ func TestRoleCoversBuiltInKinds(t *testing.T) {
 
 func TestOwners(t *testing.T) {
 	f := newFixture(t)
-	labels := map[string]string{"app": "a"}
+	labels := map[string]string{appLabel: "a"}
 	template := corev1.PodTemplateSpec{
 		Labels: labels,
 		Spec:   corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: bad}}},

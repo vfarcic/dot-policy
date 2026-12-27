@@ -217,7 +217,7 @@ func (a *Auditor) audit(ctx context.Context, rules []*policyv1alpha1.Rule, start
 
 	r := &run{
 		Auditor: a, seals: seals{key}, rules: rules, exemptions: exemptions, started: started, kinds: kinds, namespaces: reports,
-		owners: &owners{lister: a.lister, kinds: kinds, known: map[schema.GroupResource]map[ownerID]podHash{}},
+		owners: &owners{lister: a.lister, kinds: kinds, known: map[schema.GroupResource]map[ownerID]podHash{}, claims: map[claimID]bool{}},
 		queue:  queue{limit: a.config.MaxJudgments}, waiting: waiting{},
 		kept: map[schema.GroupResource]bool{}, unreadable: map[schema.GroupResource]string{},
 		covered: map[string]int32{}, exempted: map[string]int32{}, pending: map[string]int32{},
@@ -525,7 +525,7 @@ func (r *run) covering(ctx context.Context, k served.Kind, object *unstructured.
 		// The owner is judged instead, by this rule.
 		if created && match.Covers(rule.Spec.Match, match.Resource{
 			Group: ownerResource.Group, Resource: ownerResource.Resource, Namespaced: true, Namespace: object.GetNamespace(),
-		}, r.config.ExcludedNamespaces) && r.owners.describes(ctx, ownerResource, reference, object) {
+		}, r.config.ExcludedNamespaces) && r.owners.describes(ctx, ownerResource, reference, k.Resource, object) {
 			continue
 		}
 		if e := match.Exemption(r.exemptions[object.GetNamespace()], rule.Name, resource, object.GetName(), r.started); e != nil {

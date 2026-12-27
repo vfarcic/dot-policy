@@ -32,6 +32,9 @@ const (
 	// APIServer is the name under which the API server writes its own objects, such as
 	// the default ClusterRoles. Nobody can act through it.
 	APIServer = "system:apiserver"
+	// controllerManager is the name of all controllers if they don't have service
+	// accounts of their own.
+	controllerManager = "system:kube-controller-manager"
 
 	// Groups with controllers of Kubernetes.
 	appsGroup  = "apps"
@@ -71,7 +74,7 @@ var kubernetesControllers = []string{
 // can be written by users.
 func KubernetesUsernames() []string {
 	names := make([]string, 0, len(kubernetesControllers)+3)
-	names = append(names, APIServer, "system:kube-controller-manager", "system:kube-scheduler")
+	names = append(names, APIServer, controllerManager, "system:kube-scheduler")
 	for _, controller := range kubernetesControllers {
 		names = append(names, "system:serviceaccount:"+systemNamespace+":"+controller)
 	}
@@ -151,23 +154,75 @@ var (
 
 // OwnerOf returns the owner that the object was created for by one of Kubernetes'
 // own controllers, as far as the object shows it. Users can write such a reference
-// too.
+// too: only CreatedFor, or a comparison with the owner, says whether it is true.
 func OwnerOf(r schema.GroupResource, object metav1.Object) (schema.GroupResource, metav1.OwnerReference, bool) {
+	o, reference := ownerOf(r, object)
+	if reference == nil {
+		return schema.GroupResource{}, metav1.OwnerReference{}, false
+	}
+	return o.groupResource(), *reference, true
+}
+
+func ownerOf(r schema.GroupResource, object metav1.Object) (owner, *metav1.OwnerReference) {
 	candidates := owners[r]
 	if len(candidates) == 0 {
-		return schema.GroupResource{}, metav1.OwnerReference{}, false
+		return owner{}, nil
 	}
 	reference := metav1.GetControllerOf(object)
 	if reference == nil {
-		return schema.GroupResource{}, metav1.OwnerReference{}, false
+		return owner{}, nil
 	}
 	gk := schema.FromAPIVersionAndKind(reference.APIVersion, reference.Kind).GroupKind()
 	for _, candidate := range candidates {
 		if candidate.kind == gk {
-			return candidate.groupResource(), *reference, true
+			return candidate, reference
 		}
 	}
-	return schema.GroupResource{}, metav1.OwnerReference{}, false
+	return owner{}, nil
+}
+
+// createdBy says for which owners a controller creates objects.
+var createdBy = map[string]owner{
+	"replicaset-controller":       replicaSetOwner,
+	"replication-controller":      replicationOwner,
+	"statefulset-controller":      statefulSetOwner,
+	"daemon-set-controller":       daemonSetOwner,
+	"job-controller":              jobOwner,
+	"cronjob-controller":          cronJobOwner,
+	"deployment-controller":       deploymentOwner,
+	"ephemeral-volume-controller": podOwner,
+	"resource-claim-controller":   podOwner,
+}
+
+// CreatedFor returns the kinds of owners that a Kubernetes controller, given by its
+// username, may have created the object for. There is more than one if it can't be told
+// which one it was. It returns none if the owner isn't known.
+//
+// The reference alone isn't enough: the StatefulSet controller copies the claim
+// templates with everything users wrote there, including owner references.
+func CreatedFor(username string, r schema.GroupResource, object metav1.Object) []schema.GroupResource {
+	named, reference := ownerOf(r, object)
+	if reference == nil {
+		return nil
+	}
+	if controller, ok := strings.CutPrefix(username, "system:serviceaccount:"+systemNamespace+":"); ok {
+		if createdBy[controller] != named {
+			return nil
+		}
+		return []schema.GroupResource{named.groupResource()}
+	}
+	if username != controllerManager {
+		return nil
+	}
+	if r != (schema.GroupResource{Resource: persistentVolumeClaims}) {
+		return []schema.GroupResource{named.groupResource()}
+	}
+	// All controllers share the name, so a reference in a claim may come from a template.
+	var possible []schema.GroupResource
+	for _, candidate := range owners[r] {
+		possible = append(possible, candidate.groupResource())
+	}
+	return possible
 }
 
 // What a cluster needs to start nodes and to repair dot-policy. A rule with

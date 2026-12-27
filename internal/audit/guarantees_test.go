@@ -30,6 +30,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -37,6 +38,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	policyv1alpha1 "github.com/vfarcic/dot-policy/api/v1alpha1"
@@ -48,6 +50,8 @@ import (
 
 // reportQuota is what a ResourceQuota limits to keep reports from being created.
 const reportQuota = "count/policyreports.wgpolicyk8s.io"
+
+const appLabel = "app"
 
 // report reads one of audit's reports.
 func (f *fixture) report(namespace, name string) *policyReport {
@@ -479,7 +483,7 @@ func TestFullReports(t *testing.T) {
 // TestPodsThatDiffer checks Pods that aren't what their owner says.
 func TestPodsThatDiffer(t *testing.T) {
 	f := newFixture(t)
-	labels := map[string]string{"app": "a"}
+	labels := map[string]string{appLabel: "a"}
 	spec := corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "good"}}}
 	replicaSet := &appsv1.ReplicaSet{Name: "owner", Namespace: f.namespace, Spec: appsv1.ReplicaSetSpec{
 		Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: corev1.PodTemplateSpec{Labels: labels, Spec: spec},
@@ -512,6 +516,83 @@ func TestPodsThatDiffer(t *testing.T) {
 	f.expect("r", 4, 3, 0, 0, policyv1alpha1.ReasonComplete)
 	results := f.results(f.namespace)
 	for _, name := range []string{"other-container r", "updated r", "debugged r"} {
+		if results[name].Result != resultFail {
+			t.Errorf("%s isn't reported", name)
+		}
+	}
+}
+
+// TestCraftedOwners checks objects that point at an owner that has nothing to do with
+// them. Users can write such references, also in the claim templates of a StatefulSet.
+func TestCraftedOwners(t *testing.T) {
+	f := newFixture(t)
+	labels := map[string]string{appLabel: "a"}
+	template := func(image string) corev1.PodTemplateSpec {
+		return corev1.PodTemplateSpec{Labels: labels, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: image}}}}
+	}
+	selector := &metav1.LabelSelector{MatchLabels: labels}
+	claim := func(size string) corev1.PersistentVolumeClaimSpec {
+		return corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(size)}},
+		}
+	}
+	owned := func(name string, owner client.Object, kind schema.GroupVersionKind) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Name: name, Namespace: f.namespace, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(owner, kind)}}
+	}
+
+	pod := &corev1.Pod{Name: "pod", Namespace: f.namespace, Spec: template("good").Spec}
+	pod.Spec.Volumes = []corev1.Volume{{Name: "data", Ephemeral: &corev1.EphemeralVolumeSource{
+		VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{Spec: claim("1Gi")},
+	}}}
+	f.create(pod)
+	set := &appsv1.StatefulSet{Name: "set", Namespace: f.namespace, Spec: appsv1.StatefulSetSpec{
+		Selector: selector, Template: template("good"),
+		VolumeClaimTemplates: []corev1.PersistentVolumeClaim{{Name: "disk", Spec: claim("2Gi")}},
+	}}
+	f.create(set)
+	deployment := &appsv1.Deployment{Name: "deployment", Namespace: f.namespace, Spec: appsv1.DeploymentSpec{Selector: selector, Template: template("good")}}
+	f.create(deployment)
+	cronJob := &batchv1.CronJob{Name: "cronjob", Namespace: f.namespace, Spec: batchv1.CronJobSpec{Schedule: "0 0 1 1 *", JobTemplate: batchv1.JobTemplateSpec{
+		Spec: batchv1.JobSpec{Template: template("good")},
+	}}}
+	cronJob.Spec.JobTemplate.Spec.Template.Spec.RestartPolicy = corev1.RestartPolicyNever
+	f.create(cronJob)
+
+	podKind, setKind := corev1.SchemeGroupVersion.WithKind("Pod"), appsv1.SchemeGroupVersion.WithKind("StatefulSet")
+	newClaim := func(name, size string, owner client.Object, kind schema.GroupVersionKind) {
+		c := &corev1.PersistentVolumeClaim{Spec: claim(size)}
+		c.ObjectMeta = owned(name, owner, kind)
+		f.create(c)
+	}
+	newClaim("pod-data", "1Gi", pod, podKind)
+	newClaim("pod-other", "1Gi", pod, podKind) // the Pod has no such volume
+	newClaim("disk-set-0", "2Gi", set, setKind)
+	newClaim("disk-set-1", "9Gi", set, setKind)
+	newClaim("other-set-0", "2Gi", set, setKind)
+	newClaim("disk-set-2", "2Gi", pod, podKind) // from a crafted template
+	replicaSet := func(name, image string, replicas int32) {
+		r := &appsv1.ReplicaSet{Spec: appsv1.ReplicaSetSpec{Replicas: &replicas, Selector: selector, Template: template(image)}}
+		r.ObjectMeta = owned(name, deployment, appsv1.SchemeGroupVersion.WithKind("Deployment"))
+		f.create(r)
+	}
+	replicaSet("current", "good", 1)
+	replicaSet("former", bad, 0)
+	replicaSet("crafted", bad, 1)
+	job := func(name, image string) {
+		j := &batchv1.Job{Spec: batchv1.JobSpec{Template: template(image)}}
+		j.Spec.Template.Spec.RestartPolicy = corev1.RestartPolicyNever
+		j.ObjectMeta = owned(name, cronJob, batchv1.SchemeGroupVersion.WithKind("CronJob"))
+		f.create(j)
+	}
+	job("scheduled", "good")
+	job("crafted-job", bad)
+
+	f.rule("r", "pods", "statefulsets", "persistentvolumeclaims", "deployments", "replicasets", "jobs", "cronjobs")
+	// The four owners, four of the claims, a ReplicaSet and a Job.
+	f.runAsking(10, "the owners and what they don't describe")
+	results := f.results(f.namespace)
+	for _, name := range []string{"crafted r", "crafted-job r"} {
 		if results[name].Result != resultFail {
 			t.Errorf("%s isn't reported", name)
 		}

@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -71,19 +72,22 @@ func (a *Auditor) neverAudited(rule *policyv1alpha1.Rule, kinds []served.Kind) [
 	return all
 }
 
-// owners knows which objects exist that Kubernetes creates others for. Owner
-// references can be written by users, so one that names no existing object counts
-// for nothing.
+// owners knows the objects that Kubernetes creates others for, and what it creates for
+// them. Users can write owner references, so a reference counts for nothing unless its
+// owner exists and the object is what Kubernetes would create for it.
 type owners struct {
 	lister lister
 	kinds  served.Kinds
-	// known has the owners of a kind, by hash because there can be very many. The value
-	// is what their Pods look like, or zero if they have none.
+	// known has the owners of a kind, by hash because there can be very many. The value is
+	// what the Pods of its template look like, or zero if it has none.
 	known map[schema.GroupResource]map[ownerID]podHash
+	// claims are those that owners have templates for.
+	claims map[claimID]bool
 }
 
 type (
 	ownerID [sha256.Size / 2]byte
+	claimID [sha256.Size / 2]byte
 	podHash [sha256.Size]byte
 )
 
@@ -92,25 +96,92 @@ func newOwnerID(namespace, name, uid string) ownerID {
 	return ownerID(sum[:len(ownerID{})])
 }
 
-// describes reports whether the owner exists and, for a Pod, whether it runs what the
-// owner says. Otherwise judging the owner says nothing about the object.
-func (o *owners) describes(ctx context.Context, r schema.GroupResource, reference metav1.OwnerReference,
-	object *unstructured.Unstructured) bool {
-	known, ok := o.known[r]
+func newClaimID(owner ownerID, name string, spec [sha256.Size]byte) claimID {
+	sum := sha256.Sum256(slices.Concat(owner[:], spec[:], []byte(name)))
+	return claimID(sum[:len(claimID{})])
+}
+
+// describes reports whether the owner exists and the object is what it describes.
+// Otherwise judging the owner says nothing about the object.
+func (o *owners) describes(ctx context.Context, owner schema.GroupResource, reference metav1.OwnerReference,
+	created schema.GroupResource, object *unstructured.Unstructured) bool {
+	known, ok := o.known[owner]
 	if !ok {
-		known = o.list(ctx, r)
-		o.known[r] = known
+		known = o.list(ctx, owner)
+		o.known[owner] = known
 	}
-	want, ok := known[newOwnerID(object.GetNamespace(), reference.Name, string(reference.UID))]
-	if !ok || want == (podHash{}) {
-		return ok
-	}
-	if object.GetKind() != "Pod" {
-		return true
+	id := newOwnerID(object.GetNamespace(), reference.Name, string(reference.UID))
+	want, ok := known[id]
+	if !ok {
+		return false
 	}
 	spec, _ := object.Object["spec"].(map[string]any)
-	got, err := match.PodFingerprint(object.GetName(), spec)
-	return err == nil && got == want
+	switch created.Resource {
+	case "pods":
+		got, err := match.PodFingerprint(object.GetName(), spec)
+		return err == nil && got == want
+	case "replicasets":
+		// Those of earlier versions of a Deployment differ from it, but have no Pods.
+		if replicas, ok, _ := unstructured.NestedInt64(spec, "replicas"); ok && replicas == 0 {
+			return true
+		}
+		return podsOf(spec) == want
+	case "jobs":
+		return podsOf(spec) == want
+	case "persistentvolumeclaims":
+		name := object.GetName()
+		if owner.Resource == "statefulsets" {
+			name = strings.TrimRight(name, "0123456789")
+		}
+		fingerprint, err := match.ClaimFingerprint(spec)
+		return err == nil && o.claims[newClaimID(id, name, fingerprint)]
+	case "resourceclaims":
+		return o.claims[newClaimID(id, object.GetName(), [sha256.Size]byte{})]
+	case "controllerrevisions":
+		return true // it only keeps an earlier template, which nothing uses unless its owner does
+	}
+	return false
+}
+
+// podsOf returns what the Pods of a template look like. It is never what an owner
+// describes if there is no template.
+func podsOf(spec map[string]any) podHash {
+	template, ok, err := unstructured.NestedMap(spec, "template", "spec")
+	if !ok || err != nil {
+		return podHash{1}
+	}
+	hash, err := match.PodFingerprint("", template)
+	if err != nil {
+		return podHash{1}
+	}
+	return hash
+}
+
+// ownerObject is what matters of the kinds that can be owners. Only one of the fields of
+// the spec is set, except for those of a StatefulSet.
+type ownerObject struct {
+	Metadata struct{ Namespace, Name, UID string }
+	Spec     struct {
+		Template    podTemplate
+		JobTemplate struct {
+			Spec struct{ Template podTemplate }
+		}
+		VolumeClaimTemplates []claimTemplate
+		Volumes              []struct {
+			Name      string
+			Ephemeral struct{ VolumeClaimTemplate claimTemplate }
+		}
+	}
+	Status struct {
+		ResourceClaimStatuses []struct{ ResourceClaimName string }
+	}
+}
+
+type podTemplate struct{ Spec json.RawMessage }
+
+type claimTemplate struct {
+	Metadata struct{ Name string }
+	Spec     json.RawMessage
 }
 
 // list reads all owners of a kind once.
@@ -121,19 +192,18 @@ func (o *owners) list(ctx context.Context, r schema.GroupResource) map[ownerID]p
 	}
 	known := map[ownerID]podHash{}
 	err := o.lister.each(ctx, kindPath(k, ""), nil, func(raw json.RawMessage) error {
-		var owner struct {
-			Metadata struct{ Namespace, Name, UID string }
-			Spec     struct {
-				Template struct{ Spec json.RawMessage }
-			}
-		}
+		var owner ownerObject
 		if err := json.Unmarshal(raw, &owner); err != nil {
 			return errors.New("an owner can't be read")
 		}
+		id := newOwnerID(owner.Metadata.Namespace, owner.Metadata.Name, owner.Metadata.UID)
 		var hash podHash
-		if len(owner.Spec.Template.Spec) > 0 {
+		for _, template := range []podTemplate{owner.Spec.Template, owner.Spec.JobTemplate.Spec.Template} {
+			if len(template.Spec) == 0 {
+				continue
+			}
 			var spec map[string]any
-			err := utiljson.Unmarshal(owner.Spec.Template.Spec, &spec)
+			err := utiljson.Unmarshal(template.Spec, &spec)
 			if err == nil {
 				hash, err = match.PodFingerprint("", spec)
 			}
@@ -141,12 +211,45 @@ func (o *owners) list(ctx context.Context, r schema.GroupResource) map[ownerID]p
 				return errors.New("an owner's template can't be read")
 			}
 		}
-		known[newOwnerID(owner.Metadata.Namespace, owner.Metadata.Name, owner.Metadata.UID)] = hash
-		return nil
+		known[id] = hash
+		return o.addClaims(id, owner)
 	})
 	if err != nil {
 		log.FromContext(ctx).Error(err, "Could not list owners, judging what was created for them", "resource", r.String())
 		return nil
 	}
 	return known
+}
+
+// addClaims remembers which claims Kubernetes creates for an owner.
+func (o *owners) addClaims(id ownerID, owner ownerObject) error {
+	add := func(name string, template claimTemplate) error {
+		var spec map[string]any
+		err := utiljson.Unmarshal(template.Spec, &spec)
+		var fingerprint [sha256.Size]byte
+		if err == nil {
+			fingerprint, err = match.ClaimFingerprint(spec)
+		}
+		if err != nil {
+			return errors.New("an owner's claim can't be read")
+		}
+		o.claims[newClaimID(id, name, fingerprint)] = true
+		return nil
+	}
+	for _, template := range owner.Spec.VolumeClaimTemplates {
+		if err := add(template.Metadata.Name+"-"+owner.Metadata.Name+"-", template); err != nil { // then comes a number
+			return err
+		}
+	}
+	for _, volume := range owner.Spec.Volumes {
+		if template := volume.Ephemeral.VolumeClaimTemplate; len(template.Spec) > 0 {
+			if err := add(owner.Metadata.Name+"-"+volume.Name, template); err != nil {
+				return err
+			}
+		}
+	}
+	for _, claim := range owner.Status.ResourceClaimStatuses {
+		o.claims[newClaimID(id, claim.ResourceClaimName, [sha256.Size]byte{})] = true
+	}
+	return nil
 }
