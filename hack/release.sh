@@ -7,11 +7,14 @@
 #   release.sh plan      prints "publish" and "version" for $GITHUB_OUTPUT, "image_digest"
 #                        if an earlier run left the image, and "chart_digest" if it even
 #                        left the chart
+#   release.sh check image|chart VERSION
+#                        fails if that version exists. Run it right before each push
 #   release.sh package VERSION IMAGE_DIGEST FOLDER
 #                        writes the chart for that image to the folder
 #
 # REGISTRY_USER and REGISTRY_PASSWORD are optional. HEAD is what gets published, and the
-# whole history has to be there.
+# whole history has to be there. FIRST_RELEASE=true confirms that nothing was published
+# yet: the registry gives the same answer for that as when it denies access.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -59,10 +62,16 @@ fetch() {
   esac
 }
 
-# versions REPOSITORY: the published versions, the highest last.
+# versions REPOSITORY: the published versions, the highest last. Fails if the registry
+# doesn't show them, except for a confirmed first release.
 versions() {
   local last="" page
-  while fetch "$1" "tags/list?n=1000${last:+&last=$last}"; do
+  while true; do
+    if ! fetch "$1" "tags/list?n=1000${last:+&last=$last}"; then
+      [[ -z $last && ${FIRST_RELEASE:-} == true ]] ||
+        fail "the registry denies access to $1, or it doesn't exist. If nothing was ever published, see README.md, \"Releases\""
+      break
+    fi
     page=$(jq -r '.tags // [] | .[]' "$work/body") || fail "the registry gave no list of tags"
     printf '%s\n' "$page"
     # The registry may put fewer in a page. It then says that there is another one.
@@ -90,15 +99,16 @@ highest() { printf '%s\n' "$@" | sort --version-sort | tail -n 1; }
 
 # bump VERSION SINCE: the next version, going by the commits that changed something
 # that is published. Until 1.0.0, breaking changes raise the minor version too: 1.0.0 is
-# a decision, made by changing the version in Chart.yaml.
+# a decision, made by changing the version in Chart.yaml. Only subjects count, because the
+# text of a message can quote the release notes of a dependency.
 bump() {
-  local major minor patch messages
+  local major minor patch subjects
   IFS=. read -r major minor patch <<<"$1"
-  messages=$(git log --full-history --no-merges --format=%B "$2..HEAD" -- "${paths[@]}")
+  subjects=$(git log --full-history --no-merges --format=%s "$2..HEAD" -- "${paths[@]}")
   # Here-strings, because grep -q would end a pipe early.
-  if grep -qE '^([a-z]+(\([^)]*\))?!: |BREAKING[ -]CHANGE: )' <<<"$messages"; then
+  if grep -qE '^[a-z]+(\([^)]*\))?!: ' <<<"$subjects"; then
     if ((major > 0)); then echo "$((major + 1)).0.0"; else echo "0.$((minor + 1)).0"; fi
-  elif grep -qE '^feat(\([^)]*\))?: ' <<<"$messages"; then
+  elif grep -qE '^feat(\([^)]*\))?: ' <<<"$subjects"; then
     echo "$major.$((minor + 1)).0"
   else
     echo "$major.$minor.$((patch + 1))"
@@ -106,16 +116,12 @@ bump() {
 }
 
 plan() {
-  local head floor latest since version found="" published images
+  local head floor latest since version found="" published images old commit
   head=$(git rev-parse HEAD)
   floor=$(sed -nE 's/^version: ([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' "$folder/Chart.yaml")
   [[ -n $floor ]] || fail "$folder/Chart.yaml has no version such as 1.2.3"
   published=$(versions "$chart")
-  if [[ -z $published ]]; then
-    # Starting again at the first version because of one wrong answer would be bad.
-    sleep "${CONFIRM_AFTER:-10}"
-    published=$(versions "$chart")
-  fi
+  [[ -n $published || ${FIRST_RELEASE:-} == true ]] || fail "the registry has no version of the chart"
   latest=$(tail -n 1 <<<"$published")
   if [[ -z $latest ]]; then
     version=$floor
@@ -126,14 +132,21 @@ plan() {
     if git merge-base --is-ancestor HEAD "$since"; then
       echo "This commit, or a later one, was published as $latest." >&2
       echo "publish=false"
-      if [[ $since == "$head" ]]; then
-        found=$(digest)
-        echo "version=$latest"
-        echo "chart_digest=$found"
-        revision "$image" "$latest" >/dev/null || fail "the image $latest can't be read"
-        found=$(digest)
-        echo "image_digest=$found"
-      fi
+      # A repeated run may still have to attest what it published, also if a later commit
+      # was released since. Versions older than this commit can't be from it.
+      while read -r old; do
+        commit=$(revision "$chart" "$old") || fail "the chart $old can't be read"
+        if [[ $commit == "$head" ]]; then
+          found=$(digest)
+          echo "version=$old"
+          echo "chart_digest=$found"
+          revision "$image" "$old" >/dev/null || fail "the image $old can't be read"
+          found=$(digest)
+          echo "image_digest=$found"
+          break
+        fi
+        ! git merge-base --is-ancestor "$commit" HEAD 2>/dev/null || break
+      done < <(sort --version-sort --reverse <<<"$published")
       return
     fi
     if git diff --quiet "$since" HEAD -- "${paths[@]}"; then
@@ -146,6 +159,7 @@ plan() {
   # A run that failed can have left an image without a chart. Another run for the same
   # commit uses it; any other one leaves it alone and takes the next version.
   images=$(versions "$image")
+  [[ -z $latest || -n $images ]] || fail "the registry has versions of the chart, but none of the image"
   while grep -qxF "$version" <<<"$images"; do
     found=$(revision "$image" "$version") || fail "the image $version can't be read"
     [[ $found != "$head" ]] || break
@@ -158,14 +172,30 @@ plan() {
   echo "image_digest=$found"
 }
 
+check() {
+  local repository version=$2 existing
+  case $1 in
+    image) repository=$image ;;
+    chart) repository=$chart ;;
+    *) fail "'$1' is neither image nor chart" ;;
+  esac
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "'$version' isn't a version"
+  existing=$(versions "$repository")
+  if grep -qxF "$version" <<<"$existing" || fetch "$repository" "manifests/$version"; then
+    fail "$repository $version exists already, and published versions are never overwritten"
+  fi
+}
+
 package() {
   local version=$1 digest=$2 target=$3
   [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "'$version' isn't a version"
   [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail "'$digest' isn't a digest"
   cp -r "$folder" "$work/dot-policy"
-  DIGEST=$digest REVISION=$(git rev-parse HEAD) yq --inplace '
-    .annotations["policy.devopstoolkit.ai/image-digest"] = strenv(DIGEST) |
-    .annotations["'"$revision_annotation"'"] = strenv(REVISION)' "$work/dot-policy/Chart.yaml"
+  # Without yq, which the publishing job would have to install.
+  [[ $(grep -cx 'annotations: {}' "$work/dot-policy/Chart.yaml") == 1 ]] ||
+    fail "$folder/Chart.yaml needs the line 'annotations: {}'"
+  sed -i "s|^annotations: {}\$|annotations: {policy.devopstoolkit.ai/image-digest: \"$digest\", $revision_annotation: \"$(git rev-parse HEAD)\"}|" \
+    "$work/dot-policy/Chart.yaml"
   helm package "$work/dot-policy" --version "$version" --app-version "$version" --destination "$target"
 }
 
@@ -173,6 +203,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 case ${1:-} in
   plan) plan ;;
+  check) check "$2" "$3" ;;
   package) package "$2" "$3" "$4" ;;
-  *) fail "usage: release.sh plan | package VERSION IMAGE_DIGEST FOLDER" ;;
+  *) fail "usage: release.sh plan | check image|chart VERSION | package VERSION IMAGE_DIGEST FOLDER" ;;
 esac

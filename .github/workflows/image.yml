@@ -21,6 +21,12 @@ jobs:
       - name: Build the image
         run: make docker-build IMG=dot-policy:ci
 
+      # Only publish.yml uses it, which doesn't run for pull requests.
+      - name: Check the installation of Helm for publishing
+        run: |
+          hack/install-helm.sh "$RUNNER_TEMP/helm"
+          "$RUNNER_TEMP/helm/helm" version
+
       # The tests start the manager itself. This checks that it runs on the base image.
       - name: Check that the image starts
         run: docker run --rm --read-only dot-policy:ci --help

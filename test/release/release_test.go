@@ -19,6 +19,7 @@ package release
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,6 +28,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 )
 
 const (
@@ -41,6 +44,7 @@ const (
 // which denies access to what doesn't exist, and lists two tags at a time.
 type registry struct {
 	tags   map[string]map[string]string
+	denied []string // repositories that can't be read
 	broken bool
 }
 
@@ -52,7 +56,8 @@ func (g *registry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if user, password, _ := r.BasicAuth(); r.URL.Path == "/token" {
 		repository := strings.Split(r.URL.Query().Get("scope"), ":")[1]
-		if g.tags[repository] == nil || user != "somebody" || password != "password" {
+		if g.tags[repository] == nil || slices.Contains(g.denied, repository) ||
+			user != "somebody" || password != "password" {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -101,6 +106,7 @@ type repository struct {
 	dir      string
 	registry *registry
 	url      string
+	first    bool // FIRST_RELEASE
 }
 
 func start(t *testing.T) *repository {
@@ -176,7 +182,8 @@ func (r *repository) script(arguments ...string) (string, error) {
 	command := exec.Command(filepath.Join(r.dir, "hack/release.sh"), arguments...)
 	command.Dir = r.dir
 	command.Env = append(os.Environ(), "RELEASE_REGISTRY="+r.url, "RELEASE_IMAGE="+image, "RELEASE_CHART="+chart,
-		"REGISTRY_USER=somebody", "REGISTRY_PASSWORD=password", "CONFIRM_AFTER=0")
+		"REGISTRY_USER=somebody", "REGISTRY_PASSWORD=password",
+		fmt.Sprintf("FIRST_RELEASE=%t", r.first))
 	command.Stderr = r.Output()
 	output, err := command.Output()
 	return string(output), err
@@ -186,6 +193,20 @@ func (r *repository) expect(want string) {
 	r.Helper()
 	if got, err := r.script("plan"); err != nil || got != want {
 		r.Errorf("%v\n%swant\n%s", err, got, want)
+	}
+}
+
+func (r *repository) succeeds(arguments ...string) {
+	r.Helper()
+	if output, err := r.script(arguments...); err != nil {
+		r.Errorf("%v: %v\n%s", arguments, err, output)
+	}
+}
+
+func (r *repository) fails(why string, arguments ...string) {
+	r.Helper()
+	if output, err := r.script(arguments...); err == nil {
+		r.Errorf("%s: %v succeeds\n%s", why, arguments, output)
 	}
 }
 
@@ -204,7 +225,7 @@ func TestVersions(t *testing.T) {
 		{"a breaking change before 1.0.0", before, "fix!: remove x", apiFile, version("0.5.0")},
 		{"a feature after 1.0.0", after, "feat: add x", "charts/dot-policy/values.yaml", version("1.5.0")},
 		{"a breaking change after 1.0.0", after, "feat(api)!: remove x", apiFile, version("2.0.0")},
-		{"a breaking change in the text", after, "fix: x\n\nBREAKING CHANGE: y", apiFile, version("2.0.0")},
+		{"release notes in the text", after, "chore(deps): x\n\nfeat!: y\nBREAKING CHANGE: z", "go.mod", version("1.4.3")},
 		{"a message without a type", "0.4.9", "featuring: x `touch y` $(touch y)", "Dockerfile", version("0.4.10")},
 		{"documentation", before, "feat!: x", "README.md", nothing},
 		{"documentation of the chart", before, "docs: x", "charts/dot-policy/README.md", nothing},
@@ -232,6 +253,8 @@ func TestRuns(t *testing.T) {
 	t.Parallel()
 	r := start(t)
 	first := r.git("rev-parse", "HEAD")
+	r.fails("an unconfirmed first release", "plan")
+	r.first = true
 	r.expect(version("0.1.0")) // from Chart.yaml
 
 	// The run failed after the image.
@@ -241,6 +264,7 @@ func TestRuns(t *testing.T) {
 	second := r.commit("fix: x", "cmd/main.go")
 	r.expect(version("0.1.1"))
 	r.publish("0.1.1", second, image, chart)
+	r.first = false
 	// Repeated after everything was published: only what comes after the chart is done.
 	r.expect("publish=false\nversion=0.1.1\nchart_digest=" + chartDigest + "\nimage_digest=" + imageDigest + "\n")
 
@@ -249,8 +273,11 @@ func TestRuns(t *testing.T) {
 	r.commit("docs: z", "README.md")
 	r.expect(version("0.2.0"))
 	r.publish("0.2.0", r.git("rev-parse", "HEAD"), image, chart)
-	// The run of an older commit is repeated.
+	// The run of an older commit is repeated, because attesting failed.
 	r.git("checkout", "--quiet", second)
+	r.expect("publish=false\nversion=0.1.1\nchart_digest=" + chartDigest + "\nimage_digest=" + imageDigest + "\n")
+	// Another one waited until a newer commit was published.
+	r.git("checkout", "--quiet", "main~1")
 	r.expect(nothing)
 	r.git("checkout", "--quiet", "main")
 
@@ -276,9 +303,115 @@ func TestRuns(t *testing.T) {
 		"a broken registry": func() { r.registry.broken = true },
 	} {
 		change()
-		if output, err := r.script("plan"); err == nil {
-			t.Errorf("%s: %s", name, output)
+		r.fails(name, "plan")
+	}
+}
+
+// TestDenied: what can't be read isn't the same as what doesn't exist.
+func TestDenied(t *testing.T) {
+	t.Parallel()
+	r := start(t)
+	r.publish("0.1.0", r.git("rev-parse", "HEAD"), image, chart)
+	r.commit("fix: x", "cmd/main.go")
+	for _, denied := range [][]string{{image, chart}, {chart}, {image}} {
+		r.registry.denied = denied
+		r.fails(fmt.Sprintf("no access to %v", denied), "plan")
+	}
+	// Whoever confirms a first release by mistake still gets no wrong version.
+	r.first = true
+	r.fails("no access to the image", "plan")
+	r.registry.denied = nil
+	r.expect(version("0.1.1"))
+}
+
+func TestCheck(t *testing.T) {
+	t.Parallel()
+	r := start(t)
+	r.fails("a first release that nobody confirmed", "check", "image", "0.1.0")
+	r.first = true
+	r.succeeds("check", "image", "0.1.0")
+	r.publish("0.1.0", "x", image)
+	r.succeeds("check", "chart", "0.1.0")
+	r.fails("an image that exists", "check", "image", "0.1.0")
+	r.first = false
+	r.publish("0.1.0", "x", chart)
+	r.fails("a chart that exists", "check", "chart", "0.1.0")
+	r.succeeds("check", "image", "0.1.1")
+	r.succeeds("check", "chart", "0.1.1")
+	r.registry.denied = []string{chart}
+	r.fails("a registry that denies access", "check", "chart", "0.1.1")
+	r.registry.broken = true
+	r.fails("a broken registry", "check", "image", "0.1.1")
+}
+
+// TestWorkflow: the job that may write packages runs nothing that isn't pinned, and
+// checks before it pushes.
+func TestWorkflow(t *testing.T) {
+	t.Parallel()
+	content, err := os.ReadFile("../../.github/workflows/publish.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Concurrency map[string]string
+			Permissions map[string]string
+			Steps       []struct{ Uses, Run string }
 		}
+	}
+	if err := yaml.Unmarshal(content, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	for name, job := range workflow.Jobs {
+		for permission, access := range job.Permissions {
+			if access == "write" && name != "publish" {
+				t.Errorf("%s may write %s", name, permission)
+			}
+		}
+	}
+	publish := workflow.Jobs["publish"]
+	if publish.Concurrency["queue"] != "max" {
+		t.Error("a waiting run can be cancelled")
+	}
+	pushes := 0
+	for _, step := range publish.Steps {
+		if strings.HasPrefix(step.Uses, "./") || strings.Contains(step.Run, "devbox ") {
+			t.Errorf("the publishing job uses %q %q", step.Uses, step.Run)
+		}
+		for push, check := range map[string]string{
+			"--push": `release.sh check image "$VERSION"`, "helm push": `release.sh check chart "$VERSION"`,
+		} {
+			before, _, ok := strings.Cut(step.Run, push)
+			if !ok {
+				continue
+			}
+			pushes++
+			if !strings.Contains(before, check) {
+				t.Errorf("no %s before %s", check, push)
+			}
+		}
+	}
+	if pushes != 2 {
+		t.Errorf("found %d pushes", pushes)
+	}
+}
+
+// TestInstallHelm: CI installs the real one.
+func TestInstallHelm(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("something else"))
+	}))
+	t.Cleanup(server.Close)
+	target := t.TempDir()
+	command := exec.Command("../../hack/install-helm.sh", target)
+	command.Env = append(os.Environ(), "HELM_DOWNLOADS="+server.URL)
+	output, err := command.CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "checksum") {
+		t.Errorf("a download with another checksum: %v\n%s", err, output)
+	}
+	if files, err := os.ReadDir(target); err != nil || len(files) > 0 {
+		t.Errorf("%v, installed %v", err, files)
 	}
 }
 
