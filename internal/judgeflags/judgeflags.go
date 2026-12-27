@@ -24,8 +24,9 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/netip"
 	"os"
-	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -64,15 +65,20 @@ func FromEnvironment(flags *flag.FlagSet) error {
 	return errors.Join(errs...)
 }
 
-// serviceAddress is what Kubernetes writes into <SERVICE>_PORT.
-var serviceAddress = regexp.MustCompile(`^(tcp|udp|sctp)://`)
-
 // isServiceLink reports whether Kubernetes set the variable. It tells containers about the
 // Services in their namespace, so with the Service dot-policy-webhook they have
 // DOT_POLICY_WEBHOOK_PORT=tcp://10.0.0.1:443. No flag may end in the other names it uses,
 // such as -service-port or -service-host: their values look like what users write.
+//
+// The whole value has to be a protocol, an IP address and a port. Anything else is a
+// mistake of the user, who should hear about it.
 func isServiceLink(name, value string) bool {
-	return strings.HasSuffix(name, "_PORT") && serviceAddress.MatchString(value)
+	protocol, address, _ := strings.Cut(value, "://")
+	if !strings.HasSuffix(name, "_PORT") || !slices.Contains([]string{"tcp", "udp", "sctp"}, protocol) {
+		return false
+	}
+	_, err := netip.ParseAddrPort(address)
+	return err == nil
 }
 
 // Register adds the flags of a tool that runs once. maxCalls is the default limit on

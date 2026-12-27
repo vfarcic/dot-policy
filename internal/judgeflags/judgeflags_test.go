@@ -128,19 +128,27 @@ func TestServiceLinks(t *testing.T) {
 	flags := flag.NewFlagSet("", flag.ContinueOnError)
 	port := flags.Int("webhook-port", 9443, "")
 	const name = "DOT_POLICY_WEBHOOK_PORT"
-	for _, protocol := range []string{"tcp", "udp", "sctp"} {
-		t.Setenv(name, protocol+"://10.96.0.7:443")
+	for _, value := range []string{
+		"tcp://10.96.0.7:443", "udp://10.96.0.7:443", "sctp://10.96.0.7:443", "tcp://[fd00::7]:443",
+	} {
+		t.Setenv(name, value)
 		if err := FromEnvironment(flags); err != nil || *port != 9443 {
-			t.Errorf("%s: port = %d, err = %v", protocol, *port, err)
+			t.Errorf("%s: port = %d, err = %v", value, *port, err)
 		}
 	}
 	t.Setenv(name, "9444")
 	if err := FromEnvironment(flags); err != nil || *port != 9444 {
 		t.Errorf("port = %d, err = %v", *port, err)
 	}
-	t.Setenv(name, "https")
-	if err := FromEnvironment(flags); err == nil {
-		t.Error("another value that isn't a port is ignored")
+	for _, value := range []string{
+		"https", "tcp://", "tcp://9444", "tcp://10.96.0.7", "tcp://10.96.0.7:", "tcp://:443", "tcp://10.96.0.7:x",
+		"tcp://10.96.0.7:443/x", "tcp://10.96.0.7:443 9444", "x tcp://10.96.0.7:443", "http://10.96.0.7:443",
+		"10.96.0.7:443", "tcp://fd00::7:443",
+	} {
+		t.Setenv(name, value)
+		if err := FromEnvironment(flags); err == nil {
+			t.Errorf("%q is ignored", value)
+		}
 	}
 }
 

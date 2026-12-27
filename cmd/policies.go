@@ -85,7 +85,8 @@ func (o *policyOptions) register(flags *flag.FlagSet) {
 	o.audit.Register(flags)
 	o.webhook.Register(flags)
 	flags.StringVar(&o.namespace, "namespace", ownNamespace(),
-		"namespace the manager runs in, for the webhook and the Secret in which audit keeps its state")
+		"namespace the manager runs in, for the webhook, the Secret in which audit keeps its state and the lease "+
+			"of the leader election")
 	flags.StringVar(&o.excludedNamespaces, "excluded-namespaces",
 		strings.Join(match.DefaultExcludedNamespaces(ownNamespace()), ","),
 		"comma-separated namespaces that no rule covers, with * for any characters. It replaces the default list, "+
