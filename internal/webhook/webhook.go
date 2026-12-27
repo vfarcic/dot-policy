@@ -101,7 +101,7 @@ func (c *Config) Register(flags *flag.FlagSet) {
 		flags.IntVar(&share.limits.Concurrency, "admission-concurrency-per-"+share.name, share.defaults.Concurrency,
 			"manifests of "+share.whom+" that are judged at the same time; others wait")
 		flags.Float64Var(&share.limits.Rate, "admission-rate-per-"+share.name, share.defaults.Rate,
-			"judgments per second for "+share.whom+" once the burst is used up; with less than 0.05, new manifests then aren't judged")
+			"judgments per second for "+share.whom+" once the burst is used up; with 0.1 or less, new manifests then aren't judged")
 		flags.IntVar(&share.limits.Burst, "admission-burst-per-"+share.name, share.defaults.Burst,
 			"judgments that "+share.whom+" can cause at once")
 	}
