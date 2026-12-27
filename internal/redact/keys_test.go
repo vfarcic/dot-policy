@@ -152,20 +152,20 @@ func TestGeneratedKeys(t *testing.T) {
 		for kind, key := range generatedKeys(t) {
 			for layout, format := range layouts {
 				text := format(key)
-				const before, after = "region: eu-west-1\n", "\npublicRead: true\nzone: eu-west-1b\n"
+				const before, after = "region: eu-west-1\n", "\n" + publicField + ": true\nzone: eu-west-1b\n"
 				for wrapping, wrapper := range map[string]func(string) any{
 					"in text": func(s string) any { return before + s + after },
 					"in embedded YAML": func(s string) any {
 						return before + "script: |\n  " + strings.ReplaceAll(s, "\n", "\n  ") + after
 					},
 					"in embedded JSON": func(s string) any {
-						encoded, _ := json.Marshal(map[string]any{regionField: visible, "x": s, "zone": "eu-west-1b publicRead"})
+						encoded, _ := json.Marshal(map[string]any{regionField: visible, "x": s, "zone": "eu-west-1b " + publicField})
 						return string(encoded)
 					},
 				} {
-					obj := map[string]any{regionField: "x", "text": wrapper(text)}
+					obj := map[string]any{regionField: "x", textField: wrapper(text)}
 					redacted(t, obj, nil)
-					got := obj["text"].(string)
+					got := obj[textField].(string)
 					for _, part := range keyParts(key, text) {
 						if layout == "wrapped inside" && strings.HasPrefix(text, part) {
 							continue // what precedes the key
@@ -174,7 +174,7 @@ func TestGeneratedKeys(t *testing.T) {
 							t.Fatalf("%s, %s, %s: %q is left in\n%s", kind, layout, wrapping, part, got)
 						}
 					}
-					for _, content := range []string{regionField, visible, "zone", "eu-west-1b", "publicRead"} {
+					for _, content := range []string{regionField, visible, "zone", "eu-west-1b", publicField} {
 						if !strings.Contains(got, content) {
 							t.Fatalf("%s, %s, %s: %q is hidden in\n%s", kind, layout, wrapping, content, got)
 						}
@@ -245,12 +245,12 @@ func TestKeysDoNotHidePunctuation(t *testing.T) {
 				inJSON := fmt.Sprintf(`{"verbs": ["%s", %s, "%s", %s, "%s"]}`, lines[0], quoted, lines[1], quoted, lines[2])
 				inYAML := fmt.Sprintf("verbs:\n- \"%s\"\n- %s\n- \"%s\"\n- %s\n- \"%s\"\n", lines[0], quoted, lines[1], quoted, lines[2])
 				inText := strings.Join([]string{lines[0], between, lines[1], between, lines[2]}, "\n")
-				obj := map[string]any{"list": list, "json": inJSON, "yaml": inYAML, docField: inText}
+				obj := map[string]any{"list": list, jsonField: inJSON, "yaml": inYAML, docField: inText}
 				redacted(t, obj, nil)
 				if list[1] != between || list[3] != between {
 					t.Errorf("%s, %s, list: %q is hidden in %q", kind, name, between, list)
 				}
-				for _, field := range []string{"json", "yaml"} {
+				for _, field := range []string{jsonField, "yaml"} {
 					var got struct{ Verbs []string }
 					if err := yaml.Unmarshal([]byte(obj[field].(string)), &got); err != nil {
 						t.Fatal(err)
@@ -295,7 +295,7 @@ func craftedKey(t *testing.T, word string) []any {
 		t.Fatal(err)
 	}
 	for size := 60; size < 200; size++ {
-		inverse := make([]byte, size)
+		inverse := make([]byte, size, size+len(ending))
 		if _, err := rand.Read(inverse); err != nil {
 			t.Fatal(err)
 		}
@@ -330,13 +330,13 @@ func craftedKey(t *testing.T, word string) []any {
 }
 
 func TestCraftedKeysHideNoWord(t *testing.T) {
-	for _, word := range []string{"secrets", "privileged", "escalate", "true", "get", "publicRead"} {
+	for _, word := range []string{"secrets", "privileged", "escalate", "true", "get", publicField} {
 		list := append(craftedKey(t, word), "pods")
 		var text string
 		for _, line := range list {
 			text += line.(string) + "\n"
 		}
-		obj := map[string]any{"resources": list, "text": text, "json": jsonText(text)}
+		obj := map[string]any{"resources": list, textField: text, "json": jsonText(text)}
 		redacted(t, obj, nil)
 		if list[1] != Marker || list[len(list)-2] != word {
 			t.Errorf("%s: got %v", word, list)
@@ -400,7 +400,7 @@ func TestKeysHideNothingElse(t *testing.T) {
 					}
 					obj := map[string]any{"text": fmt.Sprintf(format, above, visible, below)}
 					redacted(t, obj, nil)
-					if got := obj["text"].(string); !strings.Contains(got, visible) {
+					if got := obj[textField].(string); !strings.Contains(got, visible) {
 						t.Errorf("%s, %s, %s: %q is hidden in\n%s", kind, name, layout, visible, got)
 					}
 				}

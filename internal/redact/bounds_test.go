@@ -37,6 +37,9 @@ const (
 	docField      = "doc"
 	regionField   = "region"
 	passwordField = "password"
+	publicField   = "publicRead"
+	textField     = "text"
+	jsonField     = "json"
 )
 
 // jsonText is a string in quotes.
