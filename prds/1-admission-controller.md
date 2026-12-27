@@ -37,6 +37,11 @@ Kyverno and Alertmanager stay. They handle rules that can be spelled out exactly
 | API group `policy.devopstoolkit.ai`; rules are cluster-scoped, exemptions namespaced | Rules are platform guardrails; RBAC limits who can create exemptions |
 | Decision model and LLM are both pluggable | Users pick any model, including self-hosted ones. Jev and gpt-6-luna are what we test with |
 | Judges that are down admit | Jev alone blocked 5/47 clean manifests, so a rejection counts only once the LLM confirms it |
+| A Helm chart is the main way to install dot-policy: CRDs, manager, permissions, webhook service and certificates | One chart sets everything up. The manager still generates the webhook configuration from the rules, and API keys come from an existing `Secret`, never from chart values |
+| dot-policy creates and renews its own webhook certificates; cert-manager is optional | The chart works without anything else installed |
+| CI on `main` publishes the image and the chart to `ghcr.io` when a merge changes either. They share one version, taken from the commit messages (`fix:`, `feat:`) | Merges that only change docs publish nothing |
+| CI on PRs validates both and publishes nothing: it lints and renders the chart and installs it in a temporary KinD cluster on the CI runner | A broken chart is caught before it is merged |
+| Each published chart defaults to the image version published with it, never `latest`; users can override it | Installing a given chart version always runs the same dot-policy version |
 
 ### Rule scope
 
@@ -211,6 +216,7 @@ A simulation on 2026-12-26: 6 plain-English rules, 115 manifests valid against r
 - [ ] Audit mode: existing resources checked against rules, violations reported with explanations
 - [ ] Rule-testing workflow: example manifests per rule, run before a rule is enabled
 - [ ] Validating webhook in enforce mode, with exemptions, timeouts and failure policy
+- [ ] Helm chart that sets everything up, validated by CI on PRs and published with the image to `ghcr.io` by CI on `main`
 - [ ] Evaluation on a real cluster: wrong-block and miss rates with tens of rules, some written by others
 - [ ] Tests passing for the engine and the webhook
 - [ ] Documentation: installing, writing rules, reading verdicts, exemptions
