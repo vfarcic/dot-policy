@@ -13,7 +13,7 @@ dot-policy judges what a manifest means:
 1. A fast, cheap classifier ([Jev](https://typesafe.ai)) scores each manifest against the rules that cover it. A high score passes.
 2. A low score goes to an LLM, which confirms the violation and explains it, or overturns it as a false positive.
 
-It does that in two places. **Audit** reports violations of resources that already exist and blocks nothing. **Admission** rejects new violations, but only of rules that you switch to `mode: Enforce`.
+It does that in two places. **Audit** reports violations of resources that already exist and blocks nothing. **Admission** judges changes: it warns about new violations, and rejects those of rules that you switch to `mode: Enforce`.
 
 **It is a guardrail, not a guarantee.** Models make mistakes, see [How often it is wrong](#how-often-it-is-wrong). Rules that can be written exactly belong in Kyverno, which dot-policy doesn't replace.
 
@@ -44,7 +44,7 @@ helm install dot-policy oci://ghcr.io/vfarcic/charts/dot-policy \
 
 Leave out `policyReports.installCRDs=true` if Kyverno or another tool installs the CRDs of policy reports, now or later. More in [Installing](docs/installing.md).
 
-**2. Create a rule.** This one covers Services and Ingresses. It only reports, because `mode` is `Audit` by default:
+**2. Create a rule.** This one covers Services and Ingresses. It only reports and warns, because `mode` is `Audit` by default:
 
 ```yaml
 apiVersion: policy.devopstoolkit.ai/v1alpha1
@@ -210,7 +210,7 @@ Manifests that a rule covers are sent to the classifier, and to the LLM if the s
 A manifest costs one request to the classifier, and one to the LLM if the score is low. In our evaluation, at list prices of December 2026, that was about $0.00004 and $0.0004.
 
 - **Audit** judges at most 5,000 resources a day by default, for $0.20 to $2.20 a day with small manifests. In a cluster with 20,000 covered resources, the first round takes four days. Results are remembered, but changing the text of a rule judges everything it covers again.
-- **Admission** has limits per user, but no total. By our estimate, somebody who uses up theirs all day can cost you about $150 with small manifests and $2,000 with the largest, and more [through service accounts](docs/admission.md#what-it-can-cost). Only `Enforce` rules cost anything there.
+- **Admission** has limits per user, but no total. By our estimate, somebody who uses up theirs all day can cost you about $150 with small manifests and $2,000 with the largest, and more [through service accounts](docs/admission.md#what-it-can-cost). Rules in `Audit` mode cost something there too, because they [warn](docs/admission.md#warnings-from-rules-in-audit-mode).
 
 So set a spending limit with the providers, and an alert well below it. More in [Cost](docs/audit.md#cost).
 
@@ -220,7 +220,7 @@ So set a spending limit with the providers, and an alert well below it. More in 
 - Rules can't use the date, other objects or the state of the cluster.
 - Judges don't see redacted values, so an author can hide one from the rules, for example by naming it `token`. See [what redaction doesn't guarantee](docs/judging.md#what-is-sent-to-the-judges).
 - Manifests of more than 128 KiB aren't judged. They are admitted with a warning, unless a rule says `onJudgeFailure: Block`, and audit reports them as not judged.
-- A changed resource is noticed by the next audit, up to an hour later, unless an enforced rule covers it.
+- A changed resource is noticed by the next audit, up to an hour later, unless an enforced rule covers it. `kubectl` shows a warning at once, but other tools may not.
 - Whoever can reach the webhook's port can cause paid calls, see [Who can reach the webhook](docs/admission.md#who-can-reach-the-webhook).
 - One cluster can have one dot-policy.
 

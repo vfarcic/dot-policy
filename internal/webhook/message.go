@@ -98,6 +98,9 @@ func withoutRules(path string, c cause) decision {
 		return d
 	}
 	d := admit(c.reason)
+	if path == warningPath {
+		return d
+	}
 	d.unjudged = true
 	d.warnings = []string{"dot-policy: admitted without being judged. Reason: " + c.text}
 	return d

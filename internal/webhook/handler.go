@@ -83,6 +83,7 @@ type admissionHandler struct {
 	limits             *limiter
 	work, held         *pool
 	joint              joint
+	warner             *warner
 	maxWait            time.Duration
 	excludedNamespaces []string
 	ownNamespace       string
@@ -98,7 +99,7 @@ func newHandler(users, serviceAccounts Limits, log logr.Logger) *admissionHandle
 		limits: newLimiter(users, serviceAccounts), exemptions: newExemptions(),
 		// One user can use the memory for the biggest manifest there is.
 		work: newPool(workMemory, workMemory/2), held: newPool(heldMemory, heldMemory/4),
-		maxWait: maxWait, now: time.Now, log: log,
+		warner: newWarner(), maxWait: maxWait, now: time.Now, log: log,
 	}
 }
 
@@ -134,7 +135,7 @@ func (h *admissionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d = withoutRules(r.URL.Path, unreadable(err))
 	} else {
 		d = h.decision(ctx, r.URL.Path, &submission{
-			admissionHandler: h, request: request, started: started, shortTimeout: limit < h.needed(),
+			admissionHandler: h, request: request, started: started, warns: r.URL.Path == warningPath, shortTimeout: limit < h.needed(),
 			readLimit: func() { _ = connection.SetReadDeadline(time.Now().Add(readTime)) },
 			readDone:  func() { _ = connection.SetReadDeadline(time.Time{}) },
 		})
@@ -173,9 +174,13 @@ func safely(work func() (decision, error)) (d decision, err error) {
 }
 
 func (h *admissionHandler) respond(w http.ResponseWriter, r *http.Request, started time.Time, request *incoming, d decision) {
-	if r.URL.Path == blockingPath {
+	switch r.URL.Path {
+	case blockingPath:
 		d.warnings = nil // the other entry has them
-	} else {
+	case warningPath:
+		metrics.AdmissionWarning(d.reason)
+		h.record(request, d)
+	default:
 		metrics.Admission(d.allowed, d.reason, time.Since(started))
 		h.record(request, d)
 	}
@@ -216,6 +221,9 @@ func statusReason(code int32) metav1.StatusReason {
 // time to answer.
 func budget(r *http.Request) time.Duration {
 	left := timeout
+	if r.URL.Path == warningPath {
+		left = warnTimeout
+	}
 	if given, err := time.ParseDuration(r.URL.Query().Get("timeout")); err == nil && given > 0 {
 		left = min(left, given)
 	}
@@ -233,6 +241,8 @@ func (h *admissionHandler) record(request *incoming, d decision) {
 		log.Info("Denied")
 	case d.unjudged || d.reason == metrics.AdmissionExempted:
 		log.Info("Admitted without judging")
+	case d.reason == metrics.AdmissionViolated:
+		log.Info("Admitted with a warning")
 	default:
 		log.V(1).Info("Admitted")
 	}
@@ -254,14 +264,19 @@ func (s *submission) review(ctx context.Context) (d decision, err error) {
 	if isOwnCRD(s.resource, s.name) {
 		return admit(metrics.AdmissionNotCovered), nil
 	}
-	if s.rules, err = s.enforced(ctx, s.resource); err != nil {
+	selected := isEnforced
+	if s.warns {
+		selected = isAudited
+	}
+	if s.rules, err = s.covering(ctx, s.resource, selected); err != nil {
 		return decision{}, err
 	}
 	if len(s.rules) == 0 {
 		return admit(metrics.AdmissionNotCovered), nil
 	}
-	// Of what Kubernetes itself writes, only what it creates for others matters.
-	if username := request.UserInfo.Username; match.IsKubernetes(username) && (username == match.APIServer ||
+	// Of what Kubernetes itself writes, only what it creates for others matters, and nobody
+	// reads the warnings.
+	if username := request.UserInfo.Username; match.IsKubernetes(username) && (s.warns || username == match.APIServer ||
 		request.Operation != admissionv1.Create || match.IsCreatedWithoutOwner(groupResource(s.resource), s.name)) {
 		return admit(metrics.AdmissionKubernetes), nil
 	}
@@ -272,6 +287,9 @@ func (s *submission) review(ctx context.Context) (d decision, err error) {
 		if len(s.rules) == 0 {
 			return admit(metrics.AdmissionExempted), nil
 		}
+	}
+	if s.warns {
+		return s.warn(ctx)
 	}
 	return s.run(ctx)
 }
@@ -299,17 +317,15 @@ func (h *admissionHandler) resource(ctx context.Context, request *admissionv1.Ad
 	return r, kind.HasStatus
 }
 
-// enforced returns the rules in Enforce mode that cover the resource. Rules in Audit
-// mode are left to audit: judging them here could take another request to the LLM,
-// which users would pay for and wait for.
-func (h *admissionHandler) enforced(ctx context.Context, r match.Resource) ([]*policyv1alpha1.Rule, error) {
+// covering returns the selected rules that cover the resource.
+func (h *admissionHandler) covering(ctx context.Context, r match.Resource, selected func(*policyv1alpha1.Rule) bool) ([]*policyv1alpha1.Rule, error) {
 	var list policyv1alpha1.RuleList
 	if err := h.reader.List(ctx, &list); err != nil {
 		return nil, fmt.Errorf("listing the rules: %w", err)
 	}
 	var rules []*policyv1alpha1.Rule
 	for i := range list.Items {
-		if rule := &list.Items[i]; isEnforced(rule) && match.Covers(rule.Spec.Match, r, h.excludedNamespaces) {
+		if rule := &list.Items[i]; selected(rule) && match.Covers(rule.Spec.Match, r, h.excludedNamespaces) {
 			rules = append(rules, rule)
 		}
 	}

@@ -171,8 +171,8 @@ spec:
               mode:
                 default: Audit
                 description: |-
-                  mode is what happens on a violation. Audit reports it without blocking.
-                  Enforce also rejects the manifest at admission.
+                  mode is what happens on a violation. Audit reports it, and warns whoever applies
+                  the manifest, but never blocks. Enforce rejects the manifest at admission.
                 enum:
                 - Audit
                 - Enforce

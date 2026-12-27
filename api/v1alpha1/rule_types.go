@@ -52,7 +52,7 @@ const (
 type RuleMode string
 
 const (
-	// AuditMode reports violations without blocking.
+	// AuditMode reports violations and warns about them at admission, without blocking.
 	AuditMode RuleMode = "Audit"
 	// EnforceMode reports violations and rejects them at admission.
 	EnforceMode RuleMode = "Enforce"
@@ -99,8 +99,8 @@ type RuleSpec struct {
 	// +kubebuilder:default=medium
 	Severity Severity `json:"severity,omitempty"`
 
-	// mode is what happens on a violation. Audit reports it without blocking.
-	// Enforce also rejects the manifest at admission.
+	// mode is what happens on a violation. Audit reports it, and warns whoever applies
+	// the manifest, but never blocks. Enforce rejects the manifest at admission.
 	// +optional
 	// +kubebuilder:default=Audit
 	Mode RuleMode `json:"mode,omitempty"`

@@ -54,7 +54,7 @@ With `-fail-on-warnings` they are treated like mistakes in files: nothing is jud
 
 A passed test doesn't mean that the webhook will give the same answers:
 
-- **Rules affect each other.** At admission, a manifest is judged against all rules in `Enforce` mode that cover it, in one request, and that changes some answers. Testing one rule alone isn't the same, so pass all rules that will be enabled together.
+- **Rules affect each other.** At admission, a manifest is judged against all rules in `Enforce` mode that cover it in one request, and against those in `Audit` mode in another. In audits it is all rules together. Which rules are together changes some answers. Testing one rule alone isn't the same, so pass all rules that will be enabled together.
 - **Defaults are missing.** The API server fills them in before the webhook sees an object. Write out a default if the rule depends on it.
 - **Unknown fields are judged.** Examples aren't validated against their schemas. In a cluster, unknown fields of custom resources are removed first, so a misspelled field can decide a verdict here but not there.
 - **The namespace can be missing.** A namespaced example without one is matched as if it were in `default`, but the judges don't see a namespace. At admission they do. Set it if a rule is about namespaces.

@@ -101,7 +101,9 @@ func runTests(m *testing.M) (code int) {
 	}
 	config.QPS = -1
 	config.Wrap(func(next http.RoundTripper) http.RoundTripper { return noRetries{next} })
-	if k8s, err = client.NewWithWatch(config, client.Options{Scheme: scheme}); err != nil {
+	quiet := rest.CopyConfig(config) // or it would log warnings, next to what dot-policy logs
+	quiet.WarningHandler = rest.NoWarnings{}
+	if k8s, err = client.NewWithWatch(quiet, client.Options{Scheme: scheme}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -398,11 +400,18 @@ func (f *fixture) waitForConfiguration(rules int) {
 		if len(list.Items) < rules {
 			return fmt.Errorf("%d rules", len(list.Items))
 		}
-		blocks := false
+		enforces, blocks, warns := 0, 0, 0
 		for i := range list.Items {
-			blocks = blocks || isEnforced(&list.Items[i]) && blocksOnFailure(&list.Items[i])
+			switch r := &list.Items[i]; {
+			case isAudited(r):
+				warns = 1
+			case blocksOnFailure(r):
+				enforces, blocks = 1, 1
+			default:
+				enforces = 1
+			}
 		}
-		if entries := f.configuration().Webhooks; len(entries) == 0 || blocks != (len(entries) == 2) {
+		if entries := f.configuration().Webhooks; len(entries) != enforces+blocks+warns {
 			return fmt.Errorf("%d entries", len(entries))
 		}
 		return nil
@@ -427,7 +436,9 @@ func as(t *testing.T, username string, warnings rest.WarningHandler) client.Clie
 	t.Helper()
 	c := rest.CopyConfig(config)
 	c.Impersonate = rest.ImpersonationConfig{UserName: username, Groups: []string{"system:masters"}}
-	c.WarningHandler = warnings
+	if c.WarningHandler = warnings; warnings == nil {
+		c.WarningHandler = rest.NoWarnings{}
+	}
 	result, err := client.New(c, client.Options{Scheme: scheme})
 	if err != nil {
 		t.Fatal(err)

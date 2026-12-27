@@ -42,6 +42,7 @@ func TestMetrics(t *testing.T) {
 	Admission(false, AdmissionViolated, time.Second)
 	Admission(true, AdmissionUnjudged, time.Second)
 	Admission(false, AdmissionError, time.Second)
+	AdmissionWarning(AdmissionViolated)
 	CertificateExpiry(time.Now())
 
 	families, err := metrics.Registry.Gather()
@@ -73,6 +74,7 @@ func TestMetrics(t *testing.T) {
 		"dot_policy_admission_duration_seconds": {
 			"decision=denied", "reason=Violated", "decision=admitted", "reason=JudgeFailed", "reason=Error",
 		},
+		"dot_policy_admission_warning_requests_total":             {"reason=Violated"},
 		"dot_policy_webhook_certificate_expiry_timestamp_seconds": {},
 	} {
 		if got[name] == nil || len(got[name]) != len(labels) {

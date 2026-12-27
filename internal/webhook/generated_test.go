@@ -193,8 +193,8 @@ func play(t *testing.T, h *admissionHandler, attempts []*attempt) {
 	wg.Wait()
 	time.Sleep(time.Minute) // judgments can go on
 	synctest.Wait()
-	if h.work.used != 0 || h.held.used != 0 || h.work.waiting.Len() != 0 || len(h.joint.running) != 0 {
-		t.Errorf("memory %d and %d, %d judgments", h.work.used, h.held.used, len(h.joint.running))
+	if h.work.used != 0 || h.held.used != 0 || h.work.waiting.Len() != 0 || len(h.joint.running)+len(h.warner.slots) != 0 {
+		t.Errorf("memory %d and %d, %d judgments", h.work.used, h.held.used, len(h.joint.running)+len(h.warner.slots))
 	}
 	for name, s := range h.limits.shares {
 		if s.users != 0 || len(s.slots) != 0 {
@@ -418,7 +418,7 @@ func TestFullEngine(t *testing.T) {
 }
 
 // seen counts what the sequences of TestGenerated led to.
-type seen struct{ complied, rejected, unjudged, blocked, limited atomic.Int32 }
+type seen struct{ complied, rejected, unjudged, blocked, limited, warned atomic.Int32 }
 
 // TestGenerated sends random sequences of requests. Whatever happens, by default only a
 // violation that the judges found is rejected, and what is admitted without being judged has a
@@ -430,9 +430,9 @@ func TestGenerated(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) { generated(t, seed, &all) })
 		})
 	}
-	t.Logf("%d complied, %d violations were rejected, %d were admitted without being judged and %d blocked; %d requests were over a quota",
-		all.complied.Load(), all.rejected.Load(), all.unjudged.Load(), all.blocked.Load(), all.limited.Load())
-	if *seeds >= 100 && min(all.complied.Load(), all.rejected.Load(), all.unjudged.Load(), all.blocked.Load(), all.limited.Load()) < 100 {
+	t.Logf("%d complied, %d violations were rejected, %d were admitted without being judged and %d blocked; %d requests were over a quota; %d warnings",
+		all.complied.Load(), all.rejected.Load(), all.unjudged.Load(), all.blocked.Load(), all.limited.Load(), all.warned.Load())
+	if *seeds >= 100 && min(all.complied.Load(), all.rejected.Load(), all.unjudged.Load(), all.blocked.Load(), all.limited.Load(), all.warned.Load()) < 100 {
 		t.Error("the sequences test too little")
 	}
 }
@@ -469,7 +469,7 @@ func generated(t *testing.T, seed uint64, all *seen) {
 	}
 	limits := Limits{Concurrency: 1 + random.IntN(4), Rate: 0.5 + 5*random.Float64(), Burst: 1 + random.IntN(60)}
 	slots := 1 + random.IntN(12)
-	h := handlerFor(t, judge.Config{DecisionModel: w, LLM: w, MaxConcurrent: slots}, limits, enforced)
+	h := handlerFor(t, judge.Config{DecisionModel: w, LLM: w, MaxConcurrent: slots}, limits, enforced, auditing("audited"))
 
 	requests := 5 + random.IntN(60)
 	attempts := make([]*attempt, 0, requests)
@@ -494,7 +494,17 @@ func generated(t *testing.T, seed uint64, all *seen) {
 		}
 		attempts = append(attempts, a)
 	}
-	play(t, h, attempts)
+	// The API server asks for warnings at the same time.
+	asides, others := make([]*attempt, 0, requests), rand.New(rand.NewPCG(seed, 2))
+	for _, a := range attempts {
+		if others.IntN(2) == 0 {
+			aside := *a
+			aside.path, aside.timeout = warningPath, "5s"
+			asides = append(asides, &aside)
+		}
+	}
+	play(t, h, slices.Concat(attempts, asides))
+	checkWarnings(t, asides, all)
 	all.limited.Add(int32(w.limited))
 
 	byAuthor, begun := map[string]int{}, map[string]time.Time{}
@@ -530,8 +540,26 @@ func generated(t *testing.T, seed uint64, all *seen) {
 			if blocks {
 				t.Errorf("the rule blocks: %s", a)
 			}
-			if reason := untrue(a, w, begun[a.manifest], byAuthor[a.username] > limits.Burst); reason != "" {
+			if reason := untrue(a, w, begun[a.manifest], 2*byAuthor[a.username] > limits.Burst); reason != "" {
 				t.Errorf("the reason isn't true (%s): %s", reason, a)
+			}
+		}
+	}
+}
+
+// checkWarnings: rules in Audit mode never reject, never keep anybody waiting for long, and
+// warn only about what the judges found.
+func checkWarnings(t *testing.T, asides []*attempt, all *seen) {
+	t.Helper()
+	for _, a := range asides {
+		warnings := strings.Join(a.answer.Warnings, "\n")
+		if !a.answer.Allowed || a.end.Sub(a.start) >= warnTimeout || strings.Contains(warnings, "without being judged") {
+			t.Errorf("a rule in Audit mode did more than warn: %s", a)
+		}
+		if warnings != "" {
+			all.warned.Add(1)
+			if !strings.Contains(a.manifest, violation) || !strings.Contains(warnings, `violates rule "audited"`) {
+				t.Errorf("the judges didn't say so: %s", a)
 			}
 		}
 	}

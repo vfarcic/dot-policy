@@ -202,7 +202,7 @@ func (e *Engine) Judge(ctx context.Context, input Input) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	return p.judgeUntil(ctx, deadline), nil
+	return p.judgeUntil(ctx, deadline, false), nil
 }
 
 // Prepare does everything that comes before asking the judges, so that a caller who
@@ -242,17 +242,23 @@ func (p *Prepared) Free() bool {
 
 // Judge asks the judges. The time limit starts now.
 func (p *Prepared) Judge(ctx context.Context) Result {
-	return p.judgeUntil(ctx, time.Now().Add(p.engine.config.Timeout))
+	return p.judgeUntil(ctx, time.Now().Add(p.engine.config.Timeout), false)
 }
 
-func (p *Prepared) judgeUntil(ctx context.Context, deadline time.Time) Result {
+// JudgeAside is Judge without a place among the judgments that MaxConcurrent allows, so that
+// it doesn't make others wait. The caller limits how many there are.
+func (p *Prepared) JudgeAside(ctx context.Context) Result {
+	return p.judgeUntil(ctx, time.Now().Add(p.engine.config.Timeout), true)
+}
+
+func (p *Prepared) judgeUntil(ctx context.Context, deadline time.Time, aside bool) Result {
 	rules := p.judgment.rules
 	if len(rules) == 0 {
 		return Result{}
 	}
 	verdicts, cached := p.verdicts, false
 	if verdicts == nil {
-		verdicts, cached = p.engine.judge(ctx, p.judgment, deadline)
+		verdicts, cached = p.engine.judge(ctx, p.judgment, deadline, aside)
 	}
 	result := Result{Verdicts: make([]Verdict, len(rules)), Cached: cached, Redacted: p.judgment.redacted}
 	for i, rule := range rules {
@@ -373,8 +379,8 @@ type judgment struct {
 }
 
 // judge returns verdicts in the order of the judgment's rules.
-func (e *Engine) judge(ctx context.Context, j judgment, deadline time.Time) (verdicts []Verdict, cached bool) {
-	verdicts, cached, err := e.cache.do(ctx, j.key, deadline, func(ctx context.Context) []Verdict {
+func (e *Engine) judge(ctx context.Context, j judgment, deadline time.Time, aside bool) (verdicts []Verdict, cached bool) {
+	verdicts, cached, err := e.cache.do(ctx, j.key, deadline, aside, func(ctx context.Context) []Verdict {
 		if ctx.Err() != nil {
 			return e.failAll(j, waitFailure(ctx.Err(), "too many other manifests are being judged"))
 		}

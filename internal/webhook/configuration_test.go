@@ -608,6 +608,32 @@ func TestRejectedConfiguration(t *testing.T) {
 	f.expectEnforcement("s", policyv1alpha1.ReasonConfigurationNotUpdated, metav1.ConditionFalse)
 }
 
+// TestRejectedWarnings: rules in Audit mode must not cost those that are enforced anything.
+func TestRejectedWarnings(t *testing.T) {
+	f := start(t, nil)
+	r := f.reconciler(interceptor.NewClient(k8s.(client.WithWatch), interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, object client.Object, o ...client.UpdateOption) error {
+			if configuration, ok := object.(*admissionregistrationv1.ValidatingWebhookConfiguration); ok && hasEntry(configuration.Webhooks, warningEntry) {
+				return apierrors.NewInvalid(admissionregistrationv1.SchemeGroupVersion.WithKind("X").GroupKind(), "x", nil)
+			}
+			return c.Update(ctx, object, o...)
+		},
+	}))
+	f.create(rule("r", blocking("configmaps"), ""))
+	f.create(auditing("audited"))
+	for range 2 {
+		if _, err := r.reconcile(t.Context()); err == nil {
+			t.Error("no error")
+		}
+		r.updated = time.Time{}
+	}
+	if entries := f.configuration().Webhooks; len(entries) != 2 || entries[0].Name != rulesEntry || entries[1].Name != blockingEntry {
+		t.Errorf("%d entries", len(entries))
+	}
+	f.expectEnforcement("r", policyv1alpha1.ReasonActive, metav1.ConditionTrue)
+	f.expectEnforcement("audited", "", "")
+}
+
 // TestCovers compares the expression for the entry that blocks with what the handler
 // does.
 func TestCovers(t *testing.T) {
@@ -669,12 +695,16 @@ func TestWebhooks(t *testing.T) {
 		rule("audited", func(r *policyv1alpha1.RuleSpec) { r.Mode = policyv1alpha1.AuditMode }, "*"),
 		rule("not-served", nil, "nobody.example.org"),
 	}
-	if got, _ := s.webhooks(); len(got) != 0 {
-		t.Errorf("without rules that can reject anything: %+v", got)
+	// The rule in Audit mode says Block, but must not get into the entry for that.
+	s.rules[0].Spec.OnJudgeFailure = policyv1alpha1.BlockOnJudgeFailure
+	warning, _ := s.webhooks()
+	if len(warning) != 1 || warning[0].Name != warningEntry || *warning[0].FailurePolicy != admissionregistrationv1.Ignore ||
+		*warning[0].TimeoutSeconds != 5 {
+		t.Errorf("without rules that can reject anything: %+v", warning)
 	}
 	s.rules = append(s.rules, rule("all", nil, "*"), rule("same", nil, "*"), rule("pods", blocking("pods"), "", "apps"))
 	got, _ := s.webhooks()
-	if len(got) != 2 {
+	if len(got) != 3 || !equality.Semantic.DeepEqual(got[2], warning[0]) {
 		t.Fatalf("%d entries", len(got))
 	}
 	if *got[0].FailurePolicy != admissionregistrationv1.Ignore || *got[1].FailurePolicy != admissionregistrationv1.Fail {

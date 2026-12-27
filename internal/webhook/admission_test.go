@@ -52,6 +52,20 @@ func TestDecisions(t *testing.T) {
 
 	t.Run("allow", func(t *testing.T) {
 		admitted(t, "create", user.Create(t.Context(), f.configMap("good", "fine")))
+		if calls := f.judges.asked(); calls != 2 {
+			t.Errorf("%d judgments, want one for each mode", calls)
+		}
+		if got := seen.take(); got != "" {
+			t.Errorf("warnings = %q", got)
+		}
+	})
+	t.Run("only audited", func(t *testing.T) {
+		service := &corev1.Service{Name: "s", Namespace: f.namespace, Labels: map[string]string{"a": bad},
+			Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 1}}}}
+		admitted(t, "create", user.Create(t.Context(), service))
+		if got := seen.take(); got != `dot-policy: violates rule "audited" (not enforced). A model explains: It is in the EU.` {
+			t.Errorf("warnings = %q", got)
+		}
 		if calls := f.judges.asked(); calls != 1 {
 			t.Errorf("%d judgments", calls)
 		}
@@ -63,6 +77,9 @@ func TestDecisions(t *testing.T) {
 			fmt.Sprintf("%q for configmaps %q", f.namespace, "bad"))
 		if strings.Contains(err.Error(), "audited") {
 			t.Errorf("a rule in Audit mode is mentioned: %v", err)
+		}
+		if got := seen.take(); !strings.Contains(got, `violates rule "audited"`) {
+			t.Errorf("warnings = %q", got)
 		}
 	})
 	t.Run("overturned", func(t *testing.T) {
@@ -91,8 +108,6 @@ func TestDecisions(t *testing.T) {
 		admitted(t, "Secret", user.Create(t.Context(), &corev1.Secret{Name: "s", Namespace: f.namespace, StringData: map[string]string{"a": bad}}))
 		admitted(t, "own namespace", user.Create(t.Context(), &corev1.ConfigMap{Name: "s", Namespace: ownNamespace, Data: map[string]string{"a": bad}}))
 		admitted(t, kubeSystem, user.Create(t.Context(), &corev1.ConfigMap{Name: "s", Namespace: kubeSystem, Data: map[string]string{"a": bad}}))
-		admitted(t, "only audited", user.Create(t.Context(), &corev1.Service{Name: "s", Namespace: f.namespace, Labels: map[string]string{"a": bad},
-			Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 1}}}}))
 		if calls := f.judges.asked(); calls != 0 {
 			t.Errorf("%d judgments", calls)
 		}
@@ -234,8 +249,8 @@ func TestDecisions(t *testing.T) {
 			t.Error("denials aren't logged")
 		}
 		for _, secret := range []string{"hunter2", bad, "It is in the EU"} {
-			if strings.Contains(text, secret) {
-				t.Errorf("the logs have %q", secret)
+			if i := strings.Index(text, secret); i >= 0 {
+				t.Errorf("the logs have %q: %s", secret, text[max(0, i-300):i])
 			}
 		}
 	})

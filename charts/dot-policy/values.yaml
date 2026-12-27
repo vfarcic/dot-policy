@@ -60,7 +60,8 @@ crds:
   # Rule and Exemption. Upgrades update them; uninstalling keeps them and your rules.
   install: true
 
-# Limits for judgments at admission, for each replica.
+# Limits for judgments at admission, for each replica. Rules in Audit mode, which warn there,
+# use at most half of a burst.
 admission:
   perUser: {}
     # concurrency: 4

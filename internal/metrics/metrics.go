@@ -64,6 +64,10 @@ var (
 		Help:    "Duration of admission requests, by decision (admitted or denied) and reason.",
 		Buckets: []float64{.005, .025, .1, .25, .5, 1, 2.5, 5, 10, 20, 30},
 	}, []string{decisionLabel, reasonLabel})
+	warnings = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "dot_policy_admission_warning_requests_total",
+		Help: "Requests that were looked at for a warning because of rules in Audit mode, by reason. Violated means that there was one.",
+	}, []string{reasonLabel})
 	certificateExpiry = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "dot_policy_webhook_certificate_expiry_timestamp_seconds",
 		Help: "When the certificate the webhook serves expires. Only set if dot-policy makes its own certificates.",
@@ -92,7 +96,7 @@ var (
 )
 
 func init() {
-	metrics.Registry.MustRegister(judgments, requests, failures, overturns, audits, pending, admissions, certificateExpiry, notEnforced,
+	metrics.Registry.MustRegister(judgments, requests, failures, overturns, audits, pending, admissions, warnings, certificateExpiry, notEnforced,
 		lastAudit, dailyJudgments, dailyLimit)
 }
 
@@ -212,6 +216,9 @@ func Admission(admitted bool, reason AdmissionReason, duration time.Duration) {
 	}
 	admissions.WithLabelValues(decision, string(reason)).Observe(duration.Seconds())
 }
+
+// AdmissionWarning records a request that rules in Audit mode may warn about.
+func AdmissionWarning(reason AdmissionReason) { warnings.WithLabelValues(string(reason)).Inc() }
 
 // CertificateExpiry records when the webhook's certificate expires.
 func CertificateExpiry(at time.Time) { certificateExpiry.Set(float64(at.Unix())) }

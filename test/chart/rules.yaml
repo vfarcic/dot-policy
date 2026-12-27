@@ -18,6 +18,15 @@ spec:
   match: {apiGroups: [""], resources: [configmaps]}
 ---
 apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: admitting
+spec:
+  rule: No ServiceAccount may be bad, but what can't be judged is admitted.
+  mode: Enforce
+  match: {apiGroups: [""], resources: [serviceaccounts]}
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
 kind: Exemption
 metadata:
   name: exempted

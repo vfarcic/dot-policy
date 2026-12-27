@@ -25,6 +25,7 @@ No label names a rule, resource or namespace.
 | `dot_policy_audit_pending_resources` | Resources the last audit left to judge |
 | `dot_policy_audit_last_finished_timestamp_seconds` | When the last audit finished |
 | `dot_policy_audit_daily_judgments`, `dot_policy_audit_daily_judgments_limit` | Judgments that count towards the daily limit, and the limit |
-| `dot_policy_admission_duration_seconds` | Admission requests by `decision` (`admitted`, `denied`) and `reason`, such as `Violated`, `Complies`, `Exempted`, `JudgeFailed`, `JudgeFailedFlagged` (the classifier had flagged it), `RulesTooBig` or `Error` |
+| `dot_policy_admission_duration_seconds` | Admission requests that enforced rules can reject, by `decision` (`admitted`, `denied`) and `reason`, such as `Violated`, `Complies`, `Exempted`, `JudgeFailed`, `JudgeFailedFlagged` (the classifier had flagged it), `RulesTooBig` or `Error` |
+| `dot_policy_admission_warning_requests_total` | Requests that rules in `Audit` mode cover, by `reason`. `Violated` means that there was a [warning](admission.md#warnings-from-rules-in-audit-mode), `TooManyRequests` that there was no place to judge it, and `TimeoutTooShort` that the judges took too long |
 | `dot_policy_rules_not_enforced` | Rules in `Enforce` mode that aren't enforced as they should be, by `reason` |
 | `dot_policy_webhook_certificate_expiry_timestamp_seconds` | When the certificate that dot-policy made expires |

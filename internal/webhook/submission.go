@@ -46,6 +46,8 @@ type submission struct {
 	name      string // empty if it is generated
 	share     *share
 	started   time.Time
+	// warns says that this is about rules in Audit mode, which never reject.
+	warns bool
 	// shortTimeout says that the client left less time than the judges may need.
 	shortTimeout bool
 	// readLimit and readDone are called before and after the objects are read.
@@ -54,6 +56,13 @@ type submission struct {
 
 // errStop ends the work on a submission that has a decision.
 var errStop = errors.New("decided")
+
+func ignoreStop(err error) error {
+	if errors.Is(err, errStop) {
+		return nil
+	}
+	return err
+}
 
 // run takes what a request needs from its author's share, in an order in which requests
 // can't wait for each other: a little memory for the whole time, a lot of it while the
@@ -80,11 +89,8 @@ func (s *submission) run(ctx context.Context) (decision, error) {
 	}()
 
 	object, id, d, err := s.read(ctx)
-	if errors.Is(err, errStop) {
-		return d, nil
-	}
 	if err != nil {
-		return decision{}, err
+		return d, ignoreStop(err)
 	}
 	// The API server sends the same request to both entries at the same time. Only one of
 	// them counts against the share.
@@ -202,18 +208,14 @@ func (s *submission) judge(j *judgment, object *judge.Object, release func()) {
 	}()
 	defer release()
 
-	input := judge.Input{Object: object.Content, HasStatusSubresource: s.hasStatus}
-	for _, rule := range s.rules {
-		input.Rules = append(input.Rules, judge.RuleFrom(rule))
-	}
-	prepared, err := s.engine.Prepare(j.ctx, input)
+	prepared, err := s.engine.Prepare(j.ctx, s.input(object))
 	if err != nil { // the API server shouldn't have accepted it
 		s.log.Error(err, "Could not prepare a manifest")
 		j.result = s.failed()
 		return
 	}
 	// While the judges work, only what they are sent stays in memory.
-	input.Object, object.Content = nil, nil
+	object.Content = nil
 	release()
 
 	if !s.share.acquire(j.ctx) {
@@ -228,22 +230,34 @@ func (s *submission) judge(j *judgment, object *judge.Object, release func()) {
 	}
 	judged := false
 	if s.joint.begin(j) {
-		j.result = s.ask(context.WithoutCancel(j.ctx), prepared)
-		judged = !slices.ContainsFunc(j.result.Verdicts, isFree)
+		j.result = s.ask(context.WithoutCancel(j.ctx), prepared.Judge)
+		judged = isJudged(j.result)
 	}
 	if paid && !judged {
 		s.share.bucket.giveBack()
 	}
 }
 
+func (s *submission) input(object *judge.Object) judge.Input {
+	input := judge.Input{Object: object.Content, HasStatusSubresource: s.hasStatus}
+	for _, rule := range s.rules {
+		input.Rules = append(input.Rules, judge.RuleFrom(rule))
+	}
+	return input
+}
+
+// isJudged reports whether a judgment counts against its author's share.
+func isJudged(result judge.Result) bool { return !slices.ContainsFunc(result.Verdicts, isFree) }
+
 // ask doesn't panic, which would end the process.
-func (s *submission) ask(ctx context.Context, prepared *judge.Prepared) (result judge.Result) {
+func (s *submission) ask(ctx context.Context, judges func(context.Context) judge.Result) (result judge.Result) {
 	defer func() {
 		if p := recover(); p != nil {
 			result = s.panicked(p)
 		}
 	}()
-	result = prepared.Judge(ctx)
+	result = judges(ctx)
+	s.warner.saw(result)
 	if !result.Cached {
 		metrics.Judged(result.Verdicts)
 	}
@@ -342,6 +356,9 @@ func (s *submission) without(c cause) decision {
 // conclude rejects a manifest that violates a rule, or that a rule doesn't let in without
 // being judged.
 func (s *submission) conclude(violated, missing []finding, redacted []string) decision {
+	if s.warns {
+		return advise(violated, missing)
+	}
 	var blocked, admitted []finding
 	mayBlock := !match.IsKubernetes(s.request.UserInfo.Username) && !match.NeededToRecover(s.resource, s.ownNamespace)
 	for _, f := range missing {

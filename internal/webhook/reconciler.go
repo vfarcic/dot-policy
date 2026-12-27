@@ -149,15 +149,22 @@ func (r *reconciler) update(ctx context.Context, s *scope) (notBlocking []string
 		return c
 	}
 
-	// From the best to what is needed at least.
+	// From the best to what is needed at least. What isn't there doesn't make a difference.
 	candidates := []*admissionregistrationv1.ValidatingWebhookConfiguration{with(current.Webhooks)}
 	if err := r.readGroups(ctx, s); err != nil {
 		errs = append(errs, notUpdated(err))
 	} else {
 		var entries []admissionregistrationv1.ValidatingWebhook
 		entries, notBlocking = s.webhooks()
-		withoutBlocking := slices.DeleteFunc(slices.Clone(entries), func(w admissionregistrationv1.ValidatingWebhook) bool { return w.Name == blockingEntry })
-		candidates = []*admissionregistrationv1.ValidatingWebhookConfiguration{with(entries), with(withoutBlocking), candidates[0]}
+		last := candidates[0]
+		candidates = []*admissionregistrationv1.ValidatingWebhookConfiguration{with(entries)}
+		for _, name := range []string{warningEntry, blockingEntry} {
+			if left := withoutEntry(entries, name); len(left) < len(entries) {
+				entries = left
+				candidates = append(candidates, with(entries))
+			}
+		}
+		candidates = append(candidates, last)
 	}
 	for i, candidate := range candidates {
 		err := r.write(ctx, current, candidate)
@@ -166,10 +173,12 @@ func (r *reconciler) update(ctx context.Context, s *scope) (notBlocking []string
 			if i > 0 && i < len(candidates)-1 {
 				// All rules are enforced, so this isn't an enforcementError.
 				errs = []error{errors.New(errors.Join(errs...).Error())}
-				notBlocking = nil
-				for _, rule := range s.rules {
-					if isEnforced(rule) && blocksOnFailure(rule) {
-						notBlocking = append(notBlocking, rule.Name)
+				if hasEntry(candidates[0].Webhooks, blockingEntry) && !hasEntry(candidate.Webhooks, blockingEntry) {
+					notBlocking = nil
+					for _, rule := range s.rules {
+						if isEnforced(rule) && blocksOnFailure(rule) {
+							notBlocking = append(notBlocking, rule.Name)
+						}
 					}
 				}
 			}
@@ -181,6 +190,14 @@ func (r *reconciler) update(ctx context.Context, s *scope) (notBlocking []string
 		}
 	}
 	return notBlocking, errors.Join(errs...)
+}
+
+func hasEntry(entries []admissionregistrationv1.ValidatingWebhook, name string) bool {
+	return len(withoutEntry(entries, name)) < len(entries)
+}
+
+func withoutEntry(entries []admissionregistrationv1.ValidatingWebhook, name string) []admissionregistrationv1.ValidatingWebhook {
+	return slices.DeleteFunc(slices.Clone(entries), func(w admissionregistrationv1.ValidatingWebhook) bool { return w.Name == name })
 }
 
 // write updates the configuration if something changes.
@@ -354,7 +371,10 @@ func (o *Options) host() string { return o.ServiceName + "." + o.Namespace + ".s
 
 func (o *Options) address(entry string) admissionregistrationv1.WebhookClientConfig {
 	path := rulesPath
-	if entry == blockingEntry {
+	switch entry {
+	case warningEntry:
+		path = warningPath
+	case blockingEntry:
 		path = blockingPath
 	}
 	if o.url != "" {

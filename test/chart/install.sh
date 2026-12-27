@@ -113,6 +113,28 @@ is_blocked() {
   echo "$output"
   [[ $output == *"failed calling webhook"* ]]
 }
+# says TEXT COMMAND...: the command succeeds and prints the text, such as a warning.
+says() {
+  local text=$1 output
+  shift
+  output=$("$@" 2>&1) || {
+    echo "$output"
+    return 1
+  }
+  echo "$output"
+  [[ $output == *"$text"* ]]
+}
+# The LLM refuses to review it, so it can't be judged.
+is_rejected_unjudged() {
+  local output
+  if output=$(create "$1" unreviewable 2>&1); then
+    echo "admitted: $output"
+    return 1
+  fi
+  echo "$output"
+  [[ $output == *'Rule "enforced"'* && $output == *"without being judged"* ]]
+}
+create_account() { kubectl --namespace team create serviceaccount "$1" --dry-run=server; }
 equals() { # WANT COMMAND...
   local want=$1 got
   shift
@@ -156,6 +178,12 @@ check_everything() {
   is_admitted overturned looks-bad
   eventually is_admitted exempted violating
   eventually equals True kubectl get rule enforced --output 'jsonpath={.status.conditions[?(@.type=="Enforced")].status}'
+  log "Checking what can't be judged"
+  is_rejected_unjudged unjudged
+  eventually says 'without being judged by rule "admitting"' create_account unreviewable
+  log "Checking warnings from a rule in Audit mode"
+  # Exempted only from the rule that is enforced.
+  eventually says "violates rule \"audited\" (not enforced). A model explains: $explanation" create exempted violating
   log "Checking audit"
   eventually equals 1 kubectl get rule audited --output 'jsonpath={.status.violations}'
   eventually has_report

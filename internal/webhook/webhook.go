@@ -180,6 +180,7 @@ func SetupWithManager(mgr ctrl.Manager, o Options) (ready func(*http.Request) er
 	}
 	mgr.GetWebhookServer().Register(rulesPath, h)
 	mgr.GetWebhookServer().Register(blockingPath, h)
+	mgr.GetWebhookServer().Register(warningPath, h)
 	if c := o.Certificate; c != nil {
 		c.client, c.secret = o.Client, client.ObjectKey{Namespace: o.Namespace, Name: o.SecretName}
 		c.configuration, c.now, c.log = o.ConfigurationName, o.now, logger

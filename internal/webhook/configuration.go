@@ -36,14 +36,17 @@ const (
 	// The names of the entries in the webhook configuration. Users see them in
 	// messages. rulesEntry has every rule in Enforce mode and admits when dot-policy is
 	// down. blockingEntry has those that opted into blocking, once more. Both get the
-	// same answer, which the judges are asked for once.
+	// same answer, which the judges are asked for once. warningEntry has the rules in Audit
+	// mode, see warn.go.
 	rulesEntry    = "rules.policy.devopstoolkit.ai"
 	blockingEntry = "blocking-rules.policy.devopstoolkit.ai"
+	warningEntry  = "warnings.policy.devopstoolkit.ai"
 
-	// Both entries match the same requests. The second path is there to log, count and
+	// The entries can match the same requests. The second path is there to log, count and
 	// warn once.
 	rulesPath    = "/validate"
 	blockingPath = "/validate-blocking"
+	warningPath  = "/validate-warnings"
 
 	namespaceLabel = "kubernetes.io/metadata.name"
 
@@ -82,8 +85,11 @@ const (
 // have to judge. The handler checks everything again, except that it can't be asked
 // when it is down: what must never be blocked then has to be left out here.
 func (s scope) webhooks() (entries []admissionregistrationv1.ValidatingWebhook, notBlocking []string) {
-	var enforced, blocking []*policyv1alpha1.Rule
+	var enforced, blocking, audited []*policyv1alpha1.Rule
 	for _, rule := range s.rules {
+		if isAudited(rule) {
+			audited = append(audited, rule)
+		}
 		if isEnforced(rule) {
 			enforced = append(enforced, rule)
 			if blocksOnFailure(rule) {
@@ -100,6 +106,9 @@ func (s scope) webhooks() (entries []admissionregistrationv1.ValidatingWebhook, 
 	if rules := s.operations(blocking); len(rules) > 0 {
 		entries = append(entries, s.blocking(rules, covered))
 	}
+	if rules := s.operations(audited); len(rules) > 0 {
+		entries = append(entries, s.warning(rules))
+	}
 	return entries, notBlocking
 }
 
@@ -111,13 +120,24 @@ func (s scope) enforcing(rules []admissionregistrationv1.RuleWithOperations) adm
 	)
 }
 
+// warning never blocks anything, and what Kubernetes writes has nobody who reads warnings.
+func (s scope) warning(rules []admissionregistrationv1.RuleWithOperations) admissionregistrationv1.ValidatingWebhook {
+	w := entry(warningEntry, admissionregistrationv1.Ignore, rules, s.excludedNamespaces, notByKubernetes())
+	w.TimeoutSeconds = new(int32(warnTimeout.Seconds()))
+	return w
+}
+
+func notByKubernetes() admissionregistrationv1.MatchCondition {
+	return condition("not-by-kubernetes", fmt.Sprintf(
+		`!(has(request.userInfo.username) && request.userInfo.username in %s)`, quote(match.KubernetesUsernames())))
+}
+
 const notExcluded = "not-excluded"
 
 func (s scope) blocking(rules []admissionregistrationv1.RuleWithOperations, covered string) admissionregistrationv1.ValidatingWebhook {
 	excluded := slices.Concat(s.excludedNamespaces, match.RecoveryNamespaces(s.ownNamespace))
 	return entry(blockingEntry, admissionregistrationv1.Fail, rules, excluded,
-		condition("not-by-kubernetes", fmt.Sprintf(
-			`!(has(request.userInfo.username) && request.userInfo.username in %s)`, quote(match.KubernetesUsernames()))),
+		notByKubernetes(),
 		condition("not-needed-to-recover", neededToRecover()),
 		condition(notExcluded, covered),
 	)

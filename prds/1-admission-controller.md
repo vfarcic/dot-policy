@@ -28,7 +28,7 @@ This is the only list of open choices. **The first table needs you:** the first 
 | 3 | Updates that only remove finalizers from an object that is being deleted are admitted | `judge.FinalizersRemoved` in `internal/webhook/submission.go` |
 | 7 | A judgment that ends in a provider's rate limit counts against the author's share, and is never retried | `isFree` in `internal/webhook/outcome.go`, `try` in `internal/judge/internal/api/api.go` |
 | 10 | Denials list the paths of redacted fields, without values | `denial` in `internal/webhook/message.go` |
-| 11 | Rules in `Audit` mode aren't judged at admission, so they cause no warnings | `isEnforced` in `internal/webhook/` |
+| 11 | Warnings from rules in `Audit` mode: at most 5 s, 2 judgments per share and 8 in all at the same time, only while more than half of a share's burst is left, and none for a minute after a rate limit | The constants in `internal/webhook/warn.go` |
 | 12 | Shares of the judges per user (4 at a time, 500 at once, then 2 per second) and per namespace for service accounts (8, 5,000, 5). Above them nothing is judged | Flags `-admission-…`, defaults in `internal/webhook/webhook.go` |
 | 13 | A request waits up to 20 s for its share, and is answered within 27 s | `maxWait`, `answerTime` in `internal/webhook/handler.go` |
 | 14 | "Try again" says after how many seconds: 2 to 9 | `retry…` in `internal/webhook/message.go` |
@@ -89,6 +89,7 @@ On 2026-12-27. These aren't open any more, and they replace the earlier principl
 | Decision | Details |
 |---|---|
 | **By default, only a judged violation is rejected.** Whatever couldn't be judged is admitted with a warning, whatever the reason. `onJudgeFailure: Block` rejects it instead | [When something can't be judged](#when-something-cant-be-judged) |
+| **Rules in `Audit` mode warn at admission,** with the rule's name and the LLM's explanation. They never reject | [Webhook](#webhook) |
 | Audit's limits, 5,000 judgments a day and 1,000 per audit, stay on by default | [Audit](#audit) |
 
 ## Problem
@@ -115,7 +116,7 @@ Kyverno and Alertmanager stay. They handle rules that can be spelled out exactly
 | Exemptions, like Kyverno's PolicyException: a namespaced `Exemption` kind that lists rule names and specific resources, with a required reason and an optional expiry | A wrong block costs minutes instead of a stuck deployment. The reason and expiry keep exemptions reviewable |
 | An exemption covers only its own namespace | Namespace RBAC decides who can exempt what. The cost: cluster-scoped resources can't be exempted at first |
 | Audit before enforcement | Rule wording gets fixed on real resources before anything is blocked |
-| `spec.mode` per rule: `Audit` (default) reports violations without blocking, `Enforce` also rejects at admission | Rules are enabled for blocking one at a time, and a new rule never blocks by accident |
+| `spec.mode` per rule: `Audit` (default) reports violations and warns at admission without blocking, `Enforce` rejects at admission | Rules are enabled for blocking one at a time, and a new rule never blocks by accident |
 | `spec.severity` per rule: `low`, `medium` (default) or `high`, set by the rule author, used only for reporting | It says how much a violation matters; the decision model's score says how likely the manifest is to comply. Severity never affects admission |
 | Audit results are standard `PolicyReport` resources, plus violation counts in each Rule's status | Existing dashboards can read them, and the counts show at a glance which rules are violated |
 | Rules are tested with a CLI that runs a rule file against a folder of example manifests marked admit or reject | It needs no cluster and works in CI |
@@ -224,7 +225,13 @@ Decided by the user on 2026-12-27.
 
 `internal/webhook` runs in the manager. [Admission](../docs/admission.md) explains it to users.
 
-- **Rules in `Audit` mode aren't judged at admission,** not even for warnings. All rules of a manifest are judged in one request, but a low score for an audited rule would add a request to the LLM, and with it seconds and costs. It also means that a manifest is judged only against the `Enforce` rules that cover it, so a rule in `Audit` mode can't change an enforced answer.
+- **Rules in `Audit` mode warn at admission** (decided by the user), and never reject. They have an entry of their own in the webhook configuration, `internal/webhook/warn.go`:
+  - The API server asks all entries at the same time, so warnings are judged in requests of their own, can't change an enforced answer, and add at most their own timeout of 5 s. In our evaluation the LLM took 1.7 s in half of the cases and 7 s at the 95th percentile, so slow ones have no warning at the first try. The judgment goes on, and the next try finds it. The alternative, one entry for both, would have made the timeout, the failure policy and every mistake there shared.
+  - Its failure policy is always `Ignore`, and the entry for `Block` never has a rule in `Audit` mode. If the API server refuses the configuration, the manager first leaves out the entry for warnings.
+  - Enforcement comes first: warnings have their own places at the judges, take memory only if half of it stays free, never wait for either, and use at most half of a share's burst.
+  - A failure gives no warning, isn't counted as admitted without being judged, and causes no audit. Audit judges these rules anyway.
+  - The cost: a manifest that rules in both modes cover is judged twice.
+  - Kubernetes cuts warnings after 256 characters if a request has more than 4,096 in all. A rule has at most two of 240, which holds the longest explanation of our evaluation (322 characters), and at most five rules are explained.
 - **`onJudgeFailure: Block` is rejected together with the API group `*`.** It could otherwise block kinds that nobody thought of while the cluster recovers.
 - **Blocking has a fixed list of exceptions** (`match.Recovery*`): what nodes, networking and dot-policy itself need after an outage. For these, whatever can't be judged is admitted, although the rule says `Block`, also because of a rate limit. The documentation lists them. Users have to exclude network and storage components outside `kube-system` themselves.
 - **Changes to the CRDs of `policy.devopstoolkit.ai` are never judged,** so that dot-policy can be repaired.
@@ -309,7 +316,7 @@ Uninstalling the chart leaves the reports behind.
 - An example that is unstable across repeats fails the test. An incomplete test (exit code 2) takes precedence over a failed one (1).
 - Built-in kinds come from a table generated from the API server that envtest runs, so a test fails when a new Kubernetes minor changes it.
 - **Known differences from admission** ([explained to users](../docs/testing-rules.md#differences-from-admission)):
-  - Only the given rules are judged together. At admission it is every rule in `Enforce` mode that covers the manifest, which changes answers (see [Evidence](#evidence)), so rules that will be enabled together should be tested together.
+  - Only the given rules are judged together. At admission it is every rule in `Enforce` mode that covers the manifest, or for warnings every rule in `Audit` mode, which changes answers (see [Evidence](#evidence)), so rules that will be enabled together should be tested together.
   - The webhook gets objects after the API server has filled in defaults and pruned unknown fields of custom resources; the CLI judges the example as written.
   - An example without a namespace is matched as `default`, but the judges don't see one.
   - The cluster's namespace exclusions, including dot-policy's own namespace, and its extra redaction paths aren't known.

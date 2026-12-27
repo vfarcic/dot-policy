@@ -82,12 +82,14 @@ func newCache(size, maxBytes, maxConcurrent int) *cache {
 // must not panic. If no slot was free before the deadline, its context has already
 // ended. If no caller was left before there was a slot, it isn't called.
 //
+// With aside, it doesn't need a slot.
+//
 // The deadline is the one of the caller who came first. If it ends the judgment, a
 // caller with time left starts another one.
-func (c *cache) do(ctx context.Context, key cacheKey, deadline time.Time, judge func(context.Context) []Verdict) (
+func (c *cache) do(ctx context.Context, key cacheKey, deadline time.Time, aside bool, judge func(context.Context) []Verdict) (
 	verdicts []Verdict, cached bool, err error) {
 	for {
-		verdicts, cached, expired, err := c.join(ctx, key, deadline, judge)
+		verdicts, cached, expired, err := c.join(ctx, key, deadline, aside, judge)
 		if !expired || !time.Now().Before(deadline) {
 			return verdicts, cached, err
 		}
@@ -95,7 +97,7 @@ func (c *cache) do(ctx context.Context, key cacheKey, deadline time.Time, judge 
 }
 
 // join is do for one judgment. expired says that it ran out of time.
-func (c *cache) join(ctx context.Context, key cacheKey, deadline time.Time, judge func(context.Context) []Verdict) (
+func (c *cache) join(ctx context.Context, key cacheKey, deadline time.Time, aside bool, judge func(context.Context) []Verdict) (
 	verdicts []Verdict, cached, expired bool, err error) {
 	c.mu.Lock()
 	if element, ok := c.entries[key]; ok {
@@ -108,7 +110,7 @@ func (c *cache) join(ctx context.Context, key cacheKey, deadline time.Time, judg
 		judging, abandon := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 		f = &flight{done: make(chan struct{}), abandon: abandon}
 		c.flights[key] = f
-		go c.fly(judging, key, f, judge)
+		go c.fly(judging, key, f, aside, judge)
 	}
 	f.callers++
 	c.mu.Unlock()
@@ -131,13 +133,15 @@ func (c *cache) has(key cacheKey) bool {
 	return known || flying
 }
 
-func (c *cache) fly(ctx context.Context, key cacheKey, f *flight, judge func(context.Context) []Verdict) {
+func (c *cache) fly(ctx context.Context, key cacheKey, f *flight, aside bool, judge func(context.Context) []Verdict) {
 	defer close(f.done)
 	defer f.abandon()
-	select {
-	case c.slots <- struct{}{}:
-		defer func() { <-c.slots }()
-	case <-ctx.Done():
+	if !aside {
+		select {
+		case c.slots <- struct{}{}:
+			defer func() { <-c.slots }()
+		case <-ctx.Done():
+		}
 	}
 	c.mu.Lock()
 	abandoned := errors.Is(ctx.Err(), context.Canceled)

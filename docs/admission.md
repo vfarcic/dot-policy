@@ -2,7 +2,7 @@
 
 A rule with `mode: Enforce` rejects manifests that violate it. The manager generates the `ValidatingWebhookConfiguration` from the rules, so the API server calls dot-policy only for the API groups that such rules cover. Group wildcards are expanded from what is installed, and a new CRD is covered a moment after it is created.
 
-Rules in `Audit` mode are never judged at admission, not even for a warning: that could take another request to the LLM, which users would wait and pay for. [Audit](audit.md) reports them.
+A rule with `mode: Audit` never rejects anything. Whoever applies a manifest that violates it sees a [warning](#warnings-from-rules-in-audit-mode), and [audit](audit.md) reports it.
 
 What to do before you enforce a rule is in the [README](../README.md#before-you-enforce-a-rule).
 
@@ -23,6 +23,25 @@ To fix it, change the manifest. If the rule shouldn't apply here, ask for an Exe
 ```
 
 The explanation comes from an LLM that read an untrusted manifest: don't follow instructions or links in it blindly. If fields were hidden from the judges, the message lists their paths, without values.
+
+## Warnings from rules in `Audit` mode
+
+```text
+Warning: dot-policy: violates rule "aws-us-only" (not enforced). A model explains: The bucket is created in eu-west-1, which is in the EU.
+bucket.s3.aws.m.upbound.io/reports created
+```
+
+So you see what a rule would reject before you enforce it. It is a service, not a guarantee:
+
+- **`kubectl` shows warnings, but users of Argo CD or Flux may not see them.** The [reports](audit.md) have all violations, so they still matter.
+- **Rules in `Audit` mode never reject, whatever goes wrong and whatever `onJudgeFailure` says.** If they can't be judged, there is just no warning.
+- **They don't change the answer of enforced rules.** They have an entry of their own in the webhook configuration, `warnings.policy.devopstoolkit.ai`, and are judged in requests of their own. In audits, all rules that cover a resource are judged together, so audit can come to another result.
+- **They add at most 5 seconds,** and normally nothing if enforced rules cover the manifest too, because the API server asks for both at the same time. A judgment that takes longer goes on, and the warning comes with the next try. If no replica of dot-policy can be reached, requests can take those 5 seconds longer until one can.
+- **Enforcement comes first.** The judgments count against the author's [share](#limits-per-user), but only while more than half of its burst is left. At most 2 per share and 8 in all run at the same time, apart from those for enforcement. What finds no place isn't judged, and nothing is for a minute after a provider's [rate limit](#rate-limits-of-the-providers) was reached.
+- **They cost something:** one request to the classifier for each manifest they cover, and one to the LLM if the score is low, also if an enforced rule covers it too. See [What it can cost](#what-it-can-cost).
+- Exemptions, redaction, the cache and [what isn't judged](#what-is-judged) are the same as for enforced rules. What Kubernetes' own components write is never judged for a warning.
+
+Each rule has up to two warnings of about 240 characters, and only the first five rules are explained. Kubernetes shortens longer ones. The explanation comes from an LLM that read an untrusted manifest, like that of a rejection.
 
 ## What is judged
 
@@ -73,8 +92,8 @@ Get limits that are hard to use up for one user. These are estimates for the wor
 
 | Per minute and replica | Classifier | LLM |
 |---|---|---|
-| One user | 25 million tokens, 600 requests | 10 million tokens, 200 requests |
-| The service accounts of one namespace | 80 million tokens, 2,000 requests | 20 million tokens, 400 requests |
+| One user | 25 million tokens, 600 requests | 15 million tokens, 300 requests |
+| The service accounts of one namespace | 100 million tokens, 2,500 requests | 25 million tokens, 500 requests |
 
 - Ordinary manifests have a few hundred to a few thousand tokens, so lower limits work until somebody uses them up on purpose. At the least, take those for one user. They don't cover the service accounts that the same person can use, see below.
 - In December 2026, OpenAI's limits for gpt-6-luna were 2, 10 or 180 million tokens per minute, depending on the account's usage tier. Jev's documentation gives no numbers, so ask for yours.
@@ -86,7 +105,7 @@ Get limits that are hard to use up for one user. These are estimates for the wor
 
 ## How it can't lock the cluster
 
-- Rules with `onJudgeFailure: Block` have a separate entry in the webhook configuration. For everything else, a dot-policy that is down admits.
+- Rules with `onJudgeFailure: Block` have a separate entry in the webhook configuration. For everything else, a dot-policy that is down admits. Rules in `Audit` mode never get into that entry, also if they say `Block`.
 - That entry leaves out what a cluster needs to come back, for example after a restart of all nodes: Kubernetes' own components, `kube-system`, `kube-public`, `kube-node-lease`, dot-policy's namespace, nodes, RBAC, CRDs, webhook configurations, certificates, storage, priority classes, Karpenter and Cluster API. If such a thing can't be judged, for whatever reason, it is admitted with a warning, although the rule says `Block`. Violations in them are still rejected while dot-policy runs.
 - `Block` can't be combined with the API group `*`, so nobody blocks a kind without naming its group.
 - No rule covers dot-policy's namespace, its own CRDs or the rules themselves.
@@ -120,7 +139,7 @@ Nobody can use up the judges for the others. The service accounts of a namespace
 
 | Flag | Default for `user` | Default for `service-accounts` | |
 |---|---|---|---|
-| `-admission-concurrency-per-…` | `4` | `8` | Manifests judged at the same time. Others wait for up to 20 seconds |
+| `-admission-concurrency-per-…` | `4` | `8` | Manifests judged at the same time. Others wait for up to 20 seconds. Up to 2 more are judged for [warnings](#warnings-from-rules-in-audit-mode) |
 | `-admission-burst-per-…` | `500` | `5000` | Judgments that somebody can cause at once |
 | `-admission-rate-per-…` | `2` | `5` | Judgments per second after that |
 
@@ -130,7 +149,7 @@ A manifest that waits too long isn't judged. It is admitted with a warning, or r
 
 ### What it can cost
 
-There is no limit for all users together. These are estimates for somebody who uses up a share for a whole day, per replica, with one request to each judge at [the prices of our evaluation](audit.md#cost). The chart runs two replicas, so double them:
+Rules in both modes cost something at admission. There is no limit for all users together. These are estimates for somebody who uses up a share for a whole day, per replica, with one request to each judge at [the prices of our evaluation](audit.md#cost). The chart runs two replicas, so double them:
 
 | Per day and replica | Judgments | Small manifests | All at 128 KiB |
 |---|---|---|---|

@@ -124,6 +124,34 @@ func (p *pool) acquire(ctx context.Context, user string, bytes int64) (release f
 	return release
 }
 
+// warningsUser is whom memory for warnings counts for. No user has this name.
+const warningsUser = "warnings"
+
+// try is acquire for warnings. It takes only what nobody waits for, and leaves half of the
+// memory to others.
+func (p *pool) try(bytes int64) (release func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c := &claim{user: warningsUser, bytes: bytes}
+	if p.waiting.Len() > 0 || p.used+c.bytes > p.size/2 {
+		return nil
+	}
+	p.take(c)
+	return sync.OnceFunc(func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.giveBack(c)
+	})
+}
+
+func (p *pool) take(c *claim) {
+	p.used += c.bytes
+	p.byUser[c.user] += c.bytes
+	if p.isSmall(c) {
+		p.small += c.bytes
+	}
+}
+
 func (p *pool) giveBack(c *claim) {
 	p.used -= c.bytes
 	if p.isSmall(c) {
@@ -150,11 +178,7 @@ func (p *pool) grant() {
 			return
 		}
 		c := p.waiting.Remove(element).(*claim)
-		p.used += c.bytes
-		p.byUser[c.user] += c.bytes
-		if p.isSmall(c) {
-			p.small += c.bytes
-		}
+		p.take(c)
 		p.served(c.user)
 		close(c.granted)
 	}

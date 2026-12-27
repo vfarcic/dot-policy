@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"errors"
 	"net/http/httptest"
 	"testing"
 
@@ -60,5 +61,15 @@ func TestAnswers(t *testing.T) {
 			answer.Reviews[1].Explanation != explanation {
 			t.Errorf("%s: reviews = %+v", name, answer.Reviews)
 		}
+	}
+
+	manifest := "metadata:\n  name: " + refused
+	scores, err := decisionModel.Score(t.Context(), judge.ScoreRequest{Rules: rules, Manifest: manifest})
+	if err != nil || scores.Scores["R2"] > judge.DefaultThreshold {
+		t.Errorf("%s: scores = %v, %v", refused, scores.Scores, err)
+	}
+	_, err = llm.Review(t.Context(), judge.ReviewRequest{Rules: rules, Manifest: manifest})
+	if failure, ok := errors.AsType[*judge.Error](err); !ok || failure.Reason != judge.ReasonRefused {
+		t.Errorf("%s: %v", refused, err)
 	}
 }

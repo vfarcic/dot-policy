@@ -52,6 +52,8 @@ type share struct {
 	name   string
 	slots  chan struct{}
 	bucket bucket
+	// warnings are the judgments for warnings.
+	warnings chan struct{}
 	// users are the requests and the judgments, which can take longer. Guarded by
 	// limiter.mu.
 	users int
@@ -92,7 +94,7 @@ func (l *limiter) join(request *admissionv1.AdmissionRequest) *share {
 		if serviceAccounts {
 			limits = l.serviceAccounts
 		}
-		s = &share{name: name, slots: make(chan struct{}, limits.Concurrency), bucket: newBucket(limits)}
+		s = &share{name: name, slots: make(chan struct{}, limits.Concurrency), bucket: newBucket(limits), warnings: make(chan struct{}, warnPerShare)}
 		l.shares[name] = s
 	}
 	s.users++
@@ -174,6 +176,19 @@ func (b *bucket) take(ctx context.Context, until func() time.Time) bool {
 		case <-time.After(wait):
 		}
 	}
+}
+
+// takeSpare takes a token only if more than half of them are left, so that warnings don't use
+// up what enforcement needs.
+func (b *bucket) takeSpare() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refill()
+	if b.tokens-1 < float64(b.limits.Burst)/2 {
+		return false
+	}
+	b.tokens--
+	return true
 }
 
 func (b *bucket) giveBack() {

@@ -6,9 +6,9 @@ spec:
   rule: AWS resources must be created in US regions only.
   # low, medium (default) or high. For reporting only; never affects admission.
   severity: high
-  # Audit (default) reports violations; Enforce also rejects at admission.
+  # Audit (default) reports violations and warns at admission; Enforce rejects there.
   mode: Audit
-  # Admit (default) or Block when a judge can't answer. Only matters with Enforce.
+  # Admit (default) or Block what couldn't be judged. Only matters with Enforce.
   onJudgeFailure: Admit
   match:
     # Required. An exact group, a "*.suffix" wildcard, "" (the core group) or "*".

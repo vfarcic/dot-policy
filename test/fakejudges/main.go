@@ -15,10 +15,10 @@ limitations under the License.
 */
 
 // Command fakejudges answers like Jev and like an OpenAI-compatible LLM, for the
-// installation test in CI. A manifest violates every rule if it contains "violating",
-// and the classifier is wrong about one that contains "looks-bad". It isn't in cmd/, so
-// it can't get into the image: the Dockerfile builds only ./cmd, and .dockerignore
-// leaves out this folder.
+// installation test in CI. A manifest violates every rule if it contains "violating", the
+// classifier is wrong about one that contains "looks-bad", and the LLM refuses to review
+// one that contains "unreviewable". It isn't in cmd/, so it can't get into the image: the
+// Dockerfile builds only ./cmd, and .dockerignore leaves out this folder.
 package main
 
 import (
@@ -29,7 +29,10 @@ import (
 	"time"
 )
 
-const explanation = "The fake judge found the word it looks for."
+const (
+	explanation = "The fake judge found the word it looks for."
+	refused     = "unreviewable"
+)
 
 func main() {
 	server := &http.Server{Addr: ":8080", Handler: handler(), ReadHeaderTimeout: 5 * time.Second}
@@ -49,8 +52,10 @@ func handler() http.Handler {
 			return
 		}
 		score := 0.95
-		if inManifest(request.State, "violating") || inManifest(request.State, "looks-bad") {
-			score = 0.05
+		for _, word := range []string{"violating", "looks-bad", refused} {
+			if inManifest(request.State, word) {
+				score = 0.05
+			}
 		}
 		answers := object{}
 		for id := range request.Questions {
@@ -87,7 +92,16 @@ func handler() http.Handler {
 		}
 		verdict := "not_violated"
 		for _, message := range request.Messages {
-			if message.Role == "user" && inManifest(message.Content, "violating") {
+			if message.Role != "user" {
+				continue
+			}
+			if inManifest(message.Content, refused) {
+				write(w, object{"choices": []object{{
+					"finish_reason": "stop", "message": object{"refusal": "The fake judge refuses."},
+				}}})
+				return
+			}
+			if inManifest(message.Content, "violating") {
 				verdict = "violated"
 			}
 		}
