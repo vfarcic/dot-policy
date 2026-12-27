@@ -23,6 +23,7 @@ Kyverno and Alertmanager stay. They handle rules that can be spelled out exactly
 | All rules for a manifest in one Jev request | Fewer wrong rejections than one rule per request (5/47 vs 8/47 clean manifests blocked) |
 | The LLM gets the CRD field descriptions | Upjet CRDs carry the cloud defaults (DynamoDB encryption, sizes) that models otherwise guess wrong |
 | No agent loop at admission | Webhooks time out after at most 30 s; an agent with cluster access adds latency and can leak what it reads into the denial message |
+| Only changes made by users are judged, whether made directly or through a tool such as Argo CD. Parts of a manifest that Kubernetes maintains are left out. See [What counts as a change](#what-counts-as-a-change) | Kubernetes rewrites objects constantly. Judging those writes costs time and money, and a rejection would block Kubernetes instead of a person who can fix the manifest |
 | Verdict cache per manifest hash | Answers vary slightly between runs; without a cache, reapplying until it passes is a way through |
 | Every LLM overturn is logged | Overturns are the only way a Jev rejection becomes an admission, so they're the record of misses |
 | Exemptions, like Kyverno's PolicyException: a namespaced `Exemption` kind that lists rule names and specific resources, with a required reason and an optional expiry | A wrong block costs minutes instead of a stuck deployment. The reason and expiry keep exemptions reviewable |
@@ -68,6 +69,16 @@ spec:
 - Upper limits: 4000 characters for `rule`, 100 entries for each list in `match`. All rules for a manifest share one request to the decision model, so one oversized rule could make every request too big.
 - The webhook configuration is generated from the rules, so the API server doesn't call dot-policy for groups no rule covers. Kubernetes accepts only exact groups or `*`, so group wildcards are expanded from the installed CRDs and updated when CRDs are added.
 
+#### What counts as a change
+
+Work for the webhook and audit slices:
+
+- The parts Kubernetes maintains are left out: `status`, and in `metadata` fields such as `managedFields`, `resourceVersion`, `generation`, `uid` and `creationTimestamp`.
+- On update, the webhook compares the old and the new object without those parts. If nothing else changed, it admits without judging.
+- Writes made by Kubernetes' own components are skipped, such as Endpoints and EndpointSlices written by the control plane. GitOps tools, Crossplane and other operators are not Kubernetes' own components: their writes are judged. Being in `kube-system` is not enough to count as one, because operators can run there too.
+- Audit has no request to look at, so it sees neither the old object nor who wrote it. It leaves out the same parts, so a change in them alone doesn't cause a new judgment. How it recognizes objects written by Kubernetes' own components is for the audit slice to work out.
+- **Proposal, awaiting the user's confirmation:** when a Kubernetes controller creates an object for an owner (a Pod for a Deployment), skip it only if the rule also covers the owner's kind. Otherwise a rule that names only `pods` could be avoided by creating a Deployment.
+
 For the webhook slice:
 
 - The generated webhook configuration must list `pods/ephemeralcontainers` and `pods/resize` explicitly wherever a rule covers `pods`. Neither `pods` nor `*` matches them there. Checked with envtest on Kubernetes 1.34.1 and 1.37.0: both arrive as an `UPDATE` with the whole Pod.
@@ -88,7 +99,7 @@ For the webhook slice:
 
 ### What leaves the cluster
 
-- Only resources that a rule covers are sent, without `managedFields` and the last-applied annotation.
+- Only resources that a rule covers are sent, without the last-applied annotation and the [parts Kubernetes maintains](#what-counts-as-a-change).
 - Values are redacted on a best-effort basis: known formats (private keys, AWS keys, JWTs), field names such as `password` or `token`, CRD fields with `format: password`, and paths users add. A `<redacted>` marker shows the judge that a value was there.
 - Redaction can't find every secret. Document that, and point users who can't accept it to self-hosted models.
 
