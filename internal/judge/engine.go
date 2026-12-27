@@ -410,7 +410,7 @@ func (e *Engine) prepare(ctx context.Context, object map[string]any, rules []ord
 	j := judgment{resource: resourceOf(object), rules: rules}
 	const interrupted = "there was no time left to prepare the manifest"
 	// The slots of preparing are for work that takes CPU. A lookup can wait for the API server,
-	// so it never holds one: kinds without a CRD would wait too. A schema isn't kept while
+	// so it never holds one: built-in kinds would wait too. A schema isn't kept while
 	// waiting for a slot of withSchema. The source then has it in its cache, or reads it again.
 	schema, schemaErr := e.schema(ctx, object)
 	if schema != nil {

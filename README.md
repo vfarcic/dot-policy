@@ -348,10 +348,11 @@ Get limits that are hard to use up for one user. These are estimates for the wor
 | One user | 25 million tokens, 600 requests | 10 million tokens, 200 requests |
 | The service accounts of one namespace | 80 million tokens, 2,000 requests | 20 million tokens, 400 requests |
 
-- Ordinary manifests have a few hundred to a few thousand tokens, so lower limits work until somebody uses them up on purpose. At the least, take those for one user.
+- Ordinary manifests have a few hundred to a few thousand tokens, so lower limits work until somebody uses them up on purpose. At the least, take those for one user. They don't cover the service accounts that the same person can use, see below.
 - In December 2026, OpenAI's limits for gpt-6-luna were 2, 10 or 180 million tokens per minute, depending on the account's usage tier. Jev's documentation gives no numbers, so ask for yours.
 - They can't prevent every rate limit. OpenAI also answers 429 (`slow_down`) when traffic grows too fast, even within the limits: above 1 million tokens per minute, it asks for at most 50% more every 15 minutes. A burst of big, flagged manifests from one user can be enough. Nothing is admitted because of it, but flagged manifests of others are rejected too until it is over.
-- Providers may count the requests that they refuse. Judgments that end in a rate limit therefore count against their author's share, so that nobody can keep a limit reached by trying again and again. After the burst, one user is left with the default of 2 judgments per second.
+- Providers may count the requests that they refuse. Judgments that end in a rate limit therefore count against their author's share, so that nobody can keep a limit reached by trying again and again. After the burst, one user is left with the default of 2 judgments per second. For the same reason, a request that was refused with 429 is never repeated.
+- **One person can have several shares:** their own, and one for each namespace whose service accounts they can use, with 5 judgments per second. Your limits have to be above the sum, or that person can keep them reached: 2 + 5 + 5 per second are 720 requests per minute to the classifier, more than the 600 for one user.
 - Several users together can still reach a limit, and audit counts too: use a separate account or project for everything else that calls the models.
 - If you can't get such limits, lower `-admission-concurrency-per-…` and `-admission-burst-per-…`, and `-audit-rate`.
 
@@ -605,7 +606,7 @@ A resource that gets no answer although the judges work, for example because the
 | A score is low | 1 to the decision model, 1 to the LLM | 10,000 |
 | At most | 2 to the decision model, 4 to the LLM | 30,000 |
 
-The maximum is for judges that work badly: a request that fails with HTTP status 5xx is repeated once, as is one that fails with 429 if the provider says when to try again, and the LLM is asked again without the field descriptions if they don't fit.
+The maximum is for judges that work badly: a request that fails with HTTP status 5xx is repeated once, and the LLM is asked again without the field descriptions if they don't fit.
 
 In our [evaluation](research/2026-12-judge-engine/README.md), at list prices of December 2026, a request to Jev cost about $0.00004 and one to gpt-6-luna about $0.0004. 5,000 judgments therefore cost between $0.20 and $2.20 a day. Manifests there were small. Tokens make up the price. If all manifests were at the limit of 128 KiB, about 40,000 tokens, we estimate $30 a day with one request to each judge, and $100 if every request was repeated. Set a spending limit with the providers too.
 
@@ -651,7 +652,7 @@ No label names a rule, resource or namespace.
 
 Both judges are Go interfaces. The LLM adapter works with any OpenAI-compatible Chat Completions API that supports structured outputs, with a configurable URL and model. API keys come only from the environment: `TYPESAFE_API_KEY` and `OPENAI_API_KEY`. With a key set, an `http` URL is refused unless it is explicitly allowed (`-allow-http`), which is meant for models inside the cluster. Without a key, `http` is accepted, and manifests are then sent unencrypted. The manager warns at startup about judges reached over `http`.
 
-At most 16 manifests are judged at the same time by default; the others wait. A judgment that doesn't finish within 25 seconds, including the wait, is a judge failure. Identical manifests share a judgment, but not its deadline: if it runs out of time, those who came later get another one. A judge that answers with HTTP status 5xx is asked once more if there is time, and one that answers with 429 only if it also says when, with a `Retry-After` header in seconds.
+At most 16 manifests are judged at the same time by default; the others wait. A judgment that doesn't finish within 25 seconds, including the wait, is a judge failure. Identical manifests share a judgment, but not its deadline: if it runs out of time, those who came later get another one. A judge that answers with HTTP status 5xx is asked once more if there is time, after the seconds in its `Retry-After` header if it has one. One that answers with 429 isn't, whatever that header says.
 
 CRD authors are trusted: the LLM relies on the defaults that field descriptions document, so a false one ("always private") can get a violation overturned.
 
