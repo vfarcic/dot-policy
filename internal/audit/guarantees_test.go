@@ -39,6 +39,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	policyv1alpha1 "github.com/vfarcic/dot-policy/api/v1alpha1"
@@ -52,6 +53,12 @@ import (
 const reportQuota = "count/policyreports.wgpolicyk8s.io"
 
 const appLabel = "app"
+
+// newText is what a rule says after a change.
+const newText = "Something else."
+
+// diskName is the claim template of the StatefulSets.
+const diskName = "disk"
 
 // report reads one of audit's reports.
 func (f *fixture) report(namespace, name string) *policyReport {
@@ -199,7 +206,7 @@ func TestViolationSurvivesFailures(t *testing.T) {
 			cm := f.configMap("x", bad)
 			f.run()
 			found := f.results(f.namespace)["x a"]
-			f.update(b, func() { b.Spec.Rule = "Something else." })
+			f.update(b, func() { b.Spec.Rule = newText })
 			f.judges.fail(failure.model, failure.llm)
 			check := func(when string) {
 				t.Helper()
@@ -369,7 +376,7 @@ func TestDailyLimitLasts(t *testing.T) {
 		f.configMap(name, bad)
 	}
 	f.runAsking(3, "first audit")
-	f.update(rule, func() { rule.Spec.Rule = "Something else." })
+	f.update(rule, func() { rule.Spec.Rule = newText })
 	f.state = NewState(k8s, client.ObjectKeyFromObject(secret))
 	f.restart(k8s, config)
 	f.runAsking(1, "after a change of the rule and a restart")
@@ -388,6 +395,39 @@ func TestDailyLimitLasts(t *testing.T) {
 	}
 	if string(secret.Data["tls.crt"]) != "c" || len(secret.Data[keyEntry]) != keyBytes {
 		t.Errorf("the Secret has %d entries, the key %d bytes", len(secret.Data), len(secret.Data[keyEntry]))
+	}
+}
+
+// TestNewKey changes the key as the README says.
+func TestNewKey(t *testing.T) {
+	f := newFixture(t)
+	secret := &corev1.Secret{Name: "state", Namespace: f.namespace}
+	f.create(secret)
+	f.state = NewState(k8s, client.ObjectKeyFromObject(secret))
+	f.restart(k8s, config)
+	f.rule("r", "configmaps")
+	f.configMap("a", bad)
+	f.configMap("b", "fine")
+	f.runAsking(2, "first audit")
+	before := f.results(f.namespace)["a r"].Properties[propertySeal]
+	patch := client.RawPatch(types.JSONPatchType, []byte(`[{"op": "remove", "path": "/data/audit-key"}]`))
+	removeKey := func() {
+		t.Helper()
+		if err := k8s.Patch(t.Context(), secret, patch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removeKey()
+	f.runAsking(0, "with a new key, while the engine remembers the verdicts")
+	f.expect("r", 2, 1, 0, 0, policyv1alpha1.ReasonComplete)
+	if f.results(f.namespace)["a r"].Properties[propertySeal] == before {
+		t.Error("the old seal is still used")
+	}
+	removeKey()
+	f.restart(k8s, config)
+	f.runAsking(2, "with a new key, after a restart")
+	if used, err := f.state.giveBack(t.Context(), 0, f.auditor.now()); err != nil || used.Judgments != 4 {
+		t.Errorf("usage = %+v, %v", used, err)
 	}
 }
 
@@ -425,7 +465,7 @@ func TestStatusIsNotCurrent(t *testing.T) {
 	f.offset += 3 * time.Minute
 	f.run()
 	f.expect("r", 1, 1, 0, 0, policyv1alpha1.ReasonComplete)
-	f.update(rule, func() { rule.Spec.Rule = "Something else." })
+	f.update(rule, func() { rule.Spec.Rule = newText })
 	if rules, err = f.auditor.listRules(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -585,7 +625,9 @@ func TestPodsThatDiffer(t *testing.T) {
 		}}}
 	})
 	pod("node-selector", func(s *corev1.PodSpec) { s.NodeSelector = map[string]string{"pool": bad} })
-	pod("toleration", func(s *corev1.PodSpec) { s.Tolerations = []corev1.Toleration{{Key: bad, Operator: corev1.TolerationOpExists}} })
+	pod("toleration", func(s *corev1.PodSpec) {
+		s.Tolerations = []corev1.Toleration{{Key: bad, Operator: corev1.TolerationOpExists}}
+	})
 	pod("token", func(s *corev1.PodSpec) { s.AutomountServiceAccountToken = new(true) })
 	f.rule("r", "pods", "replicasets")
 	f.runAsking(9, "the owner and what differs from it")
@@ -624,7 +666,7 @@ func TestCraftedOwners(t *testing.T) {
 	f.create(pod)
 	set := &appsv1.StatefulSet{Name: "set", Namespace: f.namespace, Spec: appsv1.StatefulSetSpec{
 		Selector: selector, Template: template("good"),
-		VolumeClaimTemplates: []corev1.PersistentVolumeClaim{{Name: "disk", Spec: claim("2Gi")}},
+		VolumeClaimTemplates: []corev1.PersistentVolumeClaim{{Name: diskName, Spec: claim("2Gi")}},
 	}}
 	f.create(set)
 	deployment := &appsv1.Deployment{Name: "deployment", Namespace: f.namespace, Spec: appsv1.DeploymentSpec{Selector: selector, Template: template("good")}}

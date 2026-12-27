@@ -119,9 +119,10 @@ func TestPodFingerprint(t *testing.T) {
 			t.Errorf("%s: the same as the template: %v", name, got)
 		}
 	}
+	const yes = "true"
 	for field, value := range map[string]string{
-		"hostNetwork": "true", "hostPID": "true", "hostIPC": "true", "hostUsers": "true", "shareProcessNamespace": "true",
-		"securityContext": `{"runAsUser": 0}`, "serviceAccountName": `"admin"`, "automountServiceAccountToken": "true",
+		"hostNetwork": yes, "hostPID": yes, "hostIPC": yes, "hostUsers": yes, "shareProcessNamespace": yes,
+		"securityContext": `{"runAsUser": 0}`, "serviceAccountName": `"admin"`, "automountServiceAccountToken": yes,
 		"nodeSelector": `{"a": "b"}`, "affinity": `{"podAffinity": {"a": []}}`, "runtimeClassName": `"r"`, "dnsPolicy": `"None"`,
 		"dnsConfig": `{"nameservers": ["1.1.1.1"]}`, "hostAliases": `[{"ip": "1.1.1.1"}]`, "enableServiceLinks": "false",
 		"schedulerName": `"s"`, "restartPolicy": `"Never"`, "terminationGracePeriodSeconds": "1", "activeDeadlineSeconds": "1",

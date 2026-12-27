@@ -82,8 +82,8 @@ func hashOf(values ...any) uint32 {
 func violates(question, rule string) bool { return hashOf(question, rule)%3 == 0 }
 
 // fails reports whether there is no answer to a question. The caller holds mu.
-func (m *moody) fails(judge, question string) bool {
-	return float64(hashOf(m.seed, m.step, judge, question)%1000) < m.failing*1000
+func (m *moody) fails(who, question string) bool {
+	return float64(hashOf(m.seed, m.step, who, question)%1000) < m.failing*1000
 }
 
 func (m *moody) Score(_ context.Context, r judge.ScoreRequest) (judge.ScoreResponse, error) {
@@ -504,13 +504,23 @@ func (w *world) shown() (passes map[string]int64, results map[string]reportResul
 
 func resultKey(o thing, rule string) string { return fmt.Sprintf("%v %s", o, rule) }
 
-// check compares what audit shows with the answers that the judges really gave.
-func (w *world) check() {
+// expectation is what audit has to show.
+type expectation struct {
+	complies  map[string]int64 // by namespace: passes that a judge gave
+	covered   map[string]int32 // by rule, as the others
+	loose     map[string]int32 // how much covered may differ
+	unknown   map[string]int32 // neither judged to comply nor reported
+	unwritten map[string]int32 // the same, where reports can't be written
+	wrong     []string
+}
+
+func (w *world) covers(rule *policyv1alpha1.Rule, k served.Kind, namespace string) bool {
+	return match.Covers(rule.Spec.Match, k.In(namespace), w.config.ExcludedNamespaces)
+}
+
+// expect finds out what audit has to show.
+func (w *world) expect(rules []*policyv1alpha1.Rule, results map[string]reportResult) *expectation {
 	w.Helper()
-	rules, err := w.auditor.listRules(w.Context())
-	if err != nil {
-		w.Fatal(err)
-	}
 	exemptions, err := w.auditor.listExemptions(w.Context())
 	if err != nil {
 		w.Fatal(err)
@@ -520,25 +530,18 @@ func (w *world) check() {
 	if err != nil {
 		w.Fatal(err)
 	}
-	complies := map[string]int64{} // by namespace
-	passes, results := w.shown()
-	covered, loose, wrong := map[string]int32{}, map[string]int32{}, []string{}
-	unknown, unwritten := map[string]int32{}, map[string]int32{}
-	covers := func(rule *policyv1alpha1.Rule, k served.Kind, namespace string) bool {
-		return match.Covers(rule.Spec.Match, k.In(namespace), w.config.ExcludedNamespaces)
-	}
-	kindOf := func(r schema.GroupResource) served.Kind {
-		return generatedKinds[slices.IndexFunc(generatedKinds, func(k served.Kind) bool { return k.Resource == r })]
-	}
-	for o := range w.moved {
-		for _, rule := range rules {
-			if covers(rule, kindOf(o.resource), o.namespace) {
-				loose[rule.Name]++
-				complies[o.namespace]++
-			}
-		}
+	e := &expectation{
+		complies: map[string]int64{}, covered: map[string]int32{}, loose: map[string]int32{}, unknown: map[string]int32{}, unwritten: map[string]int32{},
 	}
 	for _, k := range generatedKinds {
+		for o := range w.moved {
+			for _, rule := range rules {
+				if o.resource == k.Resource && w.covers(rule, k, o.namespace) {
+					e.loose[rule.Name]++
+					e.complies[o.namespace]++
+				}
+			}
+		}
 		list := &unstructured.UnstructuredList{}
 		list.SetGroupVersionKind(k.GVK.GroupVersion().WithKind(k.GVK.Kind + "List"))
 		if err := k8s.List(w.Context(), list); err != nil {
@@ -549,10 +552,10 @@ func (w *world) check() {
 			o := thing{k.Resource, object.GetNamespace(), object.GetName()}
 			input := judge.Input{Object: object.Object}
 			for _, rule := range rules {
-				if !covers(rule, k, o.namespace) {
+				if !w.covers(rule, k, o.namespace) {
 					continue
 				}
-				covered[rule.Name]++
+				e.covered[rule.Name]++
 				if match.Exemption(exemptions[o.namespace], rule.Name, k.In(o.namespace), o.name, w.auditor.now()) == nil {
 					input.Rules = append(input.Rules, judge.RuleFrom(rule))
 				}
@@ -564,46 +567,60 @@ func (w *world) check() {
 				w.Fatal(err)
 			}
 			for _, rule := range input.Rules {
-				key := resultKey(o, rule.Name)
-				result, reported := results[key]
-				judged := w.moody.answered[asked.question]
-				violated := violates(asked.question, rule.Text)
-				full := w.client.full[o.namespace] // then the reports are old
-				switch {
-				case judged && !violated:
-					complies[o.namespace]++
-					if reported && !full && result.Result == resultFail && result.Properties[propertyOutdated] == "" {
-						wrong = append(wrong, "a violation that is none: "+key)
-					}
-				case full && reported && result.Result == resultFail: // written before
-				case full:
-					unwritten[rule.Name]++ // so the status may not say that all is well
-				case !reported:
-					unknown[rule.Name]++ // so it has to be pending
-				}
-				if before := w.before[key]; before.Result == resultFail && !full &&
-					reported && result.Properties[propertyOutcome] == string(judge.CouldNotJudge) {
-					wrong = append(wrong, "a failure replaced a violation: "+key)
-				}
+				w.compare(e, o, rule, asked.question, results)
 			}
 		}
 	}
+	return e
+}
+
+// compare checks what is shown about an object and a rule.
+func (w *world) compare(e *expectation, o thing, rule judge.Rule, question string, results map[string]reportResult) {
+	key := resultKey(o, rule.Name)
+	result, reported := results[key]
+	full := w.client.full[o.namespace] // then the reports are old
+	switch {
+	case w.moody.answered[question] && !violates(question, rule.Text):
+		e.complies[o.namespace]++
+		if reported && !full && result.Result == resultFail && result.Properties[propertyOutdated] == "" {
+			e.wrong = append(e.wrong, "a violation that is none: "+key)
+		}
+	case full && reported && result.Result == resultFail: // written before
+	case full:
+		e.unwritten[rule.Name]++ // so the status may not say that all is well
+	case !reported:
+		e.unknown[rule.Name]++ // so it has to be pending
+	}
+	if w.before[key].Result == resultFail && !full && reported && result.Properties[propertyOutcome] == string(judge.CouldNotJudge) {
+		e.wrong = append(e.wrong, "a failure replaced a violation: "+key)
+	}
+}
+
+// check compares what audit shows with the answers that the judges really gave.
+func (w *world) check() {
+	w.Helper()
+	rules, err := w.auditor.listRules(w.Context())
+	if err != nil {
+		w.Fatal(err)
+	}
+	passes, results := w.shown()
+	e := w.expect(rules, results)
 	for _, rule := range rules {
-		status := rule.Status
-		off := *status.Covered - covered[rule.Name]
-		if off > loose[rule.Name] || -off > loose[rule.Name] || *status.Pending < unknown[rule.Name] ||
-			unknown[rule.Name]+unwritten[rule.Name] > 0 && status.Conditions[0].Status != metav1.ConditionFalse {
-			wrong = append(wrong, fmt.Sprintf("%s covers %d objects, %d are neither judged to comply nor reported, %d more can't be, but the status is %s: %s",
-				rule.Name, covered[rule.Name], unknown[rule.Name], unwritten[rule.Name], status.Conditions[0].Reason, status.Conditions[0].Message))
+		status, name := rule.Status, rule.Name
+		off := *status.Covered - e.covered[name]
+		if off > e.loose[name] || -off > e.loose[name] || *status.Pending < e.unknown[name] ||
+			e.unknown[name]+e.unwritten[name] > 0 && status.Conditions[0].Status != metav1.ConditionFalse {
+			e.wrong = append(e.wrong, fmt.Sprintf("%s covers %d objects, %d are neither judged to comply nor reported, %d more can't be, but the status is %s: %s",
+				name, e.covered[name], e.unknown[name], e.unwritten[name], status.Conditions[0].Reason, status.Conditions[0].Message))
 		}
 	}
 	for namespace, pass := range passes {
-		if pass > complies[namespace] && !w.client.full[namespace] {
-			wrong = append(wrong, fmt.Sprintf("the reports in %q count %d passes, but only %d were judged", namespace, pass, complies[namespace]))
+		if pass > e.complies[namespace] && !w.client.full[namespace] {
+			e.wrong = append(e.wrong, fmt.Sprintf("the reports in %q count %d passes, but only %d were judged", namespace, pass, e.complies[namespace]))
 		}
 	}
-	if len(wrong) > 0 {
-		w.Fatalf("%s\nafter:\n%s", strings.Join(wrong, "\n"), strings.Join(w.log, "\n"))
+	if len(e.wrong) > 0 {
+		w.Fatalf("%s\nafter:\n%s", strings.Join(e.wrong, "\n"), strings.Join(w.log, "\n"))
 	}
 	w.before = results
 	clear(w.moved)

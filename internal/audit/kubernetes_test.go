@@ -55,7 +55,7 @@ func TestWhatKubernetesAdds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const namespace = "default"
+	const namespace, settings = "default", "settings"
 	create := func(object client.Object) {
 		t.Helper()
 		if err := c.Create(t.Context(), object); err != nil {
@@ -75,9 +75,9 @@ func TestWhatKubernetesAdds(t *testing.T) {
 			Ports:         []corev1.ContainerPort{{ContainerPort: 80}, {ContainerPort: 81, HostPort: 81}},
 			LivenessProbe: &corev1.Probe{HTTPGet: &corev1.HTTPGetAction{Port: intstr.FromInt32(80)}},
 			Env:           []corev1.EnvVar{{Name: "IP", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "status.podIP"}}}},
-			VolumeMounts:  []corev1.VolumeMount{{Name: "settings", MountPath: "/settings"}},
+			VolumeMounts:  []corev1.VolumeMount{{Name: settings, MountPath: "/settings"}},
 		}},
-		Volumes:     []corev1.Volume{{Name: "settings", ConfigMap: &corev1.ConfigMapVolumeSource{Name: "settings"}}},
+		Volumes:     []corev1.Volume{{Name: settings, ConfigMap: &corev1.ConfigMapVolumeSource{Name: settings}}},
 		HostNetwork: true,
 		Tolerations: []corev1.Toleration{{Key: "mine", Operator: corev1.TolerationOpExists}},
 	}}
@@ -106,7 +106,7 @@ func TestWhatKubernetesAdds(t *testing.T) {
 		}
 	}
 	meta := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: namespace} }
-	claims := []corev1.PersistentVolumeClaim{{Name: "disk", Spec: corev1.PersistentVolumeClaimSpec{
+	claims := []corev1.PersistentVolumeClaim{{Name: diskName, Spec: corev1.PersistentVolumeClaimSpec{
 		AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}},
 	}}}
 	for i, test := range []struct {
@@ -121,7 +121,7 @@ func TestWhatKubernetesAdds(t *testing.T) {
 			Selector: selector, Template: template, ServiceName: "s", VolumeClaimTemplates: claims,
 		}}, func(spec *corev1.PodSpec) {
 			spec.Hostname, spec.Subdomain = "pod-3", "s"
-			spec.Volumes = append([]corev1.Volume{{Name: "disk", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "disk-pod-3"}}}, spec.Volumes...)
+			spec.Volumes = append([]corev1.Volume{{Name: diskName, PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "disk-pod-3"}}}, spec.Volumes...)
 		}},
 		{"Job", "jobs", &batchv1.Job{ObjectMeta: meta("a"), Spec: batchv1.JobSpec{
 			Template: once, CompletionMode: new(batchv1.IndexedCompletion), Completions: new(int32(2)),
