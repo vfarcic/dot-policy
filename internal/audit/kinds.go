@@ -148,8 +148,6 @@ func (o *owners) describes(ctx context.Context, owner schema.GroupResource, refe
 		}
 		fingerprint, err := match.ClaimFingerprint(spec)
 		return err == nil && o.claims[newClaimID(id, name, fingerprint)]
-	case "resourceclaims":
-		return o.claims[newClaimID(id, object.GetName(), [sha256.Size]byte{})]
 	case "controllerrevisions":
 		return true // it only keeps an earlier template, which nothing uses unless its owner does
 	}
@@ -169,9 +167,6 @@ type ownerObject struct {
 			Name      string
 			Ephemeral struct{ VolumeClaimTemplate claimTemplate }
 		}
-	}
-	Status struct {
-		ResourceClaimStatuses []struct{ ResourceClaimName string }
 	}
 }
 
@@ -263,9 +258,6 @@ func (o *owners) addClaims(id ownerID, owner ownerObject) error {
 				return err
 			}
 		}
-	}
-	for _, claim := range owner.Status.ResourceClaimStatuses {
-		o.claims[newClaimID(id, claim.ResourceClaimName, [sha256.Size]byte{})] = true
 	}
 	return nil
 }

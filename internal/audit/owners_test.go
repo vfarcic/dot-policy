@@ -156,8 +156,7 @@ func (c chain) isJudged() bool {
 	if first.judged || first.idle || len(c) == 1 {
 		return first.judged
 	}
-	// A Pod only names its ResourceClaims.
-	return (c[1].image == first.image || first.kind.GVK.Kind == "ResourceClaim") && c[1:].isJudged()
+	return c[1].image == first.image && c[1:].isJudged()
 }
 
 // same reports whether judging the last object is enough.
@@ -223,8 +222,14 @@ func TestSomebodyIsJudged(t *testing.T) {
 			}
 		}
 	}
-	if len(pairs) != 12 {
+	if len(pairs) != 11 {
 		t.Errorf("%d pairs of kinds were tried: %v", len(pairs), pairs)
+	}
+
+	// The Pod names its claim, but doesn't say what is in it.
+	links = newChain(t, []served.Kind{workload("resource.k8s.io", "ResourceClaim"), workload("", "Pod")}, 1, false)
+	if check(t); !links[0].judged {
+		t.Errorf("nobody judges the claim: %s", links)
 	}
 }
 

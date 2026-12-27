@@ -160,6 +160,9 @@ func TestCreatedFor(t *testing.T) {
 		"one name for all, claim":          {controllerManager, claims, "v1", podKind, []schema.GroupResource{statefulSets, pod}},
 		"one name for all, Pod":            {controllerManager, pod, apps, replicaSet, []schema.GroupResource{replicaSets}},
 		"a kind that is never an owner":    {controllers + "replicaset-controller", pod, "example.com/v1", replicaSet, nil},
+		"ResourceClaim":                    {controllers + "resource-claim-controller", resourceClaims, "v1", podKind, []schema.GroupResource{resourceClaimTemplates}},
+		"one name for all, ResourceClaim":  {controllerManager, resourceClaims, "v1", podKind, []schema.GroupResource{resourceClaimTemplates}},
+		"ResourceClaim of the scheduler":   {"system:kube-scheduler", resourceClaims, "v1", podKind, nil},
 		"a user":                           {"jane", pod, apps, replicaSet, nil},
 		"the same name in other namespace": {"system:serviceaccount:default:replicaset-controller", pod, apps, replicaSet, nil},
 	} {

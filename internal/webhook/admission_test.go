@@ -28,6 +28,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -243,7 +244,8 @@ func TestWorkloads(t *testing.T) {
 	f.create(replicaSet)
 	existing := &corev1.Pod{Name: "existing", Namespace: f.namespace, Spec: podSpec("x")}
 	f.create(existing)
-	f.enforce(rule("both", on("pods", "replicasets", "deployments", "configmaps", "namespaces", "persistentvolumeclaims", "statefulsets"), "", "apps"))
+	f.enforce(rule("both", on("pods", "replicasets", "deployments", "configmaps", "namespaces", "persistentvolumeclaims", "statefulsets", "resourceclaims"),
+		"", "apps", resourcev1.GroupName))
 	user := as(t, "jane", nil)
 	controller := as(t, "system:serviceaccount:kube-system:replicaset-controller", nil)
 	pod := func(name string) *corev1.Pod {
@@ -272,6 +274,11 @@ func TestWorkloads(t *testing.T) {
 		claim(metav1.NewControllerRef(set, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))), client.DryRunAll))
 	denied(t, "claim that names a Pod as its owner", claims.Create(t.Context(),
 		claim(metav1.NewControllerRef(existing, corev1.SchemeGroupVersion.WithKind("Pod"))), client.DryRunAll))
+
+	// The rule covers its Pod, which only names the template.
+	denied(t, "ResourceClaim of a Pod", as(t, "system:serviceaccount:kube-system:resource-claim-controller", nil).Create(t.Context(),
+		&resourcev1.ResourceClaim{Name: "gpu", Namespace: f.namespace, Labels: map[string]string{"x": bad},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(existing, corev1.SchemeGroupVersion.WithKind("Pod"))}}, client.DryRunAll))
 
 	debug := existing.DeepCopy()
 	debug.Spec.EphemeralContainers = []corev1.EphemeralContainer{{Name: "debug", Image: bad}}

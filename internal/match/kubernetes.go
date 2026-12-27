@@ -41,6 +41,7 @@ const (
 	batchGroup = "batch"
 
 	certificatesGroup = "certificates.k8s.io"
+	resourceGroup     = "resource.k8s.io"
 
 	pods                   = "pods"
 	namespaces             = "namespaces"
@@ -98,7 +99,7 @@ var maintained = []schema.GroupResource{
 	{Group: "internal.apiserver.k8s.io", Resource: "storageversions"},
 	// Drivers write these, whenever capacity or devices change.
 	{Group: "storage.k8s.io", Resource: "csistoragecapacities"},
-	{Group: "resource.k8s.io", Resource: "resourceslices"},
+	{Group: resourceGroup, Resource: "resourceslices"},
 }
 
 // IsMaintainedKind reports whether Kubernetes writes the objects of a kind. Many of
@@ -143,21 +144,29 @@ var (
 	cronJobOwner     = owner{schema.GroupKind{Group: batchGroup, Kind: "CronJob"}, "cronjobs"}
 
 	owners = map[schema.GroupResource][]owner{
-		podOwner.groupResource():                               {replicaSetOwner, statefulSetOwner, daemonSetOwner, jobOwner, replicationOwner},
-		replicaSetOwner.groupResource():                        {deploymentOwner},
-		jobOwner.groupResource():                               {cronJobOwner},
-		{Group: appsGroup, Resource: "controllerrevisions"}:    {statefulSetOwner, daemonSetOwner},
-		{Resource: persistentVolumeClaims}:                     {statefulSetOwner, podOwner},
-		{Group: "resource.k8s.io", Resource: "resourceclaims"}: {podOwner},
+		podOwner.groupResource():                            {replicaSetOwner, statefulSetOwner, daemonSetOwner, jobOwner, replicationOwner},
+		replicaSetOwner.groupResource():                     {deploymentOwner},
+		jobOwner.groupResource():                            {cronJobOwner},
+		{Group: appsGroup, Resource: "controllerrevisions"}: {statefulSetOwner, daemonSetOwner},
+		{Resource: persistentVolumeClaims}:                  {statefulSetOwner, podOwner},
+		resourceClaims:                                      {podOwner},
 	}
+
+	// A Pod only names the template of a ResourceClaim, so judging the Pod says nothing about
+	// what is in the claim.
+	resourceClaims         = schema.GroupResource{Group: resourceGroup, Resource: "resourceclaims"}
+	resourceClaimTemplates = schema.GroupResource{Group: resourceGroup, Resource: "resourceclaimtemplates"}
 )
 
 // OwnerOf returns the owner that the object was created for by one of Kubernetes'
 // own controllers, as far as the object shows it. Users can write such a reference
 // too: only CreatedFor, or a comparison with the owner, says whether it is true.
+//
+// ResourceClaims have none: their Pod doesn't say what is in them, and nothing in them
+// proves that they come from a template.
 func OwnerOf(r schema.GroupResource, object metav1.Object) (schema.GroupResource, metav1.OwnerReference, bool) {
 	o, reference := ownerOf(r, object)
-	if reference == nil {
+	if reference == nil || r == resourceClaims {
 		return schema.GroupResource{}, metav1.OwnerReference{}, false
 	}
 	return o.groupResource(), *reference, true
@@ -195,8 +204,9 @@ var createdBy = map[string]owner{
 }
 
 // CreatedFor returns the kinds of owners that a Kubernetes controller, given by its
-// username, may have created the object for. There is more than one if it can't be told
-// which one it was. It returns none if the owner isn't known.
+// username, may have created the object for, or that of the template for a ResourceClaim.
+// They are the kinds that say what is in the object. There is more than one if it can't be
+// told which one it was. It returns none if the owner isn't known.
 //
 // The reference alone isn't enough: the StatefulSet controller copies the claim
 // templates with everything users wrote there, including owner references.
@@ -209,13 +219,13 @@ func CreatedFor(username string, r schema.GroupResource, object metav1.Object) [
 		if createdBy[controller] != named {
 			return nil
 		}
-		return []schema.GroupResource{named.groupResource()}
+		return []schema.GroupResource{contentOf(r, named)}
 	}
 	if username != controllerManager {
 		return nil
 	}
 	if r != (schema.GroupResource{Resource: persistentVolumeClaims}) {
-		return []schema.GroupResource{named.groupResource()}
+		return []schema.GroupResource{contentOf(r, named)}
 	}
 	// All controllers share the name, so a reference in a claim may come from a template.
 	var possible []schema.GroupResource
@@ -223,6 +233,14 @@ func CreatedFor(username string, r schema.GroupResource, object metav1.Object) [
 		possible = append(possible, candidate.groupResource())
 	}
 	return possible
+}
+
+// contentOf returns the kind that says what is in an object that was created for an owner.
+func contentOf(r schema.GroupResource, o owner) schema.GroupResource {
+	if r == resourceClaims {
+		return resourceClaimTemplates
+	}
+	return o.groupResource()
 }
 
 // What a cluster needs to start nodes and to repair dot-policy. A rule with
