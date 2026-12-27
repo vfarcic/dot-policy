@@ -225,7 +225,7 @@ Creations and updates, also with `--dry-run=server`, which costs the same but ch
 
 - Updates that change only what Kubernetes maintains: `managedFields`, `generation` and similar, and `status` where it is a subresource. Everything else counts as a change, also a label.
 - Updates that only remove finalizers from an object that is being deleted. Otherwise a violation could keep it from ever being deleted.
-- Updates by Kubernetes' own components, and objects they create if the rule also covers the owner's kind. A Pod of a ReplicaSet is skipped by a rule that covers `replicasets`; a rule that covers only `pods` judges it. Kubernetes is recognized only by the username of the request, never by anything in the object. Argo CD, Flux, Crossplane and other operators count as users. So do cloud controller managers: exclude the namespaces or kinds they write if their updates, such as finalizers on Services, must never be rejected.
+- Updates by Kubernetes' own components, and objects they create if the rule also covers the owner's kind. A Pod of a ReplicaSet is skipped by a rule that covers `replicasets`; a rule that covers only `pods` judges it. A ResourceClaim that Kubernetes creates for a Pod is skipped only by a rule that covers `resourceclaimtemplates`, because the Pod doesn't say what is in it. Kubernetes is recognized only by the username of the request, never by anything in the object. Argo CD, Flux, Crossplane and other operators count as users. So do cloud controller managers: exclude the namespaces or kinds they write if their updates, such as finalizers on Services, must never be rejected.
 - What Kubernetes itself creates without an owner: Endpoints, EndpointSlices, the `default` ServiceAccount, the `kube-root-ca.crt` ConfigMap and a few more.
 - What an [exemption](#exemptions) covers.
 
@@ -235,22 +235,41 @@ Creations and updates, also with `--dry-run=server`, which costs the same but ch
 
 | What happens | `onJudgeFailure: Admit` (default) | `onJudgeFailure: Block` |
 |---|---|---|
-| A judge is down, slow or rate-limited, or there are no API keys | Admitted with a warning, and audited about a minute later (without API keys, once there are some) | Rejected with "try again" |
+| A judge is down or slow, its account has no credit, or there are no API keys | Admitted with a warning, and audited about a minute later (without API keys, once there are some) | Rejected with "try again" |
 | dot-policy itself is down | Admitted. The next audit finds it | Rejected by the API server |
 | The LLM refuses to review the manifest, or its answer is cut off or unusable | Rejected | Rejected |
 | The manifest is too big or nested too deeply to judge, or dot-policy fails while it works on it | Rejected | Rejected |
 | The client's timeout is too short for the judges | Rejected with "try again" | Rejected with "try again" |
 | Somebody's [share](#limits-per-user) of the judges is used up, or all users together have too much to judge | Rejected with "try again" | Rejected with "try again" |
 
-Outages admit, authors don't: the author of a request can cause the last five, so admitting them would be a way around the rules. The LLM is asked only when the classifier has already flagged the manifest.
+| The [rate limit](#rate-limits-of-the-providers) at a judge's provider is reached (HTTP 429) | Rejected with "try again" | Rejected with "try again" |
+
+Outages admit, authors don't: the author of a request can cause the last six, so admitting them would be a way around the rules. The LLM is asked only when the classifier has already flagged the manifest.
 
 - **That time ran out doesn't count as an outage by itself.** A manifest is admitted without a judgment only if a judge failed when it was asked about this manifest, with all the time it is ever given, or if the manifest had to wait because the classifier didn't answer others. An LLM that takes long for some manifests is no reason to admit others: while it is down, a manifest that has to wait for flagged ones of the same author is rejected with "try again".
 
 - **An LLM that takes too long counts as an outage,** also for a manifest that the classifier flagged. The warning then says that it may violate the rule, and the reason in the metric is `JudgeFailedFlagged`. A manifest made to keep the LLM thinking could use this, until the audit a minute later finds it. Use `Block` where that matters.
-- **A burst of big manifests can use up the quota you have with a provider.** Its HTTP 429 looks like an outage, and then manifests of others are admitted too. Give dot-policy a quota well above the [limits](#limits-per-user), and alert on `JudgeFailed` and `JudgeFailedFlagged`.
 - **"Try again" comes with a `Retry-After` header.** `kubectl` and most controllers then retry by themselves, up to ten times, before they show the message. During an outage, a manifest under a rule with `Block` can therefore take minutes to be rejected.
 
 dot-policy answers within 27 of the 30 seconds that Kubernetes allows a webhook, or earlier if the client has a shorter timeout. Judges need up to 25 seconds when they are slow, so don't set a shorter `--request-timeout`. Keep `-jev-timeout` and `-llm-timeout` together at 25 seconds or less for the same reason: a judge that hangs for longer is no outage for the webhook, so flagged manifests are rejected with "try again". A judgment goes on when a client gives up, and the next try finds its answer.
+
+### Rate limits of the providers
+
+Whoever sends many big manifests can reach the rate limit that you have with a provider. That is no outage, or it would be a way around the rules. **While a limit is reached, manifests that need that judge are rejected with "try again", whoever sends them,** also those that comply, and whatever `onJudgeFailure` says. The reason in the metric is `JudgeRateLimited`: alert on it. If the LLM has the limit, only manifests that the classifier flagged are affected.
+
+An account that can't pay or has reached a spending limit is an outage, because it lasts until somebody changes the account. OpenAI has [error codes](https://developers.openai.com/api/docs/guides/rate-limits) for that. Jev documents only HTTP 429 for its rate limit and nothing about credit. If it answered with 429 for an account without credit, manifests would be rejected until there is some.
+
+Get limits that one user can't use up. These are estimates for the worst case with the default [limits per user](#limits-per-user), when all manifests are at the maximum of 128 KiB, about 40,000 tokens:
+
+| Per minute and replica | Classifier | LLM |
+|---|---|---|
+| One user | 25 million tokens, 600 requests | 10 million tokens, 200 requests |
+| The service accounts of one namespace | 80 million tokens, 2,000 requests | 20 million tokens, 400 requests |
+
+- Ordinary manifests have a few hundred to a few thousand tokens, so lower limits work until somebody uses them up on purpose. At the least, take those for one user.
+- In December 2026, OpenAI's limits for gpt-6-luna were 2, 10 or 180 million tokens per minute, depending on the account's usage tier. Jev's documentation gives no numbers, so ask for yours.
+- Several users together can still reach a limit, and audit counts too: use a separate account or project for everything else that calls the models.
+- If you can't get such limits, lower `-admission-concurrency-per-…` and `-admission-burst-per-…`, and `-audit-rate`.
 
 ### How it can't lock the cluster
 
@@ -311,7 +330,7 @@ Nobody can use up the judges for the others. The service accounts of a namespace
 | `-admission-burst-per-…` | `500` | `5000` | Judgments that somebody can cause at once |
 | `-admission-rate-per-…` | `2` | `5` | Judgments per second after that |
 
-The flags end with `user` or `service-accounts`. Nobody can use more than half of the memory for reading manifests either, or a quarter of the one for waiting requests. What becomes free goes to those who use the least, and small manifests don't wait for big ones.
+The flags end with `user` or `service-accounts`. Nobody can use more than half of the memory for reading manifests either, or a quarter of the one for waiting requests. What becomes free goes to those who use the least, and among equals to those whose last turn is longest ago. Small manifests don't wait for big ones.
 
 A manifest that waits too long is rejected, not admitted. Otherwise flooding dot-policy would be a way around the rules. If the wait is long because the classifier doesn't answer, that is an outage: at least half of the time of somebody's own slots, or of all slots, must have been lost to that.
 
@@ -437,6 +456,7 @@ The manager makes that key when it starts for the first time. It keeps it in the
   - These differences of a Pod **aren't noticed**, because Kubernetes sets the fields itself in ways that can't be recognized: labels and annotations, `nodeName`, `priorityClassName`, `imagePullSecrets`, `hostname`, `subdomain`, other values of requests and limits or additional ones, `imagePullPolicy: Always` and tolerations for the taints that Kubernetes sets on nodes (`node.kubernetes.io/not-ready` and similar). A Pod without a request or limit that its template has is judged, and so is one with another `imagePullPolicy` than `Always` or its template's. For the Pods of a DaemonSet it is also the required node affinity, and for a service account with `automountServiceAccountToken: false` that a Pod mounts the token anyway. Write rules about these for the owners, and check Pods with Kyverno.
   - Kubernetes and its distributions can add more, depending on their configuration: a node selector or tolerations from a RuntimeClass or a namespace, or another source in the token's volume. Such Pods are judged one by one, and so are those of a template with more than about 40 containers.
   - A ReplicaSet is skipped only if its Pod template is exactly that of its Deployment, and a Job only if its whole `spec` is that of its CronJob's template, apart from the labels, the selector and the defaults that Kubernetes adds. PersistentVolumeClaims are compared by name and `spec`, so one that was resized is judged. Their own labels and annotations aren't compared, and neither is the number of replicas.
+  - ResourceClaims are always judged, also those that Kubernetes creates from a template: their Pod only names them. Every Pod with a template for one therefore costs a judgment of its own. Leave `resourceclaims` out of a rule and name `resourceclaimtemplates` if that costs too much.
   - ReplicaSets without replicas and ControllerRevisions aren't compared: nothing runs from them. Pods that point at a ReplicaSet without replicas are judged themselves, which can also happen to Pods that are being terminated after a rollout.
 - Kinds that Kubernetes or its drivers write and that change constantly: Endpoints, EndpointSlices, ComponentStatuses, LeaseCandidates, PodCertificateRequests, IPAddresses, StorageVersions, CSIStorageCapacities, ResourceSlices and everything in `*.metrics.k8s.io`. A rule that names one of them never gets `Audited=True`. The `kube-root-ca.crt` ConfigMap, which Kubernetes restores after every change, isn't judged either.
 - What an [exemption](#exemptions) covers. It is reported as skipped.
@@ -500,7 +520,7 @@ No label names a rule, resource or namespace.
 | `dot_policy_audit_pending_resources` | Resources the last audit left to judge |
 | `dot_policy_audit_last_finished_timestamp_seconds` | When the last audit finished |
 | `dot_policy_audit_daily_judgments`, `dot_policy_audit_daily_judgments_limit` | Judgments that count towards the daily limit, and the limit |
-| `dot_policy_admission_duration_seconds` | Admission requests by `decision` (`admitted`, `denied`, `failed`) and `reason`, such as `Violated`, `Complies`, `JudgeFailed`, `JudgeFailedFlagged`, `Exempted`, `TimeoutTooShort`, `TooManyRequests` or `Canceled` |
+| `dot_policy_admission_duration_seconds` | Admission requests by `decision` (`admitted`, `denied`, `failed`) and `reason`, such as `Violated`, `Complies`, `JudgeFailed`, `JudgeFailedFlagged`, `Exempted`, `TimeoutTooShort`, `TooManyRequests`, `JudgeRateLimited` or `Canceled` |
 | `dot_policy_rules_not_enforced` | Rules in `Enforce` mode that aren't enforced as they should be, by `reason` |
 | `dot_policy_webhook_certificate_expiry_timestamp_seconds` | When the certificate that dot-policy made expires |
 
