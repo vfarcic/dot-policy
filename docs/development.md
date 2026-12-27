@@ -51,20 +51,21 @@ The latest results are in [research/2026-12-judge-engine](../research/2026-12-ju
 ```sh
 # With fake judges. Free, and only a test of the evaluation itself
 devbox run -- hack/evaluate-cluster.sh
-# Real judges, a few manifests first
-USE_VALS=true devbox run -- hack/evaluate-cluster.sh --real-judges --scenarios scoped --only w-deployment-ok,w-deployment-careless
+# Real judges, a few manifests first: about 28 calls, at most 100 and $0.10
+USE_VALS=true devbox run -- hack/evaluate-cluster.sh --real-judges --scenarios scoped,without-llm-50 \
+  --only a-s3-bucket-nonus,a-s3-bucket-us,h-sg-ssh-half-internet,d-adb-tokyo-xlarge,w-deployment-ok,w-deployment-careless,k-config-password,r-role-read-secrets,x-rds-prod-one-day,n-ingress-tls-allows-http
 # Everything
 USE_VALS=true devbox run -- hack/evaluate-cluster.sh --real-judges --max-calls 4500 --max-cost 1.70 \
   --scenarios six:3,wide:2,scoped:3,without-llm-50,without-llm-70,warn,audit
 ```
 
-- **`--real-judges` makes paid calls.** The last command needs about 3,500, for up to $1.70 by our estimate. The script says before each run what it expects, and refuses if that is above `--max-calls`.
-- **`--max-calls` and `--max-cost` are hard limits,** 100 calls and $0.10 unless you raise them. All calls go through a proxy in the cluster (`test/evaluation/meter`), which counts them and refuses the next one that could exceed a limit. Then the run fails. Costs are tokens times the list price of December 2026.
-- **It touches nothing else.** The cluster is called `dot-policy-eval-` and a random number, and has its own kubeconfig in `bin/`. Cluster, images and files are also deleted after a failure or Ctrl+C. If the script is killed with `SIGKILL`, look for leftovers with `kind get clusters`.
+- **`--real-judges` makes paid calls.** The last command needs about 3,550, for up to $1.68 by our estimate. The script says before each run what it expects, and refuses if that is above `--max-calls`.
+- **`--max-calls` and `--max-cost` are hard limits,** 100 calls and $0.10 unless you raise them. All calls go through a proxy in the cluster (`test/evaluation/meter`), which counts them and refuses the next one that could exceed a limit. Then the run fails. Costs are tokens times the list price of December 2026. For all input of the LLM that is the higher price of what OpenAI writes to its cache ($0.125 per million tokens instead of $0.10), so the bill should be lower. **Every run counts from 0:** before you repeat one, lower its `--max-cost` by what you already spent.
+- **It touches nothing else.** The cluster is called `dot-policy-eval-` and a random number, and has its own kubeconfig in `bin/`. Cluster, images and files are also deleted after a failure or Ctrl+C. After `SIGTERM` to the script alone, that only starts when the current step ends, which can take 30 minutes during audit. If the script is killed with `SIGKILL`, look for leftovers with `kind get clusters`.
 - **`--keep`** keeps the cluster and prints the commands to use and delete it. With real judges, your API keys are in it.
-- Results go to a new folder in `bin/`, or to `--out`. After a failure, `failure.log` there has the state of the cluster, without the contents of Secrets.
+- Results go to a new folder in `bin/`, or to `--out`, which has to be new or empty. After a failure, `failure.log` there has the state of the cluster, without the contents of Secrets.
 
-`go test ./test/evaluation/...` tests the script with stand-ins for Docker, KinD and the others, so CI never creates this cluster.
+`devbox run test` tests the script with stand-ins for Docker, KinD and the others, so CI never creates this cluster. It also sends all manifests to envtest, and fails if the API server refuses one or if the judges would get two equal ones.
 
 ## Documentation
 
