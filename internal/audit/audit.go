@@ -208,6 +208,7 @@ func (a *Auditor) audit(ctx context.Context, rules []*policyv1alpha1.Rule, start
 	if err != nil {
 		return 0, result, fmt.Errorf("listing the exemptions: %w", err)
 	}
+	index := match.NewExemptions(exemptions)
 	kinds, err := served.Discover(a.discovery)
 	if err != nil {
 		return 0, result, fmt.Errorf("discovering the kinds: %w", err)
@@ -222,9 +223,10 @@ func (a *Auditor) audit(ctx context.Context, rules []*policyv1alpha1.Rule, start
 	}
 
 	r := &run{
-		Auditor: a, seals: seals{key}, rules: rules, exemptions: exemptions, started: started, kinds: kinds, namespaces: reports,
-		owners: newOwners(a.lister, kinds),
-		queue:  queue{limit: a.config.MaxJudgments, random: a.random}, waiting: waiting{},
+		Auditor: a, seals: seals{key}, rules: rules, exemptions: index, started: started, kinds: kinds, namespaces: reports,
+		firstExpiry: firstExpiry(exemptions, started),
+		owners:      newOwners(a.lister, kinds),
+		queue:       queue{limit: a.config.MaxJudgments, random: a.random}, waiting: waiting{},
 		kept: map[schema.GroupResource]bool{}, keptMarks: map[marksOf]bool{}, unlisted: map[string]int32{}, unreadable: map[schema.GroupResource]string{},
 		unlistedExempt: map[string]int32{}, skipTexts: map[*policyv1alpha1.Exemption]skipTexts{},
 		covered: map[string]int32{}, exempted: map[string]int32{}, pending: map[string]int32{},
@@ -257,29 +259,31 @@ func (a *Auditor) audit(ctx context.Context, rules []*policyv1alpha1.Rule, start
 	return min(a.config.Interval, next), metrics.AuditFinished, nil
 }
 
-// listExemptions returns the exemptions by namespace.
-func (a *Auditor) listExemptions(ctx context.Context) (map[string][]policyv1alpha1.Exemption, error) {
+// listExemptions returns all exemptions. They share their content with the cache, or else
+// they would be in memory twice, so they must not be changed.
+func (a *Auditor) listExemptions(ctx context.Context) ([]policyv1alpha1.Exemption, error) {
 	var list policyv1alpha1.ExemptionList
-	if err := a.rules.List(ctx, &list); err != nil {
-		return nil, err
+	err := a.rules.List(ctx, &list, client.UnsafeDisableDeepCopy)
+	return list.Items, err
+}
+
+// firstExpiry returns when the next exemption ends, or the zero time.
+func firstExpiry(exemptions []policyv1alpha1.Exemption, now time.Time) (first time.Time) {
+	for i := range exemptions {
+		e := &exemptions[i]
+		if e.Spec.ExpiresAt != nil && match.InEffect(e, now) && (first.IsZero() || e.Spec.ExpiresAt.Time.Before(first)) {
+			first = e.Spec.ExpiresAt.Time
+		}
 	}
-	exemptions := map[string][]policyv1alpha1.Exemption{}
-	for _, exemption := range list.Items {
-		exemptions[exemption.Namespace] = append(exemptions[exemption.Namespace], exemption)
-	}
-	return exemptions, nil
+	return first
 }
 
 // untilExpiry returns the time until the next exemption ends, after which what it
 // covers has to be judged.
 func (r *run) untilExpiry() time.Duration {
-	next, now := r.config.Interval, r.now()
-	for _, exemptions := range r.exemptions {
-		for i := range exemptions {
-			if e := &exemptions[i]; e.Spec.ExpiresAt != nil && match.InEffect(e, r.started) {
-				next = min(next, max(e.Spec.ExpiresAt.Sub(now), 0)+time.Second)
-			}
-		}
+	next := r.config.Interval
+	if !r.firstExpiry.IsZero() {
+		next = min(next, max(r.firstExpiry.Sub(r.now()), 0)+time.Second)
 	}
 	return max(next, followUpTime) // whoever creates exemptions doesn't cause audits all the time
 }
@@ -326,13 +330,14 @@ type run struct {
 	*Auditor
 	seals seals
 	rules []*policyv1alpha1.Rule
-	// exemptions by namespace. started decides which have expired.
-	exemptions map[string][]policyv1alpha1.Exemption
-	started    time.Time
-	kinds      served.Kinds
-	owners     *owners
-	queue      queue
-	unreadable map[schema.GroupResource]string
+	// started decides which exemptions have expired.
+	exemptions  match.Exemptions
+	started     time.Time
+	firstExpiry time.Time // of the exemptions
+	kinds       served.Kinds
+	owners      *owners
+	queue       queue
+	unreadable  map[schema.GroupResource]string
 
 	mu         sync.Mutex
 	namespaces map[string]*namespaceReports
@@ -575,7 +580,7 @@ func (r *run) covering(ctx context.Context, k served.Kind, object *unstructured.
 		}, r.config.ExcludedNamespaces) && r.owners.describes(ctx, ownerResource, reference, k.Resource, object) {
 			continue
 		}
-		if e := match.Exemption(r.exemptions[object.GetNamespace()], rule.Name, resource, object.GetName(), r.started); e != nil {
+		if e := r.exemptions.Find(rule.Name, resource, object.GetName(), r.started); e != nil {
 			exemptions = append(exemptions, exempted{rule, e})
 			continue
 		}

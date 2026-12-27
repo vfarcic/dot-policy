@@ -77,6 +77,7 @@ func admit(reason metrics.AdmissionReason) decision { return decision{allowed: t
 // admissionHandler answers admission requests.
 type admissionHandler struct {
 	reader             client.Reader // has a cache
+	exemptions         *exemptions
 	engine             *judge.Engine // nil if there are no judges
 	noEngine           string        // says why
 	kinds              *kindCache
@@ -95,7 +96,7 @@ type admissionHandler struct {
 // newHandler sets what doesn't depend on the cluster.
 func newHandler(users, serviceAccounts Limits, log logr.Logger) *admissionHandler {
 	return &admissionHandler{
-		limits: newLimiter(users, serviceAccounts),
+		limits: newLimiter(users, serviceAccounts), exemptions: newExemptions(),
 		// One user can use the memory for the biggest manifest there is.
 		work: newPool(workMemory, workMemory/2), held: newPool(heldMemory, heldMemory/4),
 		maxWait: maxWait, patience: patience, now: time.Now, log: log,
@@ -328,12 +329,8 @@ func (h *admissionHandler) notExempted(ctx context.Context, r match.Resource, na
 	if !r.Namespaced {
 		return rules, nil
 	}
-	var list policyv1alpha1.ExemptionList
-	if err := h.reader.List(ctx, &list, client.InNamespace(r.Namespace)); err != nil {
-		return nil, fmt.Errorf("listing the exemptions: %w", err)
+	if err := h.exemptions.wait(ctx); err != nil {
+		return nil, fmt.Errorf("reading the exemptions: %w", err)
 	}
-	now := h.now()
-	return slices.DeleteFunc(rules, func(rule *policyv1alpha1.Rule) bool {
-		return match.Exemption(list.Items, rule.Name, r, name, now) != nil
-	}), nil
+	return h.exemptions.without(rules, r, name, h.now()), nil
 }

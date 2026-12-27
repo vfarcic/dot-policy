@@ -170,6 +170,9 @@ func SetupWithManager(mgr ctrl.Manager, o Options) (ready func(*http.Request) er
 	h := newHandler(o.Users, o.ServiceAccounts, logger)
 	h.reader, h.engine, h.noEngine = mgr.GetClient(), o.Engine, o.NoEngine
 	h.kinds = &kindCache{discovery: o.Discovery, log: logger}
+	if err := h.exemptions.follow(context.Background(), mgr.GetCache()); err != nil {
+		return nil, err
+	}
 	h.excludedNamespaces, h.ownNamespace = o.ExcludedNamespaces, o.Namespace
 	h.unjudged, h.now = signals.send, o.now
 	if o.maxWait > 0 {
@@ -197,10 +200,11 @@ func SetupWithManager(mgr ctrl.Manager, o Options) (ready func(*http.Request) er
 		// The first list waits until the cache has everything.
 		ctx, cancel := context.WithTimeout(request.Context(), time.Second)
 		defer cancel()
-		for _, list := range []client.ObjectList{&policyv1alpha1.RuleList{}, &policyv1alpha1.ExemptionList{}} {
-			if err := mgr.GetClient().List(ctx, list, client.Limit(1)); err != nil {
-				return err
-			}
+		if err := mgr.GetClient().List(ctx, &policyv1alpha1.RuleList{}, client.Limit(1)); err != nil {
+			return err
+		}
+		if err := h.exemptions.wait(ctx); err != nil {
+			return err
 		}
 		return started(request) // also needs a certificate
 	}, nil

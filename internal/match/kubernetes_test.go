@@ -68,13 +68,40 @@ func TestExemption(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			got := ""
-			if e := Exemption(tt.exemptions, tt.rule, tt.resource, tt.name, now); e != nil {
+			if e := NewExemptions(tt.exemptions).Find(tt.rule, tt.resource, tt.name, now); e != nil {
 				got = e.Name
 			}
 			if got != tt.want {
-				t.Errorf("Exemption = %q, want %q", got, tt.want)
+				t.Errorf("Find = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestExemptionsChange checks that nothing is left of an exemption that was removed, and
+// that others for the same resource stay.
+func TestExemptionsChange(t *testing.T) {
+	deployment := Resource{Group: appsGroup, Resource: deployments, Namespaced: true, Namespace: prodNS}
+	exemption := func(name string, resources ...string) *policyv1alpha1.Exemption {
+		e := &policyv1alpha1.Exemption{Name: name, Namespace: prodNS, Spec: policyv1alpha1.ExemptionSpec{Rules: []string{"r"}}}
+		for _, resource := range resources {
+			e.Spec.Resources = append(e.Spec.Resources, policyv1alpha1.ExemptedResource{APIGroup: appsGroup, Resource: deployments, Name: resource})
+		}
+		return e
+	}
+	a, b := exemption("a", "x", "y"), exemption("b", "x")
+	index := Exemptions{}
+	index.Add(a)
+	index.Add(b)
+	index.Remove(a)
+	if e := index.Find("r", deployment, "x", time.Now()); e != b {
+		t.Errorf("x is exempted by %v", e)
+	}
+	if e := index.Find("r", deployment, "y", time.Now()); e != nil {
+		t.Errorf("y is exempted by %v", e)
+	}
+	if index.Remove(b); len(index) != 0 {
+		t.Errorf("%d resources are left", len(index))
 	}
 }
 

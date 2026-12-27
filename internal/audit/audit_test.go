@@ -42,6 +42,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
@@ -921,5 +922,69 @@ func TestUnwritableReports(t *testing.T) {
 	}
 	if pass, _, _ := unstructured.NestedInt64(foreign.Object, "summary", "pass"); pass != 7 {
 		t.Error("someone else's report was overwritten")
+	}
+}
+
+// TestExemptedTwice: an object that is exempted from one rule and judged by another is looked
+// at twice, but counts once against the limit for exempted objects.
+func TestExemptedTwice(t *testing.T) {
+	f := newFixture(t)
+	r := newRun(f.rule("r", "configmaps"), f.rule("other", "configmaps"))
+	f.configMap("x", bad)
+	r.Auditor, r.seals, r.started = f.auditor, seals{[]byte("k")}, f.auditor.now()
+	r.exemptions = match.NewExemptions([]policyv1alpha1.Exemption{{Name: "e", Namespace: f.namespace, Spec: policyv1alpha1.ExemptionSpec{
+		Rules: []string{"r"}, Resources: []policyv1alpha1.ExemptedResource{{Resource: configMapResource, Name: "x"}}, Reason: "r",
+	}}})
+	object, err := r.lister.one(t.Context(), configMapKind, f.namespace, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, prepared := r.look(t.Context(), configMapKind, object)
+	if prepared == nil {
+		t.Fatal("the object doesn't have to be judged")
+	}
+	s.postpone()
+	ask, _ := r.next(t.Context(), candidate{kind: configMapKind, namespace: f.namespace, name: "x", id: s.id, tally: s.tally})
+	if ask == nil {
+		t.Fatalf("the object isn't judged: %s", r.stopMessage)
+	}
+	if n := r.reportsOf(f.namespace); n.exempt != 1 || r.exempt != 1 || r.exempted["r"] != 1 || r.covered["other"] != 1 {
+		t.Errorf("%d results count in the namespace and %d in all; %d exempted, %d covered", n.exempt, r.exempt, r.exempted["r"], r.covered["other"])
+	}
+}
+
+// TestSlowReports: reports that couldn't be written, because the API server was too slow, are
+// written by the next audit.
+func TestSlowReports(t *testing.T) {
+	f := newFixture(t)
+	f.rule("r", "configmaps")
+	f.configMap("a", bad)
+	watching, err := client.NewWithWatch(config, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow := true
+	f.restart(interceptor.NewClient(watching, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, object client.Object, o ...client.CreateOption) error {
+			// The server can still have done it.
+			if err := c.Create(ctx, object, o...); err != nil || !slow || object.GetObjectKind().GroupVersionKind().Kind != namespacedReport {
+				return err
+			}
+			return context.DeadlineExceeded
+		},
+		Update: func(ctx context.Context, c client.WithWatch, object client.Object, o ...client.UpdateOption) error {
+			if slow {
+				return context.DeadlineExceeded
+			}
+			return c.Update(ctx, object, o...)
+		},
+	}), config)
+	f.runAsking(0, "nothing can be stored")
+	f.expect("r", 1, 0, 0, 1, policyv1alpha1.ReasonReportsUnavailable)
+	slow = false
+	f.runAsking(1, "the API server is fast again")
+	f.expect("r", 1, 1, 0, 0, policyv1alpha1.ReasonComplete)
+	if results := f.results(f.namespace); results["a r"].Result != resultFail {
+		t.Errorf("results = %+v", results)
 	}
 }

@@ -175,7 +175,7 @@ func TestDecisions(t *testing.T) {
 	t.Run("exemptions", func(t *testing.T) {
 		exemption := func(name, namespace string, expires time.Duration, resource string) *policyv1alpha1.Exemption {
 			e := &policyv1alpha1.Exemption{Name: name, Namespace: namespace, Spec: policyv1alpha1.ExemptionSpec{
-				Rules: []string{"admits"}, Reason: "r", Resources: []policyv1alpha1.ExemptedResource{{Resource: "configmaps", Name: resource}},
+				Rules: []string{"admits"}, Reason: "r", Resources: []policyv1alpha1.ExemptedResource{{Resource: configMapResource, Name: resource}},
 			}}
 			if expires != 0 {
 				e.Spec.ExpiresAt = new(metav1.NewTime(time.Now().Add(expires)))
@@ -185,7 +185,8 @@ func TestDecisions(t *testing.T) {
 		f.create(exemption("elsewhere", "default", 0, "elsewhere"))
 		f.create(exemption("expired", f.namespace, -time.Minute, "expired"))
 		f.create(exemption("expiring", f.namespace, 5*time.Second, "expiring"))
-		f.create(exemption("valid", f.namespace, 0, "exempted"))
+		valid := exemption("valid", f.namespace, 0, "exempted")
+		f.create(valid)
 		try := func(name string) error {
 			return user.Create(t.Context(), f.configMap(name, bad+" "+name), client.DryRunAll)
 		}
@@ -196,6 +197,21 @@ func TestDecisions(t *testing.T) {
 		denied(t, "expired", try("expired"))
 		eventually(t, "it to expire", func() error {
 			if try("expiring") == nil {
+				return fmt.Errorf("still valid")
+			}
+			return nil
+		})
+		valid.Spec.Resources[0].Name = "changed"
+		if err := k8s.Update(t.Context(), valid); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the change", func() error { return try("changed") })
+		denied(t, "no longer named", try("exempted"))
+		if err := k8s.Delete(t.Context(), valid); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the deletion", func() error {
+			if try("changed") == nil {
 				return fmt.Errorf("still valid")
 			}
 			return nil

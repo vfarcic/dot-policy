@@ -525,6 +525,7 @@ func (w *world) expect(rules []*policyv1alpha1.Rule, results map[string]reportRe
 	if err != nil {
 		w.Fatal(err)
 	}
+	index := match.NewExemptions(exemptions)
 	asked := &asks{names: w.moody.names}
 	asker, err := judge.New(judge.Config{DecisionModel: asked, LLM: asked, CacheSize: -1})
 	if err != nil {
@@ -556,7 +557,7 @@ func (w *world) expect(rules []*policyv1alpha1.Rule, results map[string]reportRe
 					continue
 				}
 				e.covered[rule.Name]++
-				if match.Exemption(exemptions[o.namespace], rule.Name, k.In(o.namespace), o.name, w.auditor.now()) == nil {
+				if index.Find(rule.Name, k.In(o.namespace), o.name, w.auditor.now()) == nil {
 					input.Rules = append(input.Rules, judge.RuleFrom(rule))
 				}
 			}

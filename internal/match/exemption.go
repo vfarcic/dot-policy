@@ -17,26 +17,65 @@ limitations under the License.
 package match
 
 import (
+	"crypto/sha256"
 	"slices"
 	"time"
 
 	policyv1alpha1 "github.com/vfarcic/dot-policy/api/v1alpha1"
 )
 
-// Exemption returns the exemption because of which the rule doesn't apply to the
-// resource with this name, or nil. If there are several, it returns the one that ends
-// last.
-func Exemption(exemptions []policyv1alpha1.Exemption, rule string, r Resource, name string, now time.Time) *policyv1alpha1.Exemption {
+// Exemptions finds exemptions by the resources they name. Whoever may write exemptions in
+// one namespace can write any number of them, so nothing may search them all for every
+// resource. It keeps pointers to the exemptions, which must not change.
+type Exemptions map[exemptedID][]*policyv1alpha1.Exemption
+
+// exemptedID is a hash, because names can be long and there can be very many.
+type exemptedID [sha256.Size / 2]byte
+
+func newExemptedID(namespace, group, resource, name string) exemptedID {
+	// Only the name could have a slash.
+	sum := sha256.Sum256([]byte(namespace + "/" + group + "/" + resource + "/" + name))
+	return exemptedID(sum[:len(exemptedID{})])
+}
+
+// NewExemptions returns an index of the exemptions.
+func NewExemptions(list []policyv1alpha1.Exemption) Exemptions {
+	x := Exemptions{}
+	for i := range list {
+		x.Add(&list[i])
+	}
+	return x
+}
+
+// Add adds an exemption, which must not be in the index yet.
+func (x Exemptions) Add(e *policyv1alpha1.Exemption) {
+	for _, r := range e.Spec.Resources {
+		id := newExemptedID(e.Namespace, r.APIGroup, r.Resource, r.Name)
+		x[id] = append(x[id], e)
+	}
+}
+
+// Remove removes an exemption. It must be the same pointer that was added.
+func (x Exemptions) Remove(e *policyv1alpha1.Exemption) {
+	for _, r := range e.Spec.Resources {
+		id := newExemptedID(e.Namespace, r.APIGroup, r.Resource, r.Name)
+		x[id] = slices.DeleteFunc(x[id], func(other *policyv1alpha1.Exemption) bool { return other == e })
+		if len(x[id]) == 0 {
+			delete(x, id)
+		}
+	}
+}
+
+// Find returns the exemption because of which the rule doesn't apply to the resource with
+// this name, or nil. If there are several, it returns the one that ends last.
+func (x Exemptions) Find(rule string, r Resource, name string, now time.Time) *policyv1alpha1.Exemption {
 	// Requests for Namespace objects carry their own name as the namespace.
-	if !r.Namespaced || r.Namespace == "" || name == "" {
+	if len(x) == 0 || !r.Namespaced || r.Namespace == "" || name == "" {
 		return nil
 	}
-	resource := policyv1alpha1.ExemptedResource{APIGroup: r.Group, Resource: r.Resource, Name: name}
 	var found *policyv1alpha1.Exemption
-	for i := range exemptions {
-		e := &exemptions[i]
-		if e.Namespace != r.Namespace || !InEffect(e, now) ||
-			!slices.Contains(e.Spec.Rules, rule) || !slices.Contains(e.Spec.Resources, resource) {
+	for _, e := range x[newExemptedID(r.Namespace, r.Group, r.Resource, name)] {
+		if !InEffect(e, now) || !slices.Contains(e.Spec.Rules, rule) {
 			continue
 		}
 		if found == nil || found.Spec.ExpiresAt != nil &&

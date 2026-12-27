@@ -31,12 +31,14 @@ import (
 	"time"
 	"unsafe"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	policyv1alpha1 "github.com/vfarcic/dot-policy/api/v1alpha1"
 	"github.com/vfarcic/dot-policy/internal/judge"
+	"github.com/vfarcic/dot-policy/internal/match"
 	"github.com/vfarcic/dot-policy/internal/served"
 )
 
@@ -810,5 +812,39 @@ func TestConfig(t *testing.T) {
 		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// TestManyExemptions: whoever writes exemptions in one namespace must not make the audit slow
+// for everybody. Comparing every object with every exemption took most of a minute here.
+func TestManyExemptions(t *testing.T) {
+	const namespace, prefix, exemptions, resources, objects = "ns", "many-", 2000, 100, 1000
+	r := newRun()
+	for i := range 20 {
+		r.rules = append(r.rules, &policyv1alpha1.Rule{Name: fmt.Sprint(prefix, i), Spec: policyv1alpha1.RuleSpec{
+			Match: policyv1alpha1.RuleMatch{APIGroups: []string{""}},
+		}})
+	}
+	list := make([]policyv1alpha1.Exemption, exemptions)
+	for i := range list {
+		e := &list[i]
+		e.Name, e.Namespace, e.Spec.Rules = fmt.Sprint("e-", i), namespace, []string{prefix + "0"}
+		for j := range resources {
+			e.Spec.Resources = append(e.Spec.Resources, policyv1alpha1.ExemptedResource{Resource: configMapResource, Name: fmt.Sprintf("cm-%d-%d", i, j)})
+		}
+	}
+	started := time.Now()
+	r.exemptions = match.NewExemptions(list)
+	for i := range objects {
+		object := &unstructured.Unstructured{Object: map[string]any{}}
+		object.SetNamespace(namespace)
+		object.SetName(fmt.Sprintf("cm-%d-0", i))
+		rules, exempted := r.covering(t.Context(), configMapKind, object)
+		if len(rules) != len(r.rules)-1 || len(exempted) != 1 || exempted[0].exemption != &list[i] {
+			t.Fatalf("%s: %d rules, exemptions: %v", object.GetName(), len(rules), exempted)
+		}
+	}
+	if took := time.Since(started); took > 10*time.Second {
+		t.Errorf("%d objects took %s", objects, took)
 	}
 }

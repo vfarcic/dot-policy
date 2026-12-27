@@ -38,12 +38,19 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
+	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	policyv1alpha1 "github.com/vfarcic/dot-policy/api/v1alpha1"
 	"github.com/vfarcic/dot-policy/internal/judge"
+	"github.com/vfarcic/dot-policy/internal/match"
+)
+
+const (
+	configMapResource = "configmaps"
+	exemptedNS        = "prod" // where call says that requests are
 )
 
 // scorer is a decision model. As an LLM, it confirms everything.
@@ -107,6 +114,10 @@ func handlerFor(t *testing.T, config judge.Config, limits Limits, objects ...cli
 	h := newHandler(limits, limits, logr.Discard())
 	h.reader, h.engine = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(), engine
 	h.kinds, h.ownNamespace = &kindCache{log: logr.Discard()}, ownNamespace
+	h.exemptions.synced = func() bool { return true }
+	for _, object := range objects {
+		h.exemptions.set(object)
+	}
 	h.unjudged = func([]*policyv1alpha1.Rule) {}
 	return h
 }
@@ -234,8 +245,8 @@ func TestMistakes(t *testing.T) {
 // TestBigObjects: whoever cleans up must not be stopped by the size of what is there.
 func TestBigObjects(t *testing.T) {
 	const update, exempted = string(updateOperation), "exempted"
-	exemption := &policyv1alpha1.Exemption{Name: "e", Namespace: "prod", Spec: policyv1alpha1.ExemptionSpec{
-		Rules: []string{"r"}, Reason: "r", Resources: []policyv1alpha1.ExemptedResource{{Resource: "configmaps", Name: exempted}},
+	exemption := &policyv1alpha1.Exemption{Name: "e", Namespace: exemptedNS, Spec: policyv1alpha1.ExemptionSpec{
+		Rules: []string{"r"}, Reason: "r", Resources: []policyv1alpha1.ExemptedResource{{Resource: configMapResource, Name: exempted}},
 	}}
 	h := handlerWith(t, complyAfter(0), Limits{4, 10, 100}, rule("r", nil, ""), exemption)
 	big := `"a":"` + strings.Repeat("\\u003c", 3<<20) + `"` // 3 MiB, as Go writes "<"
@@ -679,5 +690,43 @@ func TestShares(t *testing.T) {
 	l.sweep()
 	if len(l.shares) != 2 || l.shares["user jane"] != nil {
 		t.Errorf("%d shares are left, want the one in use and the one that isn't full", len(l.shares))
+	}
+}
+
+// TestExemptionIndex checks that the index follows the cache, also when a deletion was missed
+// and comes with an older object.
+func TestExemptionIndex(t *testing.T) {
+	exemption := func(resource string) *policyv1alpha1.Exemption {
+		return &policyv1alpha1.Exemption{Name: "e", Namespace: exemptedNS, Spec: policyv1alpha1.ExemptionSpec{
+			Rules: []string{"r"}, Resources: []policyv1alpha1.ExemptedResource{{Resource: configMapResource, Name: resource}},
+		}}
+	}
+	x := newExemptions()
+	expect := func(when, want string) {
+		t.Helper()
+		got := ""
+		for _, name := range []string{"a", "b"} {
+			if len(x.without([]*policyv1alpha1.Rule{rule("r", nil, "")}, match.Resource{Resource: configMapResource, Namespaced: true, Namespace: exemptedNS}, name, time.Now())) == 0 {
+				got += name
+			}
+		}
+		if got != want {
+			t.Errorf("%s: %q is exempted, want %q", when, got, want)
+		}
+	}
+	x.set(exemption("a"))
+	expect("added", "a")
+	x.set(exemption("b"))
+	expect("changed", "b")
+	x.remove(toolscache.DeletedFinalStateUnknown{Key: "prod/e", Obj: exemption("a")})
+	expect("deleted", "")
+	if len(x.index)+len(x.known) != 0 {
+		t.Errorf("%d resources and %d exemptions are left", len(x.index), len(x.known))
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*syncCheck)
+	defer cancel()
+	if err := x.wait(ctx); err == nil {
+		t.Error("exemptions that haven't been read yet count as missing")
 	}
 }
