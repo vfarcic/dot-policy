@@ -25,7 +25,9 @@ import (
 	"strconv"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	utiljson "k8s.io/apimachinery/pkg/util/json"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -52,6 +54,8 @@ var (
 	errPageFull = errors.New("the page has more bytes than fit in memory")
 	errNoPages  = errors.New("the server doesn't split long lists into pages")
 	errTooLong  = errors.New("the server sent an object that is too big")
+	// errAnotherObject keeps an object from being taken for one that was judged.
+	errAnotherObject = errors.New("the server sent another object than the one that was asked for")
 )
 
 // lister reads lists without decoding them as a whole.
@@ -266,15 +270,27 @@ func resumeToken(err error) string {
 // one reads a single object. It returns nil if there is none. Audit may list, but not
 // get.
 func (l lister) one(ctx context.Context, k served.Kind, namespace, name string) (object *unstructured.Unstructured, err error) {
-	_, err = l.request(ctx, kindPath(k, namespace), parameters{"fieldSelector": "metadata.name=" + name}, 1, "",
+	// Names of RBAC objects can have characters that mean something in a selector.
+	selector := fields.OneTermEqualSelector(metav1.ObjectNameField, name).String()
+	_, err = l.request(ctx, kindPath(k, namespace), parameters{"fieldSelector": selector}, 1, "",
 		func(raw json.RawMessage) error {
-			object, err = decode(k, raw)
-			return err
+			found, err := decode(k, raw)
+			if err != nil {
+				return err
+			}
+			if found.GetName() != name || found.GetNamespace() != namespace {
+				return errAnotherObject
+			}
+			object = found
+			return nil
 		})
 	if apierrors.IsNotFound(err) { // the kind was removed
 		return nil, nil
 	}
-	return object, err
+	if err != nil {
+		return nil, err
+	}
+	return object, nil
 }
 
 // decode decodes an object from a list. Those of built-in kinds don't say their kind.
