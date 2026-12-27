@@ -358,8 +358,23 @@ func TestBreakerOutage(t *testing.T) {
 			now = now.Add(time.Hour)
 		}
 		b.observe("0", violatedVerdicts, now)
-		if namespaces >= maxFreshNamespaces && len(b.judges) != 0 {
-			t.Errorf("%d namespaces: not forgotten after an answer", namespaces)
+		// Nothing waits after an answer, and another outage costs more, but not much.
+		for i := range namespaces {
+			if _, held := b.openFor(fmt.Sprint(i), now); held != "" && namespaces >= maxFreshNamespaces || b.open(now) != "" {
+				t.Errorf("%d namespaces: %d is still paused after an answer", namespaces, i)
+			}
+		}
+		calls := 0
+		for range 100 {
+			for i := range namespaces {
+				if _, held := b.openFor(fmt.Sprint(i), now); held == "" && b.open(now) == "" {
+					calls++
+					b.observe(fmt.Sprint(i), timedOutVerdicts, now)
+				}
+			}
+		}
+		if limit := maxNamespaces * maxFailures; calls > limit {
+			t.Errorf("%d namespaces: another outage takes %d requests, want at most %d", namespaces, calls, limit)
 		}
 	}
 }
@@ -379,6 +394,47 @@ func TestBreakerWithBadNamespaces(t *testing.T) {
 			t.Errorf("round %d: %s", round, message)
 		}
 		now = now.Add(time.Hour)
+	}
+}
+
+// TestBreakerRemembers: five namespaces have manifests that never get an answer, and others
+// that do. They can pause everything once, not whenever a judge has answered.
+func TestBreakerRemembers(t *testing.T) {
+	b, now := newBreaker(time.Hour), time.Now()
+	pauses := 0
+	round := func(namespaces string) {
+		b.forget(now)
+		for range 2 {
+			for i := range maxFreshNamespaces {
+				b.observe(fmt.Sprint(namespaces, i), timedOutVerdicts, now)
+			}
+		}
+		if b.open(now) != "" {
+			pauses++
+		}
+		now = now.Add(time.Hour)
+		b.observe("good", violatedVerdicts, now)
+		for i := range maxFreshNamespaces {
+			b.observe(fmt.Sprint(namespaces, i), violatedVerdicts, now)
+		}
+		if _, message := b.openFor(fmt.Sprint(namespaces, 0), now); message != "" || b.open(now) != "" {
+			t.Error("an answer doesn't end the pause")
+		}
+	}
+	for range 50 {
+		round("bad-")
+	}
+	if pauses != 1 {
+		t.Errorf("the same namespaces caused %d pauses", pauses)
+	}
+	round("other-")
+	if pauses != 2 {
+		t.Error("an outage in other namespaces isn't noticed")
+	}
+	now = now.Add(day + time.Hour)
+	round("bad-")
+	if pauses != 3 {
+		t.Error("namespaces without failures for a day don't count as fresh")
 	}
 }
 

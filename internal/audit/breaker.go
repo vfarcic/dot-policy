@@ -28,9 +28,10 @@ const (
 	// maxFailures in one namespace, without an answer in between, pause that namespace.
 	maxFailures = 5
 	// maxFreshNamespaces with failures, without an answer in between, mean that a judge
-	// is down. Namespaces that had failures before the last pause aren't fresh: a few
-	// manifests that never get an answer would otherwise pause everything again and
-	// again. Without fresh ones, maxNamespaces are needed.
+	// is down. Namespaces that were part of a pause aren't fresh until they had no failure
+	// for a day, whatever the judge answers meanwhile: a few manifests that never get an
+	// answer would otherwise pause everything again and again. Without fresh ones,
+	// maxNamespaces are needed.
 	maxFreshNamespaces = 5
 	maxNamespaces      = 20
 	// minBackoff is the first pause. It doubles until a judge answers again.
@@ -70,7 +71,8 @@ func (p *pause) begin(now time.Time, longest time.Duration, component judge.Comp
 
 // outage is what is known about the failures of one judge.
 type outage struct {
-	// namespaces have failures since the judge last answered about something in them.
+	// namespaces have failures since the judge last answered about something in them, or
+	// are known.
 	namespaces map[string]*trouble
 	// down says that the judge paused everything and hasn't answered since.
 	down bool
@@ -86,7 +88,8 @@ type trouble struct {
 	pause
 	failures int // since the last pause
 	// known says that the namespace was already part of a pause. Its failures then
-	// say little about whether the judge is down.
+	// say little about whether the judge is down. Only forget ends it, because the same
+	// namespace can have manifests that get an answer.
 	known bool
 	last  time.Time
 }
@@ -148,12 +151,26 @@ func (b *breaker) answered(component judge.Component, namespace string) {
 		return
 	}
 	if o.down {
-		b.trips = 0
-		delete(b.judges, component) // what failed meanwhile says nothing about a namespace
+		b.trips, o.down = 0, false
+		for name := range o.namespaces { // what failed meanwhile says nothing about a namespace
+			o.answered(name)
+		}
+	}
+	o.answered(namespace)
+	o.inRow, o.fresh = map[string]bool{}, 0
+}
+
+// answered ends the pause of a namespace.
+func (o *outage) answered(namespace string) {
+	t := o.namespaces[namespace]
+	if t == nil {
 		return
 	}
-	delete(o.namespaces, namespace)
-	o.inRow, o.fresh = map[string]bool{}, 0
+	if !t.known {
+		delete(o.namespaces, namespace)
+		return
+	}
+	t.pause, t.failures = pause{}, 0
 }
 
 func (b *breaker) failed(component judge.Component, namespace string, failure judge.Failure, now time.Time) {
@@ -201,8 +218,8 @@ func (b *breaker) remaining(now time.Time) time.Duration {
 	return max(0, b.retryAt.Sub(now))
 }
 
-// forget drops namespaces without failures for a long time, so that those that were
-// deleted don't stay in memory.
+// forget drops namespaces without failures for a long time. They can count as fresh again,
+// and those that were deleted don't stay in memory.
 func (b *breaker) forget(now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
