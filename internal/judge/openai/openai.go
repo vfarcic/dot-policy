@@ -102,6 +102,9 @@ func New(config Config) (*Model, error) {
 	return &Model{client: client, config: config}, nil
 }
 
+// Unencrypted reports whether manifests are sent over plain http.
+func (m *Model) Unencrypted() bool { return m.client.Unencrypted() }
+
 // ID implements judge.LLM.
 func (m *Model) ID() string {
 	return fmt.Sprintf("openai %s %s effort %q max %d prompt %s",

@@ -22,7 +22,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -55,9 +54,12 @@ func wrap(text string) string {
 	return strings.Join(lines, "\n")
 }
 
+// testLimit is the engine's default limit on manifests.
+const testLimit = 128 << 10
+
 func redacted(t *testing.T, obj map[string]any, schema *apiextensionsv1.JSONSchemaProps, paths ...Path) Redacted {
 	t.Helper()
-	r, err := Manifest(t.Context(), obj, schema, paths)
+	r, err := Manifest(t.Context(), obj, schema, paths, testLimit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +132,15 @@ func TestManifest(t *testing.T) {
 		},
 		"slashes in URLs": {
 			`{a: "postgres://app:hun/ter2@db/x", b: "http://h:8080/eu-west-1/a@b", c: "http://h:80/?u=http://u:p/w@x", d: "oci://r:5000/app@sha256:1"}`,
-			`{a: "postgres://app:<redacted>@db/x", b: "http://h:8080/eu-west-1/a@b", c: "http://h:80/?u=http://u:p/w@x", d: "oci://r:5000/app@sha256:1"}`,
+			`{a: "postgres://app:<redacted>@db/x", b: "http://h:8080/eu-west-1/a@b", c: "http://h:80/?u=http://u:<redacted>@x", d: "oci://r:5000/app@sha256:1"}`,
+		},
+		"hosts in URLs": {
+			`{a: "https://a.example.com:443,https://evil.example.org/x@y", b: "http://[::1]:8080/x@y", c: "kafka://a:9092,b:9092/x@y", d: "https://a:80,https://u:p/w@evil.example.org"}`,
+			`{a: "https://a.example.com:443,https://evil.example.org/x@y", b: "http://[::1]:8080/x@y", c: "kafka://a:9092,b:9092/x@y", d: "https://a:80,https://u:<redacted>@evil.example.org"}`,
+		},
+		"flags without a value": {
+			`{a: "docker login --password-stdin registry.example.com", b: "psql --no-password db.example.com", args: [--password-stdin, registry.example.com, --no-password, host, --token, x]}`,
+			`{a: "docker login --password-stdin registry.example.com", b: "psql --no-password db.example.com", args: [--password-stdin, registry.example.com, --no-password, host, --token, <redacted>]}`,
 		},
 		"known tokens": {
 			fmt.Sprintf(`{a: "x %s y", b: %q, c: %q, d: sk-my-cluster-name-in-eu-west-1}`, fakeGitHub, "glp"+"at-aBcDeFgHiJ0123456789", "sk"+"-proj-aBcDeFgHiJ0123456789"),
@@ -149,16 +159,16 @@ func TestManifest(t *testing.T) {
 		},
 		"embedded YAML": {
 			"values: |\n  # comment\n  region: eu-west-1\n  auth:\n    password: |\n      hunter2\n",
-			"values: |-\n  auth:\n    password: <redacted>\n  region: eu-west-1\n",
+			"values: |\n  # comment\n  region: eu-west-1\n  auth:\n    password: |\n      <redacted>\n",
 		},
 		"embedded YAML without secrets keeps its text": {
 			"values: |\n  # comment\n  region:   eu-west-1\n", "values: |\n  # comment\n  region:   eu-west-1\n",
 		},
 		"embedded documents": {
 			"m: |\n  a: 1\n  ---\n  {apiVersion: v1, kind: Secret, stringData: {x: hunter2}}\n",
-			"m: \"a: 1\\n---\\napiVersion: v1\\nkind: Secret\\nstringData:\\n  x: <redacted>\"\n",
+			"m: |\n  a: 1\n  ---\n  {apiVersion: v1, kind: Secret, stringData: {x: <redacted>}}\n",
 		},
-		"embedded JSON": {`{a: '{"auth":{"password":"hunter2"}}'}`, `{a: "auth:\n  password: <redacted>"}`},
+		"embedded JSON": {`{a: '{"auth":{"password":"hunter2"}}'}`, `{a: '{"auth":{"password":"<redacted>"}}'}`},
 		"embedded Secret": {
 			`{kind: List, apiVersion: v1, items: [{kind: Secret, apiVersion: v1, metadata: {name: s}, data: {a: Yg==, b: {c: d}}, stringData: {e: f}}]}`,
 			`{kind: List, apiVersion: v1, items: [{kind: Secret, apiVersion: v1, metadata: {name: s}, data: {a: <redacted>, b: {c: <redacted>}}, stringData: {e: <redacted>}}]}`,
@@ -194,7 +204,7 @@ func TestPrivateKeys(t *testing.T) {
 		"commented out":   {"# " + strings.ReplaceAll(fakeKey, "\n", "\n# ") + "\n", "# <redacted>\n"},
 		"escaped breaks":  {`"` + strings.ReplaceAll(fakeKey, "\n", `\n`) + `\n"`, `"<redacted>\n"`},
 		"on one line":     {strings.ReplaceAll(fakeKey, "\n", " "), "<redacted>"},
-		"with headers":    {strings.Replace(fakeKey, "\n", pemHeader, 1), "<redacted>" + strings.TrimSuffix(pemHeader, "\n\n") + "\n<redacted>"},
+		"with headers":    {strings.Replace(fakeKey, "\n", pemHeader, 1), "<redacted>" + pemHeader + "<redacted>"},
 		"two":             {fakeKey + "\n" + fakeKey, "<redacted>\n<redacted>"},
 		"base64":          {"k " + fakeKeyBase64 + " y", "k <redacted> y"},
 		"wrapped base64":  {encoded + "\nregion: eu-west-1", "<redacted>\nregion: eu-west-1"},
@@ -210,7 +220,8 @@ func TestPrivateKeys(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var removed strings.Builder
-			got := redactFormats(tt.in, func(v any) { fmt.Fprintln(&removed, v) })
+			f := finder{work: newBudget(t.Context(), 1<<20), found: func(secret string) { fmt.Fprintln(&removed, secret) }}
+			got := hide(tt.in, f.formats(tt.in, true))
 			if got != tt.want {
 				t.Errorf("got\n%s\nwant\n%s", got, tt.want)
 			}
@@ -240,7 +251,7 @@ items: [{apiVersion: v1, kind: Secret, data: {k: hunter2}}, {apiVersion: v1, kin
 
 	list := make([]any, 200)
 	for i := range list {
-		list[i] = map[string]any{"password": "x"}
+		list[i] = map[string]any{passwordField: "x"}
 	}
 	many := map[string]any{strings.Repeat("é", 1000): list}
 	got := redacted(t, many, nil).Paths
@@ -249,78 +260,11 @@ items: [{apiVersion: v1, kind: Secret, data: {k: hunter2}}, {apiVersion: v1, kin
 	}
 }
 
-// TestExpansionIsBounded uses small documents that would become megabytes, by
-// repeating a long string or by indentation. It checks the memory allocated, which
-// doesn't depend on how fast the machine is.
-func TestExpansionIsBounded(t *testing.T) {
-	const repeats = 900
-	aliases := "a: &a \"" + strings.Repeat("long text ", 1000) + "\"\npassword: hunter2\nb: [" + strings.Repeat("*a, ", repeats) + "]\n"
-	deep := strings.Repeat(`{"a": `, 1000) + `{"password": "hunter2"}` + strings.Repeat("}", 1000)
-	for name, doc := range map[string]string{
-		"aliases":         aliases,
-		"many documents":  strings.Repeat("a: &a "+strings.Repeat("x", 500)+"\npassword: hunter2\nb: ["+strings.Repeat("*a, ", 50)+"]\n---\n", 15),
-		"nested aliases":  "a: &a [" + strings.Repeat("x, ", 50) + "]\nb: &b [" + strings.Repeat("*a, ", 50) + "]\nc: &c [" + strings.Repeat("*b, ", 50) + "]\npassword: hunter2\nd: [" + strings.Repeat("*c, ", 50) + "]\n",
-		"contains itself": "a: &a [*a]\npassword: hunter2\n",
-		"deep":            deep,
-	} {
-		t.Run(name, func(t *testing.T) {
-			obj := map[string]any{"data": map[string]any{"doc": doc}}
-			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
-			redacted(t, obj, nil)
-			runtime.ReadMemStats(&after)
-			limit := uint64(100)
-			if name == "aliases" {
-				limit = 30 // shows that aliases are counted before they are replaced
-			}
-			if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; mb > limit {
-				t.Errorf("allocated %d MiB for %d bytes", mb, len(doc))
-			}
-			text := fmt.Sprint(obj)
-			if strings.Contains(text, "hunter2") {
-				t.Error("the text of a document that isn't expanded was not redacted")
-			}
-			if len(text) > len(doc)+2*expansionBudget {
-				t.Errorf("%d bytes became %d", len(doc), len(text))
-			}
-		})
-	}
-
-	// Aliases as people use them still work.
-	obj := map[string]any{"doc": "a: &a {password: {x: hunter2}}\nb: *a\n"}
-	redacted(t, obj, nil)
-	if want := "a:\n  password:\n    x: <redacted>\nb:\n  password:\n    x: <redacted>"; obj["doc"] != want {
-		t.Errorf("got %q", obj["doc"])
-	}
-}
-
 func TestContextStopsRedaction(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := Manifest(ctx, parse(t, `{a: b}`), nil, nil); !errors.Is(err, context.Canceled) {
+	if _, err := Manifest(ctx, parse(t, `{a: b}`), nil, nil, testLimit); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v", err)
-	}
-}
-
-// TestRenderedSize checks the estimate against the YAML it stands for. It must not
-// be higher, or it would reject manifests that fit.
-func TestRenderedSize(t *testing.T) {
-	for _, text := range []string{
-		`{a: b, c: {d: [e, {f: g, h: i}], j: 12, k: true, l: null}}`,
-		`{a: {b: "x\ny\nz"}, list: [{a: 1}, {b: {c: [d]}}]}`,
-		`{a: {b: {c: {d: {e: {f: {g: h}}}}}}}`,
-	} {
-		obj := parse(t, text)
-		out, err := yaml.Marshal(obj)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := RenderedSize(obj, 1000); got > len(out) || got < len(out)*3/4 {
-			t.Errorf("estimated %d, is %d:\n%s", got, len(out), out)
-		}
-	}
-	if got := RenderedSize(map[string]any{"a": strings.Repeat("x", 100), "b": "c"}, 10); got <= 10 {
-		t.Errorf("got %d", got)
 	}
 }
 

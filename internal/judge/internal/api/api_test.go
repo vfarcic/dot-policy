@@ -55,8 +55,11 @@ func TestNew(t *testing.T) {
 
 func TestPlainHTTP(t *testing.T) {
 	config := Config{URL: "http://llm.internal", KeyEnv: keyEnv, Timeout: time.Second}
-	if _, err := New(config); err != nil {
-		t.Errorf("rejected without a key: %v", err)
+	if c, err := New(config); err != nil || !c.Unencrypted() {
+		t.Errorf("rejected without a key, or not reported: %v", err)
+	}
+	if c, err := New(Config{URL: "https://llm.internal", KeyEnv: keyEnv, Timeout: time.Second}); err != nil || c.Unencrypted() {
+		t.Errorf("https is reported as unencrypted: %v", err)
 	}
 	t.Setenv(keyEnv, key)
 	if _, err := New(config); err == nil || strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), keyEnv) {

@@ -1,0 +1,259 @@
+/*
+Copyright The dot-policy Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package redact
+
+import (
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// generatedKeys returns new private keys in PEM format, without a final line break.
+func generatedKeys(t testing.TB) map[string]string {
+	t.Helper()
+	keys := map[string]string{}
+	add := func(name, kind string, der []byte, err error) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[name] = strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{Type: kind + "PRIVATE KEY", Bytes: der})))
+	}
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add("RSA", "RSA ", x509.MarshalPKCS1PrivateKey(rsaKey), nil)
+	der, err := x509.MarshalPKCS8PrivateKey(rsaKey)
+	add("RSA in PKCS #8", "", der, err)
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err = x509.MarshalECPrivateKey(ecKey)
+	add("EC", "EC ", der, err)
+	der, err = x509.MarshalPKCS8PrivateKey(ecKey)
+	add("EC in PKCS #8", "", der, err)
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err = x509.MarshalPKCS8PrivateKey(edKey)
+	add("Ed25519", "", der, err)
+	return keys
+}
+
+// eachLine formats every line of a key and puts them together.
+func eachLine(key, format, separator string) string {
+	var lines []string
+	for line := range strings.SplitSeq(key, "\n") {
+		lines = append(lines, fmt.Sprintf(format, line))
+	}
+	return strings.Join(lines, separator)
+}
+
+func inBase64(text string) string { return base64.StdEncoding.EncodeToString([]byte(text)) }
+
+// layouts are the ways in which people put a key into a file or a script.
+var layouts = map[string]func(key string) string{
+	"plain":         func(key string) string { return key + "\n" },
+	"CRLF":          func(key string) string { return eachLine(key, "%s", "\r\n") },
+	"indented":      func(key string) string { return eachLine(key, "      %s", "\n") },
+	"without END":   func(key string) string { return key[:strings.LastIndex(key, "\n-----END")] },
+	"escaped once":  func(key string) string { return `"` + eachLine(key, "%s", `\n`) + `\n"` },
+	"escaped twice": func(key string) string { return `"{\"k\": \"` + eachLine(key, "%s", `\\n`) + `\\n\"}"` },
+	"escaped slashes": func(key string) string {
+		return `{"k": "` + strings.ReplaceAll(eachLine(key, "%s", `\n`), "/", `\/`) + `"}`
+	},
+	"on one line":            func(key string) string { return eachLine(key, "%s", " ") },
+	"concatenated":           func(key string) string { return eachLine(key, `"%s\n"`, " +\n  ") },
+	"concatenated, compact":  func(key string) string { return eachLine(key, `'%s\n'`, "+") },
+	"JSON list":              func(key string) string { return "[" + eachLine(key, `"%s"`, ", ") + "]" },
+	"JSON list, on lines":    func(key string) string { return "[\n" + eachLine(key, `  "%s"`, ",\n") + "\n]" },
+	"YAML list":              func(key string) string { return eachLine(key, "- %s", "\n") },
+	"echo":                   func(key string) string { return eachLine(key, "echo %s >> file", "\n") },
+	"echo with quotes":       func(key string) string { return eachLine(key, "echo '%s' >> /etc/ssl/tls.key", "\n") },
+	"# comment":              func(key string) string { return eachLine(key, "# %s", "\n") },
+	"// comment":             func(key string) string { return eachLine(key, "// %s", "\n") },
+	"// comment, compact":    func(key string) string { return eachLine(key, "//%s", "\n") },
+	"> quote":                func(key string) string { return eachLine(key, "> %s", "\n") },
+	"diff":                   func(key string) string { return eachLine(key, "+%s", "\n") },
+	"diff, indented":         func(key string) string { return eachLine(key, "+  %s", "\n") },
+	"| margin":               func(key string) string { return eachLine(key, "  | %s", "\n") },
+	"base64":                 func(key string) string { return inBase64(key + "\n") },
+	"base64 moved by one":    func(key string) string { return inBase64("\n" + key) },
+	"base64 moved by two":    func(key string) string { return inBase64("\n\n" + key + "\n") },
+	"wrapped base64":         func(key string) string { return wrap(inBase64(key)) },
+	"wrapped, moved by one":  func(key string) string { return wrap(inBase64("\n" + key)) },
+	"wrapped, moved by two":  func(key string) string { return wrap(inBase64("#!" + key + "\n")) },
+	"wrapped inside":         func(key string) string { return wrap(inBase64(strings.Repeat("echo 1\n", 9) + key)) },
+	"wrapped and indented":   func(key string) string { return strings.ReplaceAll(wrap(inBase64(key)), "\n", "\n    ") },
+	"base64 of indented key": func(key string) string { return inBase64("k: |\n" + eachLine(key, "  %s", "\n") + "\n") },
+}
+
+// keyParts returns what must not be left of a key in a layout: every line of it, as
+// it is and in base64.
+func keyParts(key, text string) []string {
+	var parts []string
+	for line := range strings.SplitSeq(key, "\n") {
+		if !strings.HasPrefix(line, "-----") {
+			parts = append(parts, line, strings.ReplaceAll(line, "/", `\/`))
+		}
+	}
+	if !strings.Contains(text, "PRIVATE KEY") {
+		// All of the base64 text belongs to the key, except for what precedes it.
+		for line := range strings.FieldsSeq(text) {
+			if len(line) >= 40 {
+				for at := 0; at+40 <= len(line); at += 40 {
+					parts = append(parts, line[at:at+40])
+				}
+			}
+		}
+	}
+	return parts
+}
+
+// TestGeneratedKeys checks that nothing is left of real keys, whatever the layout.
+func TestGeneratedKeys(t *testing.T) {
+	rounds := 1
+	if n, err := strconv.Atoi(os.Getenv("REDACT_KEY_ROUNDS")); err == nil {
+		rounds = n
+	}
+	for range rounds {
+		for kind, key := range generatedKeys(t) {
+			for layout, format := range layouts {
+				text := format(key)
+				const before, after = "region: eu-west-1\n", "\npublicRead: true\nzone: eu-west-1b\n"
+				for wrapping, wrapper := range map[string]func(string) any{
+					"in text": func(s string) any { return before + s + after },
+					"in embedded YAML": func(s string) any {
+						return before + "script: |\n  " + strings.ReplaceAll(s, "\n", "\n  ") + after
+					},
+					"in embedded JSON": func(s string) any {
+						encoded, _ := json.Marshal(map[string]any{regionField: visible, "x": s, "zone": "eu-west-1b publicRead"})
+						return string(encoded)
+					},
+				} {
+					obj := map[string]any{regionField: "x", "text": wrapper(text)}
+					redacted(t, obj, nil)
+					got := obj["text"].(string)
+					for _, part := range keyParts(key, text) {
+						if layout == "wrapped inside" && strings.HasPrefix(text, part) {
+							continue // what precedes the key
+						}
+						if strings.Contains(got, part) {
+							t.Fatalf("%s, %s, %s: %q is left in\n%s", kind, layout, wrapping, part, got)
+						}
+					}
+					for _, content := range []string{regionField, visible, "zone", "eu-west-1b", "publicRead"} {
+						if !strings.Contains(got, content) {
+							t.Fatalf("%s, %s, %s: %q is hidden in\n%s", kind, layout, wrapping, content, got)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestKeyInAListOfLines(t *testing.T) {
+	for kind, key := range generatedKeys(t) {
+		list := []any{"eu-west-1", 1}
+		for line := range strings.SplitSeq(key, "\n") {
+			list = append(list, line)
+		}
+		obj := map[string]any{"args": append(list, "frankfurt", "public")}
+		redacted(t, obj, nil)
+		got := fmt.Sprint(obj)
+		for _, part := range keyParts(key, key) {
+			if strings.Contains(got, part) {
+				t.Errorf("%s: %q is left in %s", kind, part, got)
+			}
+		}
+		if !strings.Contains(got, "[eu-west-1 1 <redacted>") || !strings.Contains(got, "<redacted> <redacted> frankfurt public]") {
+			t.Errorf("%s: got %s", kind, got)
+		}
+	}
+}
+
+// TestKeysHideNothingElse puts parts of keys around content that a rule may be
+// about. All of it has to stay visible.
+func TestKeysHideNothingElse(t *testing.T) {
+	content := []string{
+		"eu-west-1", "frankfurt", "Frankfurt", "euCentral1", "UsEast1", "NorthVirginia", "publicRead", "t3xlarge", "m5.24xlarge",
+		"0.0.0.0/0", "10.0.0.0/8", "::/0", "true", "PUBLIC", "443", "AKS", "https://evil.example.org:8443/Path/To9/Thing",
+		"registry.example.com/Team/Image9:latest", "sha256:" + strings.Repeat("0123456789abcdef", 4),
+		"arn:aws:iam::123456789012:role/PublicAdmin9", "0.0.0.0/1", "internet-facing", "S3FullAccess",
+		// Base64 that isn't a key, because it holds text.
+		inBase64("#!/bin/sh\naws s3 mb s3://bucket --region eu-west-1 # Europe\n"),
+	}
+	for kind, key := range generatedKeys(t) {
+		lines := strings.Split(key, "\n")
+		header, footer, first := lines[0], lines[len(lines)-1], lines[1]
+		fragments := map[string][2]string{
+			"header":               {header, ""},
+			"header and footer":    {header, footer},
+			"footer":               {footer, ""},
+			"footer above":         {footer, header},
+			"line of a key":        {header + "\n" + first, footer},
+			"short piece of a key": {header + "\n" + first[:20], footer},
+			"whole key":            {key, ""},
+			"key without END":      {strings.TrimSuffix(key, "\n"+footer), footer},
+			"two headers":          {header + "\n" + header, footer + "\n" + footer},
+			"PEM header":           {header + "\nProc-Type: 4,ENCRYPTED", footer},
+			"header in base64":     {inBase64(header), inBase64(footer)},
+			"key in base64":        {inBase64(key), ""},
+		}
+		for name, fragment := range fragments {
+			for _, visible := range content {
+				for layout, format := range map[string]string{
+					"lines": "%s\n%s\n%s", "spaces": "%s %s %s", "comments": "# %s\nx: %s\n# %s", "items": "- %s\n- %s\n- %s",
+					"value": "a:\n  # %s\n  %s\n  # %s", "JSON": `["%s", "%s", "%s"]`, "escaped": `%s\n%s\n%s`,
+				} {
+					above, below := fragment[0], fragment[1]
+					switch layout {
+					case "spaces":
+						above, below = strings.ReplaceAll(above, "\n", " "), strings.ReplaceAll(below, "\n", " ")
+					case "comments", "value":
+						above, below = strings.ReplaceAll(above, "\n", "\n # "), strings.ReplaceAll(below, "\n", "\n # ")
+					case "items":
+						above, below = strings.ReplaceAll(above, "\n", "\n- "), strings.ReplaceAll(below, "\n", "\n- ")
+					case "JSON":
+						above, below = strings.ReplaceAll(above, "\n", `", "`), strings.ReplaceAll(below, "\n", `", "`)
+					case "escaped":
+						above, below = strings.ReplaceAll(above, "\n", `\n`), strings.ReplaceAll(below, "\n", `\n`)
+					}
+					obj := map[string]any{"text": fmt.Sprintf(format, above, visible, below)}
+					redacted(t, obj, nil)
+					if got := obj["text"].(string); !strings.Contains(got, visible) {
+						t.Errorf("%s, %s, %s: %q is hidden in\n%s", kind, name, layout, visible, got)
+					}
+				}
+			}
+		}
+	}
+}

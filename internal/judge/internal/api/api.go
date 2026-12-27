@@ -98,6 +98,9 @@ func New(config Config) (*Client, error) {
 // HasKey reports whether an API key was found.
 func (c *Client) HasKey() bool { return c.key() != "" }
 
+// Unencrypted reports whether requests go over plain http.
+func (c *Client) Unencrypted() bool { return strings.HasPrefix(c.url, "http://") }
+
 // URL returns the address requests go to.
 func (c *Client) URL() string { return c.url }
 

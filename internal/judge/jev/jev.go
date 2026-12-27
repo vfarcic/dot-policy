@@ -87,6 +87,9 @@ func New(config Config) (*Model, error) {
 	return &Model{client: client, model: config.Model}, nil
 }
 
+// Unencrypted reports whether manifests are sent over plain http.
+func (m *Model) Unencrypted() bool { return m.client.Unencrypted() }
+
 // ID implements judge.DecisionModel.
 func (m *Model) ID() string {
 	return fmt.Sprintf("jev %s %s prompt %s", m.client.URL(), m.model, promptVersion)

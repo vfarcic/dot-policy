@@ -34,7 +34,6 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utiljson "k8s.io/apimachinery/pkg/util/json"
-	"sigs.k8s.io/yaml"
 
 	"github.com/vfarcic/dot-policy/internal/crd"
 	"github.com/vfarcic/dot-policy/internal/redact"
@@ -164,6 +163,19 @@ func setDefault[T comparable](value *T, def T) {
 }
 
 func validScore(score float64) bool { return score >= 0 && score <= 1 } // false for NaN
+
+// Unencrypted lists the judges that manifests are sent to over plain http. The
+// caller should warn about them at startup.
+func (e *Engine) Unencrypted() []Component {
+	var components []Component
+	for component, model := range map[Component]any{ComponentDecisionModel: e.config.DecisionModel, ComponentLLM: e.config.LLM} {
+		if m, ok := model.(interface{ Unencrypted() bool }); ok && m.Unencrypted() {
+			components = append(components, component)
+		}
+	}
+	slices.Sort(components)
+	return components
+}
 
 // Judge judges the manifest against every rule. An error means that nothing was
 // judged because of what the caller passed (ErrSecret or ErrInvalidInput). When a
@@ -311,6 +323,9 @@ func waitFailure(err error, message string) Failure {
 func (e *Engine) prepare(ctx context.Context, object map[string]any, rules []orderedRule) (judgment, []Verdict) {
 	j := judgment{resource: resourceOf(object), rules: rules}
 	const interrupted = "there was no time left to prepare the manifest"
+	// The slots are for work that takes CPU. A lookup can wait for the API server, so
+	// it doesn't hold one.
+	schema, schemaErr := e.schema(ctx, object)
 	select {
 	case e.preparing <- struct{}{}:
 		defer func() { <-e.preparing }()
@@ -318,37 +333,30 @@ func (e *Engine) prepare(ctx context.Context, object map[string]any, rules []ord
 		return j, e.failAll(j, waitFailure(ctx.Err(), interrupted))
 	}
 
-	// Before anything whose cost grows faster than the manifest.
+	// Before anything whose cost depends on what is in the manifest.
 	limit := e.config.MaxManifestBytes
 	tooBig := fmt.Sprintf("the manifest is too big to judge: the limit is %d bytes", limit)
-	if redact.RenderedSize(object, limit) > limit {
-		return j, e.tooBig(j, ManifestTooBig, ComponentEngine, tooBig)
+	if _, err := render(object, limit); err != nil {
+		return j, e.unrendered(j, err, tooBig)
 	}
-	var schema *apiextensionsv1.JSONSchemaProps
-	if e.config.Schemas != nil {
-		var err error
-		gvk := (&unstructured.Unstructured{Object: object}).GroupVersionKind()
-		if schema, err = e.config.Schemas.Schema(ctx, gvk); err != nil {
-			return j, e.failAll(j, failureFrom(ComponentSchemas, err, redact.Values{}))
-		}
+	if schemaErr != nil {
+		return j, e.failAll(j, failureFrom(ComponentSchemas, schemaErr, redact.Values{}))
 	}
 	original, err := json.Marshal(object)
 	if err != nil {
 		return j, e.failAll(j, internalFailure())
 	}
-	redacted, err := redact.Manifest(ctx, object, schema, e.redactPaths)
+	redacted, err := redact.Manifest(ctx, object, schema, e.redactPaths, limit)
+	if errors.Is(err, redact.ErrTooMuchWork) {
+		return j, e.tooBig(j, ManifestTooBig, ComponentEngine,
+			"the manifest is too complex to judge: finding the secrets in it takes too much work, for example because of documents nested in strings")
+	}
 	if err != nil {
 		return j, e.failAll(j, waitFailure(err, interrupted))
 	}
 	j.secrets, j.redacted = redacted.Values, redacted.Paths
-	manifest, err := yaml.Marshal(object)
-	if err != nil {
-		return j, e.failAll(j, internalFailure())
-	}
-	j.manifest = strings.TrimSuffix(string(manifest), "\n")
-
-	if len(j.manifest) > limit {
-		return j, e.tooBig(j, ManifestTooBig, ComponentEngine, tooBig)
+	if j.manifest, err = render(object, limit); err != nil {
+		return j, e.unrendered(j, err, tooBig)
 	}
 	if tokens, limit := ruleTokens(rules), e.config.MaxRuleTokens; tokens > limit {
 		return j, e.tooBig(j, RulesTooBig, ComponentEngine, fmt.Sprintf(
@@ -363,6 +371,21 @@ func (e *Engine) prepare(ctx context.Context, object map[string]any, rules []ord
 		return j, e.failAll(j, internalFailure())
 	}
 	return j, nil
+}
+
+func (e *Engine) schema(ctx context.Context, object map[string]any) (*apiextensionsv1.JSONSchemaProps, error) {
+	if e.config.Schemas == nil {
+		return nil, nil
+	}
+	return e.config.Schemas.Schema(ctx, (&unstructured.Unstructured{Object: object}).GroupVersionKind())
+}
+
+// unrendered is for an error of render.
+func (e *Engine) unrendered(j judgment, err error, tooBig string) []Verdict {
+	if errors.Is(err, errTooBig) {
+		return e.tooBig(j, ManifestTooBig, ComponentEngine, tooBig)
+	}
+	return e.failAll(j, internalFailure())
 }
 
 func internalFailure() Failure {

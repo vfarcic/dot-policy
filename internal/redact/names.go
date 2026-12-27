@@ -18,12 +18,17 @@ package redact
 
 import (
 	"fmt"
+	"iter"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 )
 
-const nameField = "name"
+const (
+	nameField  = "name"
+	itemsField = "items"
+)
 
 type sensitivity int
 
@@ -114,11 +119,27 @@ func splitWords(name string) []string {
 	return words
 }
 
+// noValue are the first words of flags that take no value, such as --no-password.
+var noValue = []string{
+	"no", "without", "skip", "disable", "enable", "ask", "prompt", "show", "generate", "require",
+}
+
+var flagName = regexp.MustCompile(`^--?[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+// isSecretFlag reports whether the argument after this one is a secret.
+func isSecretFlag(argument string) bool {
+	if !flagName.MatchString(argument) { // such as the BEGIN line of a key
+		return false
+	}
+	words := splitWords(argument)
+	return classify(argument) != notSensitive && !slices.Contains(noValue, words[0]) && words[len(words)-1] != "stdin"
+}
+
 // isReferenceField reports whether the field of an object with a sensitive name
-// says where the secret is instead of holding it.
-func isReferenceField(obj map[string]any, key string) bool {
+// says where the secret is instead of holding it. fields are the object's.
+func isReferenceField(fields iter.Seq[string], key string) bool {
 	if strings.EqualFold(key, "key") {
-		for sibling := range obj {
+		for sibling := range fields {
 			if slices.Contains(besideKey, strings.ToLower(sibling)) {
 				return true
 			}
@@ -130,21 +151,26 @@ func isReferenceField(obj map[string]any, key string) bool {
 		slices.Contains(referenceFields, strings.ToLower(key))
 }
 
-// namesSecret reports whether obj is a name and value pair, such as an
-// environment variable, whose name is sensitive. A label selector or a toleration
-// also has a key and values, but its operator tells it apart.
-func namesSecret(obj map[string]any) bool {
-	if _, ok := obj["operator"].(string); ok {
-		return false
-	}
-	for key, v := range obj {
-		name, ok := v.(string)
-		if ok && slices.Contains(pairNames, strings.ToLower(key)) && classify(name) != notSensitive {
-			return true
+// namesSecret reports whether an object with these text fields is a name and value
+// pair, such as an environment variable, whose name is sensitive. A label selector
+// or a toleration also has a key and values, but its operator tells it apart.
+func namesSecret(fields iter.Seq2[string, string]) bool {
+	found := false
+	for key, name := range fields {
+		if key == "operator" {
+			return false
 		}
+		found = found || slices.Contains(pairNames, strings.ToLower(key)) && classify(name) != notSensitive
 	}
-	return false
+	return found
 }
+
+func isSecretKind(kind, apiVersion string) bool {
+	return !strings.Contains(apiVersion, "/") &&
+		(strings.EqualFold(kind, "Secret") || strings.EqualFold(kind, "SecretList"))
+}
+
+func isSecretData(field string) bool { return field == "data" || field == "stringData" }
 
 func isPairValue(key string) bool { return slices.Contains(pairValues, strings.ToLower(key)) }
 
@@ -200,8 +226,17 @@ func advance(active [][]string, key string) (next [][]string, whole bool) {
 		if len(path) == 1 {
 			whole = true
 		} else {
-			next = append(next, path[1:])
+			next = addPath(next, path[1:])
 		}
 	}
 	return next, whole
+}
+
+// addPath adds a path that isn't there yet: in nested lists, "*" could otherwise
+// lead to the same one in ever more ways.
+func addPath(paths [][]string, path []string) [][]string {
+	if slices.ContainsFunc(paths, func(p []string) bool { return slices.Equal(p, path) }) {
+		return paths
+	}
+	return append(paths, path)
 }

@@ -57,6 +57,9 @@ type flight struct {
 	callers int
 	running bool
 	abandon context.CancelFunc
+
+	// expired says that the judgment ran out of time. Set before done is closed.
+	expired bool
 }
 
 func newCache(size, maxBytes, maxConcurrent int) *cache {
@@ -78,13 +81,27 @@ func newCache(size, maxBytes, maxConcurrent int) *cache {
 // that a caller who stops waiting doesn't take the answer away from the others. It
 // must not panic. If no slot was free before the deadline, its context has already
 // ended. If no caller was left before there was a slot, it isn't called.
+//
+// The deadline is the one of the caller who came first. If it ends the judgment, a
+// caller with time left starts another one.
 func (c *cache) do(ctx context.Context, key cacheKey, deadline time.Time, judge func(context.Context) []Verdict) (
 	verdicts []Verdict, cached bool, err error) {
+	for {
+		verdicts, cached, expired, err := c.join(ctx, key, deadline, judge)
+		if !expired || !time.Now().Before(deadline) {
+			return verdicts, cached, err
+		}
+	}
+}
+
+// join is do for one judgment. expired says that it ran out of time.
+func (c *cache) join(ctx context.Context, key cacheKey, deadline time.Time, judge func(context.Context) []Verdict) (
+	verdicts []Verdict, cached, expired bool, err error) {
 	c.mu.Lock()
 	if element, ok := c.entries[key]; ok {
 		c.recent.MoveToFront(element)
 		c.mu.Unlock()
-		return element.Value.(cacheEntry).verdicts, true, nil
+		return element.Value.(cacheEntry).verdicts, true, false, nil
 	}
 	f, ok := c.flights[key]
 	if !ok {
@@ -98,10 +115,10 @@ func (c *cache) do(ctx context.Context, key cacheKey, deadline time.Time, judge 
 
 	select {
 	case <-f.done:
-		return f.verdicts, false, nil
+		return f.verdicts, false, f.expired, nil
 	case <-ctx.Done():
 		c.leave(key, f)
-		return nil, false, ctx.Err()
+		return nil, false, false, ctx.Err()
 	}
 }
 
@@ -121,6 +138,7 @@ func (c *cache) fly(ctx context.Context, key cacheKey, f *flight, judge func(con
 		return // leave has already removed it
 	}
 	f.verdicts = judge(ctx)
+	f.expired = errors.Is(ctx.Err(), context.DeadlineExceeded) && !cacheable(f.verdicts)
 	c.finish(key, f)
 }
 

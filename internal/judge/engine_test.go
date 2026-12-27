@@ -500,32 +500,110 @@ func TestRedactedPathsAreReturned(t *testing.T) {
 	}
 }
 
-// TestExpandingManifest goes through the whole engine with a small manifest that
-// would become megabytes: internal/redact tests the ways to do that.
-func TestExpandingManifest(t *testing.T) {
-	doc := "a: &a \"" + strings.Repeat("long text ", 500) + "\"\npassword: hunter2\nb: [" + strings.Repeat("*a, ", 900) + "]\n"
+// TestHostileManifests goes through the whole engine with manifests that would take
+// long or become megabytes: internal/redact tests more of them.
+func TestHostileManifests(t *testing.T) {
+	aliases := "a: &a \"" + strings.Repeat("long text ", 500) + "\"\npassword: hunter2\nb: [" + strings.Repeat("*a, ", 900) + "]\n"
 	nested := map[string]any{"password": "hunter2"}
 	for range 1000 {
 		nested = map[string]any{"a": nested}
 	}
-	for want, spec := range map[judge.Outcome]any{judge.Passed: doc, judge.ManifestTooBig: nested} {
-		model := scores(map[string]float64{"a": 1})
-		engine := newEngine(t, model, reviews(), nil)
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		result, err := engine.Judge(t.Context(), judge.Input{
-			Object: map[string]any{"apiVersion": "v1", "kind": "X", "spec": spec}, Rules: rules("a"),
+	merges := "password: hunter2\na: &a {" + strings.Repeat("k: v, ", 5000) + "}\nb: [" + strings.Repeat("{<<: *a}, ", 9000) + "]"
+	for name, tt := range map[string]struct {
+		spec    any
+		want    judge.Outcome
+		message string
+	}{
+		"aliases":     {aliases, judge.Passed, ""},
+		"key headers": {strings.Repeat("-----BEGIN PRIVATE "+"KEY-----a: ", 4000), judge.Passed, ""},
+		"indentation": {nested, judge.ManifestTooBig, "too big"},
+		"work":        {merges, judge.ManifestTooBig, "too complex"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			model := scores(map[string]float64{"a": 1})
+			engine := newEngine(t, model, reviews(), nil)
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			result, err := engine.Judge(t.Context(), judge.Input{
+				Object: map[string]any{"apiVersion": "v1", "kind": "X", "spec": tt.spec}, Rules: rules("a"),
+			})
+			runtime.ReadMemStats(&after)
+			if err != nil || result.Verdicts[0].Outcome != tt.want || !strings.Contains(result.Verdicts[0].Explanation, tt.message) {
+				t.Errorf("got %+v, %v, want %s", result, err, tt.want)
+			}
+			if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; mb > 60 {
+				t.Errorf("allocated %d MiB", mb)
+			}
+			if strings.Contains(model.last.Manifest, "hunter2") {
+				t.Error("a secret was sent")
+			}
 		})
-		runtime.ReadMemStats(&after)
-		if err != nil || result.Verdicts[0].Outcome != want {
-			t.Errorf("got %v, %v, want %s", outcomes(result), err, want)
+	}
+}
+
+// TestManifestsThatFit covers manifests that were refused because their size was
+// overestimated, or because their JSON was rewritten as longer YAML.
+func TestManifestsThatFit(t *testing.T) {
+	var items any = slices.Repeat([]any{map[string]any{"a": "b"}}, 2000)
+	for range 10 {
+		items = map[string]any{"x": items}
+	}
+	for name, tt := range map[string]struct {
+		spec  any
+		limit int
+	}{
+		"deep list": {items, 60_000},
+		"JSON":      {`{"password": "x", "a": [` + strings.Repeat("1,", 15_000) + `1]}`, 32_000},
+	} {
+		engine := newEngine(t, scores(map[string]float64{"a": 1}), reviews(), func(c *judge.Config) { c.MaxManifestBytes = tt.limit })
+		result, err := engine.Judge(t.Context(), judge.Input{
+			Object: map[string]any{"apiVersion": "v1", "kind": "X", "spec": tt.spec}, Rules: rules("a"),
+		})
+		if err != nil || result.Verdicts[0].Outcome != judge.Passed {
+			t.Errorf("%s: got %+v, %v", name, result, err)
 		}
-		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; mb > 60 {
-			t.Errorf("%s: allocated %d MiB", want, mb)
+	}
+}
+
+// TestSlowSchemasDontBlockOthers uses more lookups that hang than there are slots
+// for preparing manifests.
+func TestSlowSchemasDontBlockOthers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		engine := newEngine(t, scores(map[string]float64{"a": 1}), reviews(), func(c *judge.Config) {
+			c.Schemas = schemaFunc(func(kind schema.GroupVersionKind) (*apiextensionsv1.JSONSchemaProps, error) {
+				if kind.Kind == "Slow" {
+					time.Sleep(10 * time.Second)
+				}
+				return nil, nil
+			})
+		})
+		var wg sync.WaitGroup
+		for i := range 2 * runtime.GOMAXPROCS(0) {
+			wg.Go(func() {
+				mustJudge(t, engine, fmt.Sprintf(`{apiVersion: x/v1, kind: Slow, metadata: {name: a%d}}`, i), rules("a"))
+			})
 		}
-		if strings.Contains(model.last.Manifest, "hunter2") {
-			t.Error("a secret was sent")
+		synctest.Wait()
+		started := time.Now()
+		if v := mustJudge(t, engine, configMap, rules("a")).Verdicts[0]; v.Outcome != judge.Passed || time.Since(started) != 0 {
+			t.Errorf("got %+v after %v", v, time.Since(started))
 		}
+		wg.Wait()
+	})
+}
+
+type overHTTP struct{ *fakeModel }
+
+func (overHTTP) Unencrypted() bool { return true }
+
+func TestUnencrypted(t *testing.T) {
+	model := scores(nil)
+	if got := newEngine(t, model, reviews(), nil).Unencrypted(); len(got) != 0 {
+		t.Errorf("got %v", got)
+	}
+	want := []judge.Component{judge.ComponentDecisionModel}
+	if got := newEngine(t, overHTTP{model}, reviews(), nil).Unencrypted(); !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
 
@@ -788,10 +866,11 @@ func TestConcurrencyLimit(t *testing.T) {
 			t.Errorf("%d at once, %d judged in %v", most.Load(), model.calls.Load(), time.Since(started))
 		}
 
-		// The engine's own timeout ends while waiting.
-		model.score = func(ctx context.Context, _ judge.ScoreRequest) (judge.ScoreResponse, error) {
-			<-ctx.Done()
-			return judge.ScoreResponse{}, ctx.Err()
+		// The engine's own timeout ends while waiting. The others keep their slots
+		// for longer, or there could be a free one at the same moment.
+		model.score = func(context.Context, judge.ScoreRequest) (judge.ScoreResponse, error) {
+			time.Sleep(time.Minute)
+			return judge.ScoreResponse{}, context.DeadlineExceeded
 		}
 		for i := range 2 {
 			wg.Go(func() { judgeOne(t.Context(), fmt.Sprint("slow", i)) })
@@ -848,6 +927,41 @@ func TestSimultaneousRequestsShareOneJudgment(t *testing.T) {
 		wg.Wait()
 		if calls := model.calls.Load(); calls != 1 {
 			t.Errorf("%d judgments, want 1", calls)
+		}
+	})
+}
+
+// TestLateCallerHasItsOwnDeadline lets a judgment run out of time shortly after
+// another caller joined it.
+func TestLateCallerHasItsOwnDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		model := scores(map[string]float64{"a": 1})
+		answer := model.score
+		model.score = func(ctx context.Context, r judge.ScoreRequest) (judge.ScoreResponse, error) {
+			if model.calls.Load() == 1 { // only the first request hangs
+				<-ctx.Done()
+				return judge.ScoreResponse{}, ctx.Err()
+			}
+			return answer(ctx, r)
+		}
+		engine := newEngine(t, model, reviews(), func(c *judge.Config) { c.Timeout = 10 * time.Second })
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if v := mustJudge(t, engine, configMap, rules("a")).Verdicts[0]; v.Failure.Reason != judge.ReasonTimeout {
+				t.Errorf("the first caller got %+v", v)
+			}
+		})
+		time.Sleep(9 * time.Second)
+		for range 3 {
+			wg.Go(func() {
+				if v := mustJudge(t, engine, configMap, rules("a")).Verdicts[0]; v.Outcome != judge.Passed {
+					t.Errorf("a late caller got %+v", v)
+				}
+			})
+		}
+		wg.Wait()
+		if calls := model.calls.Load(); calls != 2 {
+			t.Errorf("%d judgments, want 2", calls)
 		}
 	})
 }
