@@ -1,5 +1,5 @@
 # Build the manager binary
-# Override BASE_IMAGE to build from another registry, e.g. docker.io/library/golang:1.26
+# Override BASE_IMAGE to build from another registry. Keep the Go version: older ones may not satisfy go.mod.
 ARG BASE_IMAGE=golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a
 FROM ${BASE_IMAGE} AS builder
 ARG TARGETOS
