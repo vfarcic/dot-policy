@@ -638,9 +638,10 @@ func TestRejectedEntries(t *testing.T) {
 				}
 				r.updated = time.Time{}
 			}
-			var left []string
-			for _, entry := range f.configuration().Webhooks {
-				left = append(left, entry.Name)
+			entries := f.configuration().Webhooks
+			left := make([]string, len(entries))
+			for i, entry := range entries {
+				left[i] = entry.Name
 			}
 			if !slices.Equal(left, c.left) {
 				t.Errorf("entries = %q, want %q", left, c.left)
