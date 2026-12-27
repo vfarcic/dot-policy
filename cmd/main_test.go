@@ -30,6 +30,8 @@ import (
 	"testing"
 	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -110,10 +112,31 @@ func TestManager(t *testing.T) {
 			t.Errorf("output:\n%s", output)
 		}
 	})
+	t.Run("with the webhook", func(t *testing.T) {
+		const name = "dot-policy-webhook"
+		configuration := &admissionregistrationv1.ValidatingWebhookConfiguration{Name: name}
+		for _, object := range []client.Object{configuration, &corev1.Secret{Name: name, Namespace: "default"}} {
+			if err := k8s.Create(t.Context(), object); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rule.Spec.Mode = policyv1alpha1.EnforceMode
+		if err := k8s.Update(t.Context(), rule); err != nil {
+			t.Fatal(err)
+		}
+		m := startManager(t, binary, kubeconfig, "DOT_POLICY_WEBHOOK_CONFIGURATION="+name, "DOT_POLICY_WEBHOOK_SECRET="+name,
+			"DOT_POLICY_NAMESPACE=default", "DOT_POLICY_WEBHOOK_PORT="+strings.TrimPrefix(freeAddr(t), "127.0.0.1:"))
+		m.wait("a webhook", func() bool {
+			err := k8s.Get(t.Context(), client.ObjectKeyFromObject(configuration), configuration)
+			return err == nil && len(configuration.Webhooks) == 1 && len(configuration.Webhooks[0].ClientConfig.CABundle) > 0
+		})
+		m.stop()
+	})
 	t.Run("invalid settings", func(t *testing.T) {
 		for _, variable := range []string{
 			"DOT_POLICY_AUDIT_INTERVAL=1s", "DOT_POLICY_EXCLUDED_NAMESPACES=Not_One", "DOT_POLICY_REDACT_PATHS=a..b",
 			"DOT_POLICY_THRESHOLD=high", "DOT_POLICY_JEV_URL=http://example.com",
+			"DOT_POLICY_WEBHOOK_CONFIGURATION=x", // without a namespace
 		} {
 			command := exec.Command(binary, "--kubeconfig="+kubeconfig, "--health-probe-bind-address=0")
 			command.Env = append(environment(), "TYPESAFE_API_KEY=k", "OPENAI_API_KEY=k", variable)

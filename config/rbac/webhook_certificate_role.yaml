@@ -1,0 +1,38 @@
+# Lets the manager read and renew the webhook's certificate: one Secret in its own
+# namespace, by name. resourceNames aren't changed by the name prefix, so they are
+# written out.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/name: dot-policy
+    app.kubernetes.io/managed-by: kustomize
+  name: webhook-certificate-role
+  namespace: system
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  resourceNames:
+  - dot-policy-webhook-certificate
+  verbs:
+  - get
+  - update
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/name: dot-policy
+    app.kubernetes.io/managed-by: kustomize
+  name: webhook-certificate-rolebinding
+  namespace: system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: webhook-certificate-role
+subjects:
+- kind: ServiceAccount
+  name: controller-manager
+  namespace: system

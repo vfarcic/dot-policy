@@ -20,6 +20,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"os"
+	"slices"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -38,6 +39,7 @@ import (
 
 	policyv1alpha1 "github.com/vfarcic/dot-policy/api/v1alpha1"
 	"github.com/vfarcic/dot-policy/internal/judgeflags"
+	policywebhook "github.com/vfarcic/dot-policy/internal/webhook"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -75,7 +77,8 @@ func main() {
 			"Enabling this will ensure there is only one active controller manager.")
 	flag.BoolVar(&secureMetrics, "metrics-secure", true,
 		"If set, the metrics endpoint is served securely via HTTPS. Use --metrics-secure=false to use HTTP instead.")
-	flag.StringVar(&webhookCertPath, "webhook-cert-path", "", "The directory that contains the webhook certificate.")
+	flag.StringVar(&webhookCertPath, "webhook-cert-path", "", "The directory with a certificate for the webhook, "+
+		"such as one from cert-manager, and its ca.crt. Without it dot-policy makes and renews its own certificate.")
 	flag.StringVar(&webhookCertName, "webhook-cert-name", "tls.crt", "The name of the webhook certificate file.")
 	flag.StringVar(&webhookCertKey, "webhook-cert-key", "tls.key", "The name of the webhook key file.")
 	flag.IntVar(&webhookPort, "webhook-port", 9443, "Port the webhook server listens on. "+
@@ -114,8 +117,13 @@ func main() {
 		tlsOpts = append(tlsOpts, disableHTTP2)
 	}
 
-	// Initial webhook TLS options
-	webhookTLSOpts := tlsOpts
+	policies.webhook.CertDir = webhookCertPath
+	webhookTLSOpts := slices.Clone(tlsOpts)
+	var certificate *policywebhook.Certificate
+	if webhookCertPath == "" {
+		certificate = &policywebhook.Certificate{}
+		webhookTLSOpts = append(webhookTLSOpts, func(c *tls.Config) { c.GetCertificate = certificate.GetCertificate })
+	}
 	webhookServerOptions := webhook.Options{
 		TLSOpts: webhookTLSOpts,
 		Port:    webhookPort,
@@ -191,8 +199,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := setupPolicies(mgr, policies); err != nil {
-		setupLog.Error(err, "Failed to set up the judges and audit")
+	if err := setupPolicies(mgr, policies, certificate); err != nil {
+		setupLog.Error(err, "Failed to set up the judges, audit and the webhook")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder

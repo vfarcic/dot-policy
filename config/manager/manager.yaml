@@ -63,6 +63,11 @@ spec:
         args:
           - --leader-elect
           - --health-probe-bind-address=:8081
+          # The names of the objects in config/webhook, with the prefix that
+          # config/default adds.
+          - --webhook-configuration=dot-policy-webhook
+          - --webhook-service=dot-policy-webhook
+          - --webhook-secret=dot-policy-webhook-certificate
         image: controller:dev
         name: manager
         # Without the keys the manager starts and reports that it can't judge. Create
@@ -93,6 +98,15 @@ spec:
         - containerPort: 8081
           name: health
           protocol: TCP
+        - containerPort: 9443
+          name: webhook
+          protocol: TCP
+        # Until the API server has noticed that this Pod is stopping, it still gets
+        # requests.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         securityContext:
           readOnlyRootFilesystem: true
           allowPrivilegeEscalation: false
@@ -123,4 +137,5 @@ spec:
         volumeMounts: []
       volumes: []
       serviceAccountName: controller-manager
-      terminationGracePeriodSeconds: 10
+      # Requests being judged can take 30 seconds.
+      terminationGracePeriodSeconds: 45

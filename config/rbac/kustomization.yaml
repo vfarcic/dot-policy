@@ -8,6 +8,7 @@ resources:
 - role.yaml
 - role_binding.yaml
 - audit_custom_resources_role.yaml
+- webhook_certificate_role.yaml
 - leader_election_role.yaml
 - leader_election_role_binding.yaml
 # The following RBAC configurations are used to protect
@@ -23,6 +24,9 @@ resources:
 # default, aiding admins in cluster management. Those roles are
 # not used by the dot-policy itself. You can comment the following lines
 # if you do not want those helpers be installed with your Project.
+- exemption_admin_role.yaml
+- exemption_editor_role.yaml
+- exemption_viewer_role.yaml
 - rule_admin_role.yaml
 - rule_editor_role.yaml
 - rule_viewer_role.yaml

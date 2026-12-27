@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package metrics counts what the judges and audit do. No label holds the name of a
+// Package metrics counts what the judges, audit and the webhook do. No label holds the name of a
 // rule, a resource or a namespace, so the number of series is bounded.
 package metrics
 
@@ -30,6 +30,7 @@ import (
 
 const (
 	componentLabel = "component"
+	decisionLabel  = "decision"
 	outcomeLabel   = "outcome"
 	reasonLabel    = "reason"
 	resultLabel    = "result"
@@ -58,6 +59,15 @@ var (
 		Help:    "Duration of audits, by result (finished, interrupted or failed).",
 		Buckets: []float64{1, 5, 15, 60, 300, 900, 1800, 3600},
 	}, []string{resultLabel})
+	admissions = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "dot_policy_admission_duration_seconds",
+		Help:    "Duration of admission requests, by decision (admitted, denied or failed) and reason.",
+		Buckets: []float64{.005, .025, .1, .25, .5, 1, 2.5, 5, 10, 20, 30},
+	}, []string{decisionLabel, reasonLabel})
+	certificateExpiry = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "dot_policy_webhook_certificate_expiry_timestamp_seconds",
+		Help: "When the certificate the webhook serves expires. Only set if dot-policy makes its own certificates.",
+	})
 	pending = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "dot_policy_audit_pending_resources",
 		Help: "Resources the last finished audit left to judge, because of the limit or a failing judge for example.",
@@ -65,7 +75,7 @@ var (
 )
 
 func init() {
-	metrics.Registry.MustRegister(judgments, requests, failures, overturns, audits, pending)
+	metrics.Registry.MustRegister(judgments, requests, failures, overturns, audits, pending, admissions, certificateExpiry)
 }
 
 // Hooks returns the engine's hooks.
@@ -116,3 +126,50 @@ func Audited(result AuditResult, duration time.Duration) {
 
 // Pending records how many resources a finished audit left to judge.
 func Pending(resources int) { pending.Set(float64(resources)) }
+
+// AdmissionReason says why a request was admitted or denied.
+type AdmissionReason string
+
+const (
+	// AdmissionComplies means that the manifest was judged to comply.
+	AdmissionComplies AdmissionReason = "Complies"
+	// AdmissionNotCovered means that no rule in Enforce mode covers it.
+	AdmissionNotCovered AdmissionReason = "NotCovered"
+	// AdmissionUnchanged means that nothing a rule can be about changed.
+	AdmissionUnchanged AdmissionReason = "Unchanged"
+	// AdmissionDeleting means that only finalizers of an object that is being deleted
+	// were removed.
+	AdmissionDeleting AdmissionReason = "Deleting"
+	// AdmissionKubernetes means that Kubernetes itself wrote it.
+	AdmissionKubernetes AdmissionReason = "WrittenByKubernetes"
+	// AdmissionExempted means that exemptions apply for all rules.
+	AdmissionExempted AdmissionReason = "Exempted"
+	// AdmissionUnjudged means that it was admitted because a judge couldn't answer.
+	AdmissionUnjudged AdmissionReason = "JudgeFailed"
+	// AdmissionBlocked means that it was denied because a judge couldn't answer.
+	AdmissionBlocked AdmissionReason = "JudgeFailedBlocked"
+	// AdmissionViolated means that it violates a rule.
+	AdmissionViolated AdmissionReason = "Violated"
+	// AdmissionUnreviewable means that the LLM refused or its answer was cut off.
+	AdmissionUnreviewable AdmissionReason = "Unreviewable"
+	// AdmissionTooBig means that the manifest is too big to judge.
+	AdmissionTooBig AdmissionReason = "ManifestTooBig"
+	// AdmissionTooMany means that somebody's share of the judges is used up.
+	AdmissionTooMany AdmissionReason = "TooManyRequests"
+	// AdmissionError means that dot-policy failed. The API server decides.
+	AdmissionError AdmissionReason = "Error"
+)
+
+// Admission records the answer to an admission request.
+func Admission(admitted bool, reason AdmissionReason, duration time.Duration) {
+	decision := "denied"
+	if reason == AdmissionError {
+		decision = "failed"
+	} else if admitted {
+		decision = "admitted"
+	}
+	admissions.WithLabelValues(decision, string(reason)).Observe(duration.Seconds())
+}
+
+// CertificateExpiry records when the webhook's certificate expires.
+func CertificateExpiry(at time.Time) { certificateExpiry.Set(float64(at.Unix())) }

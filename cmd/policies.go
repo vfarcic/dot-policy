@@ -22,7 +22,9 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
@@ -35,6 +37,7 @@ import (
 	"github.com/vfarcic/dot-policy/internal/judgeflags"
 	"github.com/vfarcic/dot-policy/internal/match"
 	"github.com/vfarcic/dot-policy/internal/metrics"
+	"github.com/vfarcic/dot-policy/internal/webhook"
 )
 
 const (
@@ -47,12 +50,18 @@ const (
 	// Limits on audit's requests to the API server, which have no limit by default.
 	auditQPS   = 20
 	auditBurst = 40
+
+	// webhookAPITimeout limits the webhook's own requests to the API server, which
+	// admission requests may be waiting for.
+	webhookAPITimeout = 5 * time.Second
 )
 
 // policyOptions configure the judges and audit.
 type policyOptions struct {
 	judges             judgeflags.Config
 	audit              audit.Config
+	webhook            webhook.Config
+	namespace          string
 	excludedNamespaces string
 	redactPaths        string
 }
@@ -60,6 +69,8 @@ type policyOptions struct {
 func (o *policyOptions) register(flags *flag.FlagSet) {
 	o.judges.RegisterJudges(flags)
 	o.audit.Register(flags)
+	o.webhook.Register(flags)
+	flags.StringVar(&o.namespace, "namespace", ownNamespace(), "namespace the manager runs in, for the webhook")
 	flags.StringVar(&o.excludedNamespaces, "excluded-namespaces",
 		strings.Join(match.DefaultExcludedNamespaces(ownNamespace()), ","),
 		"comma-separated namespaces that no rule covers, with * for any characters. It replaces the default list, "+
@@ -101,10 +112,17 @@ func splitList(list string) []string {
 	return items
 }
 
-func setupPolicies(mgr ctrl.Manager, o policyOptions) error {
+// setupPolicies sets up audit and, if it is configured, the webhook. certificate is what
+// the webhook server uses, or nil if it reads files.
+func setupPolicies(mgr ctrl.Manager, o policyOptions, certificate *webhook.Certificate) error {
 	namespaces, err := parseNamespaces(o.excludedNamespaces)
 	if err != nil {
 		return err
+	}
+	// Rules never cover dot-policy's own namespace, whatever the list says. Otherwise
+	// they could keep it from being repaired.
+	if o.namespace != "" && !slices.Contains(namespaces, o.namespace) {
+		namespaces = append(namespaces, o.namespace)
 	}
 	o.audit.ExcludedNamespaces = namespaces
 
@@ -129,7 +147,38 @@ func setupPolicies(mgr ctrl.Manager, o policyOptions) error {
 	if err != nil {
 		return err
 	}
-	return auditor.SetupWithManager(mgr)
+	if err := auditor.SetupWithManager(mgr); err != nil {
+		return err
+	}
+	return setupWebhook(mgr, o, engine, missing, certificate)
+}
+
+func setupWebhook(mgr ctrl.Manager, o policyOptions, engine *judge.Engine, missing string,
+	certificate *webhook.Certificate) error {
+	if o.webhook.ConfigurationName == "" {
+		setupLog.Info("There is no webhook, so rules in Enforce mode reject nothing. " +
+			"Set -webhook-configuration to change that")
+		return nil
+	}
+	// Its own limits: audit must not slow it down.
+	config := rest.CopyConfig(mgr.GetConfig())
+	config.Timeout = webhookAPITimeout
+	direct, err := client.New(config, client.Options{Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper()})
+	if err != nil {
+		return err
+	}
+	discoverer, err := discovery.NewDiscoveryClientForConfig(config)
+	if err != nil {
+		return err
+	}
+	ready, err := webhook.SetupWithManager(mgr, webhook.Options{
+		Config: o.webhook, Namespace: o.namespace, ExcludedNamespaces: o.audit.ExcludedNamespaces,
+		Client: direct, Discovery: discoverer, Engine: engine, NoEngine: missing, Certificate: certificate,
+	})
+	if err != nil {
+		return err
+	}
+	return mgr.AddReadyzCheck("webhook", ready)
 }
 
 // newEngine returns no engine, and says what is missing, if an API key isn't set.

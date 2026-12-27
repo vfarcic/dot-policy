@@ -38,6 +38,10 @@ func TestMetrics(t *testing.T) {
 	Judged([]judge.Verdict{{Rule: "secret-rule", Outcome: judge.Violated}})
 	Audited(AuditFinished, time.Second)
 	Pending(3)
+	Admission(false, AdmissionViolated, time.Second)
+	Admission(true, AdmissionUnjudged, time.Second)
+	Admission(false, AdmissionError, time.Second)
+	CertificateExpiry(time.Now())
 
 	families, err := metrics.Registry.Gather()
 	if err != nil {
@@ -62,6 +66,10 @@ func TestMetrics(t *testing.T) {
 		"dot_policy_overturns_total":         {},
 		"dot_policy_audit_duration_seconds":  {"result=finished"},
 		"dot_policy_audit_pending_resources": {},
+		"dot_policy_admission_duration_seconds": {
+			"decision=denied", "reason=Violated", "decision=admitted", "reason=JudgeFailed", "decision=failed", "reason=Error",
+		},
+		"dot_policy_webhook_certificate_expiry_timestamp_seconds": {},
 	} {
 		if got[name] == nil || len(got[name]) != len(labels) {
 			t.Errorf("%s has the labels %v, want %v", name, got[name], labels)
