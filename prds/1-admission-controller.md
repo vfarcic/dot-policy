@@ -39,7 +39,7 @@ Kyverno and Alertmanager stay. They handle rules that can be spelled out exactly
 | Judges that are down admit | Jev alone blocked 5/47 clean manifests, so a rejection counts only once the LLM confirms it |
 | A Helm chart is the main way to install dot-policy: CRDs, manager, permissions, webhook service and certificates | One chart sets everything up. The manager still generates the webhook configuration from the rules, and API keys come from an existing `Secret`, never from chart values |
 | dot-policy creates and renews its own webhook certificates; cert-manager is optional | The chart works without anything else installed |
-| CI on `main` publishes the image and the chart to `ghcr.io` when a merge changes either. They share one version, taken from the commit messages (`fix:`, `feat:`) | Merges that only change docs publish nothing |
+| CI on `main` publishes the image and the chart to `ghcr.io` when a merge changes either. They share one version. Provisional: every change to either releases at least a patch version, see [Helm chart and releases](#helm-chart-and-releases) | Merges that only change docs publish nothing |
 | CI on PRs validates both and publishes nothing: it lints and renders the chart and installs it in a temporary KinD cluster on the CI runner | A broken chart is caught before it is merged |
 | Each published chart defaults to the image version published with it, never `latest`; users can override it | Installing a given chart version always runs the same dot-policy version |
 
@@ -138,7 +138,7 @@ For the webhook slice:
 - The expected answer is the folder, `admit/` or `reject/`. With several rules, `reject/<rule name>/` says which rule has to reject the example. Other rules may reject it too.
 - A manifest is judged against all given rules that cover it, in one request, as at admission.
 - Mistakes in files stop the run before any paid call. They include unknown fields in a Rule, as with `kubectl`, examples that no rule covers, and anything in a file that would otherwise be skipped silently, such as a second JSON object.
-- A rule without a `reject` example of its own is only a warning, also when it covers another rule's examples. So are empty folders and ignored files that look like manifests. `-fail-on-warnings` treats them like mistakes in files; it is off by default.
+- A rule without a `reject` example of its own is only a warning, also when it covers another rule's examples. So are a rule that covers no `admit` example, empty folders, ignored files that look like manifests, and subfolders of the folder with CRDs. `-fail-on-warnings` treats them like mistakes in files; it is off by default.
 - Files are treated as hostile, because CI runs on pull requests: only regular files of limited size, no links that leave the examples folder, and no text from them that a terminal or CI system could take for a command.
 - CRD files need a group, a plural name and a valid scope. They can't define a kind twice or redefine a built-in one, which could turn off the namespace exclusions.
 - An example that is unstable across repeats fails the test. An incomplete test (exit code 2) takes precedence over a failed one (1).
@@ -156,10 +156,12 @@ For the Helm chart milestone. **These are provisional choices by the orchestrato
 
 - Any change to the image or the chart releases at least a patch version, whatever the commit type. Otherwise Renovate's `chore(deps)` commits, which include security updates, would never be published. Published tags are never overwritten.
 - The chart refers to the image by version and digest.
-- Uninstalling must not leave a webhook configuration behind that blocks requests. The manager creates it, so Helm won't delete it by itself.
+- The chart creates the `Secret` for the certificate, empty, and the webhook configuration, without webhooks in it. The manager fills in both.
+  - Kubernetes can't limit `create` by name. This way the manager needs no `create`: it only updates the two by name, the `Secret` in dot-policy's own namespace.
+  - Helm removes both on uninstall, so no webhook configuration stays behind that blocks requests.
+  - Upgrading the chart must not empty what the manager wrote. The install test in CI has to include an upgrade that checks it.
 - Uninstalling the chart must not delete the user's Rules, and upgrading the chart must upgrade the CRDs. Helm does only one of them by itself: it never upgrades CRDs in `crds/`, and uninstalling deletes CRDs in templates, with every Rule.
 - With cert-manager enabled, the manager and cert-manager must not overwrite each other's CA in the webhook configuration.
-- Permission to write `Secret` objects only for the certificate, by name and in dot-policy's own namespace. Permission to update webhook configurations only by name.
 - The install test in CI uses fake judges, because pull requests from forks have no keys. `CLAUDE.md` says that tests never use a real cluster, so it needs an exception for KinD on CI runners.
 - Only the publishing job on `main` may write packages.
 
