@@ -335,6 +335,19 @@ func TestUnstable(t *testing.T) {
 	}
 }
 
+// TestGroups: rules cover custom resources of every group, whatever manifests are chosen.
+func TestGroups(t *testing.T) {
+	var all, some strings.Builder
+	for out, only := range map[*strings.Builder]string{&all: "", &some: goodWorkload} {
+		if err := run(t.Context(), []string{"groups", "-data", folder, "-only", only}, out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if all.String() != some.String() || !strings.Contains(all.String(), "rds.aws.m.upbound.io") {
+		t.Errorf("all: %q, with -only: %q", all.String(), some.String())
+	}
+}
+
 func TestNeedsKubeconfig(t *testing.T) {
 	t.Setenv("KUBECONFIG", "/nowhere")
 	err := run(t.Context(), []string{"preflight", "-data", folder}, io.Discard)

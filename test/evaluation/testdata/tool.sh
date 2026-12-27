@@ -36,5 +36,9 @@ case "$name $*" in
   *"create --filename -") cat >"$STATE/secret" ;;
   *"apply --filename -") cat >>"$STATE/applied" ;;
   "client groups"*) echo example.com ;;
-  "client summary"*) echo "${RESULT:-fine}" >"$(after -out "$@")/summary.json" ;;
+  "client summary"*)
+    out=$(after -out "$@")
+    echo "${RESULT:-fine}" >"$out/summary.json"
+    if [[ -n ${UNREADABLE:-} ]]; then touch "$out/six-1.jsonl"; chmod 000 "$out/six-1.jsonl"; fi
+    ;;
 esac

@@ -36,6 +36,7 @@ Manifests are sent one after the other with a server-side dry run, so that calls
 How to read the numbers:
 
 - **`wide` is mostly about the first 6 rules in a crowd.** Of the 34 new ones, 16 also have violations there in manifests that were made for them, all in workloads. The others are mainly measured in `scoped`, with up to 15 rules in one request.
+- **Rejections "out of scope" in `wide` aren't all mistakes.** Some follow the text of a rule whose scope leaves the manifest out: `probes` says "all containers", but isn't meant for CronJobs.
 - **A pair without a verdict counts as admitted,** because that is what happens to the manifest. If there are any, `summary.json` has the rates without them too (`onlyWhatWasJudged`).
 - **Warnings name at most 5 rules.** Only pairs with the named ones are scored then. The number of the others is in the table (`unnamed`), and `summary.json` lists the violations among them (`pairsNotNamed`), so the missed pairs in `warn` can be too low.
 - **If audit doesn't finish** within 30 minutes, the run fails: objects that it didn't judge would look as if they complied.

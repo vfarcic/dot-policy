@@ -49,7 +49,7 @@ type options struct {
 
 const usage = `usage: client COMMAND [flags]
   plan       says how many judgments the scenarios need, and fails if that is above -max-calls
-  groups     prints the API groups of the custom resources, for the permissions of audit
+  groups     prints the API groups of all custom resources, for the permissions of audit
   preflight  sends every manifest before there are rules, to find invalid ones
   rules      replaces the rules in the cluster with those of a scenario
   admission  sends the manifests of a scenario
@@ -76,6 +76,10 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if flags.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	if args[0] == "groups" {
+		// All CRDs are installed, so audit has to read them all, or it never finishes.
+		o.only = ""
 	}
 	d, err := load(ctx, o.data, o.only)
 	if err != nil {

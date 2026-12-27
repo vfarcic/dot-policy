@@ -135,11 +135,18 @@ finish() {
     echo "The state of the cluster is in $out/failure.log"
   fi
   # Also what a failed run leaves
-  if [[ $real == true ]] && results -exec cat {} + | grep -F -f <(printf '%s\n%s\n' "$jev_key" "$llm_key") >/dev/null; then
-    results -delete
-    rmdir -- "$out" 2>/dev/null # unless somebody else put something there
-    echo "An API key was in the results, so those in $out were deleted." >&2
-    code=1
+  if [[ $real == true ]]; then
+    local scan reason="An API key was in the results"
+    results -exec cat {} + | grep -F -f <(printf '%s\n%s\n' "$jev_key" "$llm_key") >/dev/null
+    scan="${PIPESTATUS[*]}"
+    # Only if everything was read and grep found nothing, there is no key.
+    if [[ $scan != "0 1" ]]; then
+      [[ $scan == *" 0" ]] || reason="The results couldn't be searched for API keys"
+      results -delete
+      rmdir -- "$out" 2>/dev/null # unless somebody else put something there
+      echo "$reason, so those in $out were deleted." >&2
+      code=1
+    fi
   fi
   if [[ $keep == true && $created == true ]]; then
     cat <<EOF

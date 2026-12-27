@@ -310,6 +310,23 @@ func TestDeletesResultsWithKeys(t *testing.T) {
 	r.clean(t)
 }
 
+// TestDeletesResultsThatCantBeSearched: nobody knows whether a key is in them.
+func TestDeletesResultsThatCantBeSearched(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read every file")
+	}
+	for name, result := range map[string]string{"no key found": "fine", "key in another file": llmKey} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := start(t, nil, withKeys("UNREADABLE=1", "RESULT="+result), "--real-judges", "--scenarios", "six")
+			if _, err := os.Stat(r.out); r.code == 0 || !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("exit code %d, results: %v\n%s", r.code, err, r.log)
+			}
+			r.clean(t)
+		})
+	}
+}
+
 func TestRefuses(t *testing.T) {
 	for name, args := range map[string][]string{
 		"no keys": {"--real-judges"}, "calls": {"--max-calls", "0"}, "cost": {"--max-cost", "-1"}, "option": {"--max"},
