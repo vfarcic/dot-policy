@@ -1,0 +1,161 @@
+/*
+Copyright The dot-policy Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/vfarcic/dot-policy/internal/audit"
+	"github.com/vfarcic/dot-policy/internal/crd"
+	"github.com/vfarcic/dot-policy/internal/judge"
+	"github.com/vfarcic/dot-policy/internal/judgeflags"
+	"github.com/vfarcic/dot-policy/internal/match"
+	"github.com/vfarcic/dot-policy/internal/metrics"
+)
+
+const (
+	// fingerprintKeyEnv holds an optional secret. It is not a flag, because arguments
+	// are visible to everyone who can read the Pod.
+	fingerprintKeyEnv = "DOT_POLICY_FINGERPRINT_KEY"
+
+	namespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+	// Limits on audit's requests to the API server, which have no limit by default.
+	auditQPS   = 20
+	auditBurst = 40
+)
+
+// policyOptions configure the judges and audit.
+type policyOptions struct {
+	judges             judgeflags.Config
+	audit              audit.Config
+	excludedNamespaces string
+	redactPaths        string
+}
+
+func (o *policyOptions) register(flags *flag.FlagSet) {
+	o.judges.RegisterJudges(flags)
+	o.audit.Register(flags)
+	flags.StringVar(&o.excludedNamespaces, "excluded-namespaces",
+		strings.Join(match.DefaultExcludedNamespaces(ownNamespace()), ","),
+		"comma-separated namespaces that no rule covers, with * for any characters. It replaces the default list, "+
+			"which has the system namespaces and the one the manager runs in")
+	flags.StringVar(&o.redactPaths, "redact-paths", "",
+		"comma-separated paths of fields that are never sent to the judges, in addition to what looks like a secret, "+
+			`such as spec.userData or metadata.annotations["example.com/note"]`)
+}
+
+// ownNamespace is empty outside a cluster.
+func ownNamespace() string {
+	data, err := os.ReadFile(namespaceFile)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// namespacePattern is the one of spec.match.namespaces.exclude.
+var namespacePattern = regexp.MustCompile(`^[a-z0-9*]([-a-z0-9*]*[a-z0-9*])?$`)
+
+func parseNamespaces(list string) ([]string, error) {
+	namespaces := splitList(list)
+	for _, namespace := range namespaces {
+		if !namespacePattern.MatchString(namespace) {
+			return nil, fmt.Errorf("-excluded-namespaces: %q isn't a namespace or a pattern", namespace)
+		}
+	}
+	return namespaces, nil
+}
+
+func splitList(list string) []string {
+	var items []string
+	for item := range strings.SplitSeq(list, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+func setupPolicies(mgr ctrl.Manager, o policyOptions) error {
+	namespaces, err := parseNamespaces(o.excludedNamespaces)
+	if err != nil {
+		return err
+	}
+	o.audit.ExcludedNamespaces = namespaces
+
+	config := rest.CopyConfig(mgr.GetConfig())
+	config.QPS, config.Burst = auditQPS, auditBurst
+	// Not the manager's client: it would keep every object it reads in memory.
+	direct, err := client.New(config, client.Options{Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper()})
+	if err != nil {
+		return err
+	}
+	discoverer, err := discovery.NewDiscoveryClientForConfig(config)
+	if err != nil {
+		return err
+	}
+	engine, missing, err := newEngine(o, crd.NewCluster(direct, mgr.GetRESTMapper()))
+	if err != nil {
+		return err
+	}
+	auditor, err := audit.New(audit.Options{
+		Config: o.audit, Client: direct, Rules: mgr.GetClient(), Discovery: discoverer, Engine: engine, NoEngine: missing,
+	})
+	if err != nil {
+		return err
+	}
+	return auditor.SetupWithManager(mgr)
+}
+
+// newEngine returns no engine, and says what is missing, if an API key isn't set.
+// Other mistakes are errors.
+func newEngine(o policyOptions, schemas judge.SchemaSource) (engine *judge.Engine, missing string, err error) {
+	judges, err := o.judges.Judges()
+	if errors.Is(err, judge.ErrNoKey) {
+		setupLog.Info("WARNING: nothing can be judged until the API key is set", "reason", err.Error())
+		return nil, err.Error(), nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	engine, err = judge.New(judge.Config{
+		DecisionModel: judges.DecisionModel, LLM: judges.LLM, Schemas: schemas,
+		Threshold: o.judges.Threshold, Timeout: o.judges.Timeout(),
+		RedactPaths:    splitList(o.redactPaths),
+		FingerprintKey: []byte(os.Getenv(fingerprintKeyEnv)),
+		Logger:         ctrl.Log.WithName("judge"),
+		Hooks:          metrics.Hooks(),
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	for _, component := range engine.Unencrypted() {
+		setupLog.Info("WARNING: manifests are sent unencrypted, because the URL of this judge uses http", "judge", component)
+	}
+	return engine, "", nil
+}

@@ -65,6 +65,30 @@ spec:
           - --health-probe-bind-address=:8081
         image: controller:dev
         name: manager
+        # Without the keys the manager starts and reports that it can't judge. Create
+        # the Secret in the manager's namespace and restart the manager:
+        # kubectl -n dot-policy-system create secret generic dot-policy-judges \
+        #   --from-literal=TYPESAFE_API_KEY=... --from-literal=OPENAI_API_KEY=...
+        env:
+        - name: TYPESAFE_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: dot-policy-judges
+              key: TYPESAFE_API_KEY
+              optional: true
+        - name: OPENAI_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: dot-policy-judges
+              key: OPENAI_API_KEY
+              optional: true
+        # Optional, see the README, "Audit".
+        - name: DOT_POLICY_FINGERPRINT_KEY
+          valueFrom:
+            secretKeyRef:
+              name: dot-policy-judges
+              key: DOT_POLICY_FINGERPRINT_KEY
+              optional: true
         ports:
         - containerPort: 8081
           name: health
@@ -87,15 +111,15 @@ spec:
             port: 8081
           initialDelaySeconds: 5
           periodSeconds: 10
-        # TODO(user): Configure the resources accordingly based on the project requirements.
-        # More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+        # Audit reads 50 objects at a time and keeps its findings in memory while it
+        # runs: up to a few kilobytes per violation.
         resources:
           limits:
             cpu: 500m
-            memory: 128Mi
+            memory: 512Mi
           requests:
             cpu: 10m
-            memory: 64Mi
+            memory: 128Mi
         volumeMounts: []
       volumes: []
       serviceAccountName: controller-manager
