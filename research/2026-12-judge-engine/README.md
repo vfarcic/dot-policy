@@ -66,4 +66,4 @@ About two thirds of these manifests reach the LLM, because half of them violate 
 
 ## Files
 
-`prompt-1/`, `prompt-2/` and `after-review/` each hold `summary.json` and `verdicts.jsonl`, with one line per manifest, rule and run. To run it again, see "Evaluation" in the [README](../../README.md).
+`prompt-1/`, `prompt-2/` and `after-review/` each hold `summary.json` and `verdicts.jsonl`, with one line per manifest, rule and run. To run it again, see [Evaluation](../../docs/development.md#evaluation).

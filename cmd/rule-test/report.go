@@ -53,7 +53,7 @@ const (
 // unknown is the answer when a judge couldn't give one.
 const unknown = "unknown"
 
-// report is also the JSON output. README.md documents it.
+// report is also the JSON output. docs/testing-rules.md documents it.
 type report struct {
 	Result result `json:"result"`
 	// Problems are why nothing was judged.

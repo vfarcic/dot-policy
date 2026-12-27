@@ -45,7 +45,7 @@ confirm() {
   git fetch --quiet origin main || fail "main can't be read"
   git cat-file -e "FETCH_HEAD:$pending" 2>/dev/null || return 0
   [[ ${FIRST_RELEASE:-} == true ]] ||
-    fail "$pending is still there. Confirm the first release or, if it happened, delete that file: see README.md, \"Releases\""
+    fail "$pending is still there. Confirm the first release or, if it happened, delete that file: see docs/development.md, \"Releases\""
   first=true
 }
 

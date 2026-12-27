@@ -398,7 +398,7 @@ func TestDailyLimitLasts(t *testing.T) {
 	}
 }
 
-// TestNewKey changes the key as the README says.
+// TestNewKey changes the key as docs/audit.md says.
 func TestNewKey(t *testing.T) {
 	f := newFixture(t)
 	secret := &corev1.Secret{Name: "state", Namespace: f.namespace}

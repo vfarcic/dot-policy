@@ -1,7 +1,7 @@
 # What audit may read in addition to manager-role, which lists the kinds built into
 # Kubernetes. Kubernetes adds the rules of every ClusterRole that has the label below,
 # so this file never has to change. To let audit judge custom resources, create a
-# ClusterRole with the label that allows "list" on them. See the README, "Audit".
+# ClusterRole with the label that allows "list" on them. See docs/audit.md.
 #
 # Don't use "*" as an API group in such a role: it includes the core group, and with
 # it Secrets.

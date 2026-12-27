@@ -550,7 +550,7 @@ func eventually(t *testing.T, what string, try func() error) {
 	}
 }
 
-// TestFromConfig moves from config/ to Helm as README.md says.
+// TestFromConfig moves from config/ to Helm as docs/installing.md says.
 func TestFromConfig(t *testing.T) {
 	const namespace = "dot-policy-system"
 	deleteCRDs := func() {
@@ -624,7 +624,7 @@ func TestFromConfig(t *testing.T) {
 	for _, change := range []string{"audit.rate=4", "audit.rate=4,resources.limits.memory=1Gi"} {
 		output, err := run("helm", "upgrade", release, chart, "--namespace="+namespace, "--set="+change)
 		if err == nil || !strings.Contains(output, "conflict") {
-			t.Errorf("README.md asks for --force-conflicts, but without it %s gives %v\n%s", change, err, output)
+			t.Errorf("docs/installing.md asks for --force-conflicts, but without it %s gives %v\n%s", change, err, output)
 		}
 		helm(t, "upgrade", release, chart, "--namespace="+namespace, "--set="+change, "--force-conflicts")
 	}

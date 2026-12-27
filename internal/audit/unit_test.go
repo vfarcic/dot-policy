@@ -784,7 +784,7 @@ func TestShares(t *testing.T) {
 	if got := take("busy", limit, u.Since); got != limit/2 {
 		t.Errorf("%d judgments the next day", got)
 	}
-	for i := range 50 { // as the README says
+	for i := range 50 { // as docs/audit.md says
 		take(fmt.Sprint("small-", i), limit, u.Since)
 	}
 	if u.Judgments != limit {

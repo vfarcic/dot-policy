@@ -16,7 +16,7 @@ limitations under the License.
 
 // Command evaluate judges the research manifests with real judges and compares the
 // verdicts with their labels. It makes paid calls, so nothing else runs it: see
-// README.md.
+// "Evaluation" in docs/development.md.
 package main
 
 import (

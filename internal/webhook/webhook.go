@@ -19,7 +19,7 @@ limitations under the License.
 // date.
 //
 // It has to be impossible to lock a cluster with it: see "How it can't lock the
-// cluster" in the README before changing what is blocked.
+// cluster" in docs/admission.md before changing what is blocked.
 package webhook
 
 import (

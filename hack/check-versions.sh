@@ -48,7 +48,7 @@ same "Kubernetes minor" \
 same "Oldest Kubernetes" \
   Chart.yaml "$(sed -nE 's/^kubeVersion: ">=([0-9]+\.[0-9]+)\.0-0"$/\1/p' charts/dot-policy/Chart.yaml)" \
   internal/webhook/reconciler.go "$(sed -nE 's/.*webhooks need Kubernetes ([0-9]+\.[0-9]+) or newer.*/\1/p' internal/webhook/reconciler.go)" \
-  README.md "$(sed -nE 's/.*Webhooks need Kubernetes ([0-9]+\.[0-9]+) or newer.*/\1/p' README.md)"
+  README.md "$(sed -nE 's/.*You need Kubernetes ([0-9]+\.[0-9]+) or newer.*/\1/p' README.md)"
 
 # A digest without its version, or the other way round, would be a half-done update.
 for file in .github/workflows/*.yml .github/actions/*/action.yml; do

@@ -16,7 +16,7 @@ limitations under the License.
 
 // Command rule-test judges example manifests with the rules in files and compares
 // the verdicts with the answers the examples should get. It needs no cluster, but
-// it makes paid calls to the judges. See "Testing rules" in README.md.
+// it makes paid calls to the judges. See docs/testing-rules.md.
 package main
 
 import (

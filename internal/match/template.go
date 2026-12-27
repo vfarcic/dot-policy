@@ -46,7 +46,7 @@ const (
 )
 
 // setByKubernetes are fields of a Pod that Kubernetes sets or changes in ways that can't
-// be recognized. The README lists them for users, except for those that only repeat or
+// be recognized. docs/audit.md lists them for users, except for those that only repeat or
 // follow from others. Every other field is compared, also those that a new version of
 // Kubernetes adds.
 var setByKubernetes = []string{

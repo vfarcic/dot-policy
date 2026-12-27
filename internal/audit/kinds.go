@@ -51,7 +51,7 @@ func (a *Auditor) coversGroup(rule *policyv1alpha1.Rule, group string) bool {
 
 // neverAudited returns the kinds the rule covers that audit leaves out: those it names,
 // or all of them if it covers nothing else. For a rule that covers everything it is
-// enough that the README says it.
+// enough that docs/audit.md says it.
 func (a *Auditor) neverAudited(rule *policyv1alpha1.Rule, kinds []served.Kind) []string {
 	var named, all []string
 	audited := false

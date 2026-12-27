@@ -29,4 +29,4 @@ If dot-policy ever blocks something it shouldn't, this switches it off:
 
     kubectl delete validatingwebhookconfiguration dot-policy-webhook
 
-Documentation: https://github.com/vfarcic/dot-policy#installing
+Documentation: https://github.com/vfarcic/dot-policy#documentation

@@ -634,7 +634,7 @@ var (
 
 // TestGenerated does random things and checks after every audit that whatever is shown
 // as compliant was judged so. After a change of how audit remembers verdicts, run it
-// with more sequences, as the README explains.
+// with more sequences, as docs/development.md explains.
 func TestGenerated(t *testing.T) {
 	for seed := *firstSeed; seed < *firstSeed+*seeds; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
