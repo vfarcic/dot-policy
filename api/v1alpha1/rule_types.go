@@ -64,11 +64,17 @@ type RuleSpec struct {
 	// "AWS resources must be created in US regions only."
 	// +required
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=4000
 	// +kubebuilder:validation:Pattern=`\S`
 	Rule string `json:"rule"`
 
-	// match selects the resources the rule is judged against. Secrets, Events,
-	// Leases and status updates are never judged, whatever is selected here.
+	// match selects the resources the rule is judged against. Some are never
+	// judged, whatever is selected here: Secrets, Events, Leases, everything in
+	// the groups authentication.k8s.io, authorization.k8s.io,
+	// policy.devopstoolkit.ai, wgpolicyk8s.io and openreports.io, and every
+	// subresource (status and scale, for example) except pods/ephemeralcontainers
+	// and pods/resize, which are judged as pods. A rule that names nothing but
+	// such kinds or groups is rejected.
 	// +required
 	Match RuleMatch `json:"match"`
 
@@ -88,6 +94,10 @@ type RuleSpec struct {
 }
 
 // RuleMatch selects resources. A resource has to satisfy every field.
+//
+// The validation rejects a match that names nothing but what internal/match never
+// covers. Change them together.
+// +kubebuilder:validation:XValidation:message="rules never cover the kinds or groups named here, so this rule would never apply (Secrets, Events, Leases, authentication.k8s.io, authorization.k8s.io, policy.devopstoolkit.ai, wgpolicyk8s.io and openreports.io are never judged)",rule="!self.apiGroups.all(g, g in ['authentication.k8s.io', 'authorization.k8s.io', 'policy.devopstoolkit.ai', 'wgpolicyk8s.io', 'openreports.io'] || self.resources.all(r, (size(g) == 0 && r in ['secrets', 'events']) || (g == 'events.k8s.io' && r == 'events') || (g == 'coordination.k8s.io' && r == 'leases')))"
 type RuleMatch struct {
 	// apiGroups the rule covers. Each entry is an exact group ("apps"), a
 	// wildcard for every group below a suffix ("*.aws.m.upbound.io"), or "*" for
@@ -95,16 +105,20 @@ type RuleMatch struct {
 	// +required
 	// +listType=set
 	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=100
 	// +kubebuilder:validation:items:MaxLength=253
 	// +kubebuilder:validation:items:Pattern=`^(\*|(\*\.)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$`
 	APIGroups []string `json:"apiGroups"`
 
 	// resources the rule covers, as lowercase plural names ("deployments"), or
-	// "*" for all of them. Subresources can't be listed.
+	// "*" for all of them. Subresources can't be listed: "pods" includes
+	// pods/ephemeralcontainers and pods/resize, and no others are judged. A rule
+	// about replica counts therefore doesn't see `kubectl scale`.
 	// +optional
 	// +listType=set
 	// +kubebuilder:default={"*"}
 	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=100
 	// +kubebuilder:validation:items:MaxLength=63
 	// +kubebuilder:validation:items:Pattern=`^(\*|[a-z]([-a-z0-9]*[a-z0-9])?)$`
 	Resources []string `json:"resources,omitempty"`
@@ -124,8 +138,10 @@ type RuleMatch struct {
 type NamespaceMatch struct {
 	// exclude lists namespaces the rule doesn't cover, in addition to the system
 	// namespaces. "*" stands for any number of characters, as in "sandbox-*".
+	// Anyone who can create a namespace with a matching name can avoid the rule.
 	// +optional
 	// +listType=set
+	// +kubebuilder:validation:MaxItems=100
 	// +kubebuilder:validation:items:MaxLength=63
 	// +kubebuilder:validation:items:Pattern=`^[a-z0-9*]([-a-z0-9*]*[a-z0-9*])?$`
 	Exclude []string `json:"exclude,omitempty"`

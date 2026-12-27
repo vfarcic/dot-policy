@@ -5,7 +5,7 @@ Kubernetes policies written in plain English: a fast classifier (Jev) judges eac
 ## Where things are
 
 - `api/v1alpha1/`: the `Rule` kind. Validation and defaults are markers here; `config/crd/bases/` and `zz_generated.deepcopy.go` are generated from them.
-- `internal/match/`: decides whether a rule covers a resource. Pure Go, no cluster access.
+- `internal/match/`: decides whether a rule covers a resource. Pure Go, no cluster access. What it never covers is repeated in the CEL validation on `RuleMatch` in `api/v1alpha1/`; change them together.
 - `cmd/main.go`: the manager. It has no controllers or webhooks yet.
 - `config/`: Kustomize manifests, including a sample Rule in `config/samples/`. `PROJECT` is Kubebuilder's; don't edit it by hand.
 - `prds/`: one PRD per GitHub issue labeled `PRD`. Start with `prds/1-admission-controller.md`; `prds/2-scanner.md` is a placeholder for after #1.

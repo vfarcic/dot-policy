@@ -56,8 +56,23 @@ spec:
 
 - The namespace filter affects namespaced resources only.
 - System namespaces are excluded by default: `kube-system`, `kube-public`, `kube-node-lease` and dot-policy's own. Users can change the list.
-- Never judged, even with `"*"`: `Secret` objects (no override), Events, Leases and status updates.
+- A wildcard in `namespaces.exclude` lets anyone who can create a namespace with a matching name avoid the rule.
+- Never judged, even with `"*"` (no override):
+  - `Secret` objects, Events and Leases
+  - everything in `authentication.k8s.io` and `authorization.k8s.io` (a `TokenReview` holds a live bearer token)
+  - everything in `policy.devopstoolkit.ai`, so that a badly worded rule can't reject the edit that fixes it
+  - policy reports (`wgpolicyk8s.io` and `openreports.io`), which are audit's own output
+  - subresources, such as `status`, `scale` and `exec`. The exceptions are `pods/ephemeralcontainers` (used by `kubectl debug`) and `pods/resize`: their requests carry the whole Pod, so they are judged as `pods`
+- Rules about replica counts don't see `kubectl scale`: it sends a `Scale` object, not the manifest.
+- A Rule that names nothing but never-judged kinds or groups is rejected. Mixed and wildcard rules are accepted.
+- Upper limits: 4000 characters for `rule`, 100 entries for each list in `match`. All rules for a manifest share one request to the decision model, so one oversized rule could make every request too big.
 - The webhook configuration is generated from the rules, so the API server doesn't call dot-policy for groups no rule covers. Kubernetes accepts only exact groups or `*`, so group wildcards are expanded from the installed CRDs and updated when CRDs are added.
+
+For the webhook slice:
+
+- The generated webhook configuration must list `pods/ephemeralcontainers` and `pods/resize` explicitly wherever a rule covers `pods`. Neither `pods` nor `*` matches them there. Checked with envtest on Kubernetes 1.34.1 and 1.37.0: both arrive as an `UPDATE` with the whole Pod.
+- `match.Resource.Namespaced` must come from the resource's scope, not from whether the request has a namespace: requests for `Namespace` objects carry the object's own name as the namespace.
+- The metrics network policy (`config/network-policy/`, not enabled by default) selects the manager's Pods, so it needs an ingress rule for the webhook port. Without one, enabling it blocks the webhook, and with `failurePolicy: Ignore` every manifest is admitted.
 
 ### Judges
 

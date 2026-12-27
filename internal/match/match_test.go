@@ -43,6 +43,7 @@ func TestCovers(t *testing.T) {
 	resources := func(r ...string) policyv1alpha1.RuleMatch {
 		return policyv1alpha1.RuleMatch{APIGroups: []string{"apps"}, Resources: r}
 	}
+	pods := policyv1alpha1.RuleMatch{APIGroups: []string{""}, Resources: []string{"pods"}}
 	in := func(group, resource, namespace string) Resource {
 		return Resource{Group: group, Resource: resource, Namespaced: true, Namespace: namespace}
 	}
@@ -114,7 +115,29 @@ func TestCovers(t *testing.T) {
 		"status update":                {match: groups("*"), resource: sub("apps", "deployments", "status")},
 		"status update, exact match":   {match: resources("deployments"), resource: sub("apps", "deployments", "status")},
 		"other subresource":            {match: groups("*"), resource: sub("apps", "deployments", "scale")},
+		"token request":                {match: groups("*"), resource: sub("", "serviceaccounts", "token")},
 		"never covered, no namespaces": {match: groups("*"), resource: in("", "secrets", prodNS), excluded: []string{}},
+
+		"ephemeral containers":                   {match: groups("*"), resource: sub("", "pods", "ephemeralcontainers"), want: true},
+		"ephemeral containers, pods listed":      {match: pods, resource: sub("", "pods", "ephemeralcontainers"), want: true},
+		"ephemeral containers, pods not covered": {match: resources("*"), resource: sub("", "pods", "ephemeralcontainers")},
+		"ephemeral containers, excluded namespace": {
+			match: excluding(prodNS), resource: sub("", "pods", "ephemeralcontainers"),
+		},
+		"Pod resize":               {match: pods, resource: sub("", "pods", "resize"), want: true},
+		"Pod status":               {match: pods, resource: sub("", "pods", "status")},
+		"Pod exec":                 {match: pods, resource: sub("", "pods", "exec")},
+		"resize of something else": {match: groups("*"), resource: sub("", "services", "resize")},
+		"resize of pods in a CRD":  {match: groups("*"), resource: sub("example.com", "pods", "resize")},
+
+		"TokenReview":                  {match: groups("*"), resource: cluster("authentication.k8s.io", "tokenreviews")},
+		"TokenReview, group named":     {match: groups("authentication.k8s.io"), resource: cluster("authentication.k8s.io", "tokenreviews")},
+		"SubjectAccessReview":          {match: groups("*"), resource: cluster("authorization.k8s.io", "subjectaccessreviews")},
+		"RBAC is covered":              {match: groups("*"), resource: cluster("rbac.authorization.k8s.io", "clusterroles"), want: true},
+		"Rule":                         {match: groups("*"), resource: cluster("policy.devopstoolkit.ai", "rules")},
+		"Rule, group wildcard":         {match: groups("*.devopstoolkit.ai"), resource: cluster("policy.devopstoolkit.ai", "rules")},
+		"PolicyReport":                 {match: groups("*"), resource: in("wgpolicyk8s.io", "policyreports", prodNS)},
+		"PolicyReport, openreports.io": {match: groups("*"), resource: in("openreports.io", "reports", prodNS)},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

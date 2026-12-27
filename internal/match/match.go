@@ -77,14 +77,22 @@ func Covers(m policyv1alpha1.RuleMatch, r Resource, excludedNamespaces []string)
 		!slices.ContainsFunc(m.Namespaces.Exclude, excluded)
 }
 
-// neverCovered holds the exclusions no rule can override.
+// neverCovered holds the exclusions no rule can override. The CEL validation on
+// RuleMatch rejects rules that select nothing else; change them together.
 func neverCovered(r Resource) bool {
-	// Status updates, and other subresources such as scale or exec, whose
-	// requests mostly don't carry the manifest a rule is about.
-	if r.Subresource != "" {
+	if r.Subresource != "" && !carriesPod(r) {
 		return true
 	}
 	switch r.Group {
+	case "authentication.k8s.io", "authorization.k8s.io":
+		// Queries, not stored objects. A TokenReview holds a live bearer token.
+		return true
+	case policyv1alpha1.SchemeGroupVersion.Group:
+		// A badly worded rule could otherwise reject the edit that fixes it.
+		return true
+	case "wgpolicyk8s.io", "openreports.io":
+		// Policy reports: audit would otherwise judge its own output.
+		return true
 	case "":
 		return r.Resource == "secrets" || r.Resource == "events"
 	case "events.k8s.io":
@@ -93,6 +101,15 @@ func neverCovered(r Resource) bool {
 		return r.Resource == "leases"
 	}
 	return false
+}
+
+// carriesPod reports whether the subresource's requests contain the whole Pod, so
+// that rules on pods apply to them. Otherwise `kubectl debug`, for example, could
+// add a container no rule sees. Other subresources, such as status, scale or
+// exec, are status updates or don't carry the manifest a rule is about.
+func carriesPod(r Resource) bool {
+	return r.Group == "" && r.Resource == "pods" &&
+		(r.Subresource == "ephemeralcontainers" || r.Subresource == "resize")
 }
 
 func groupMatches(pattern, group string) bool {

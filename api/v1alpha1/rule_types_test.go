@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -34,6 +35,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/vfarcic/dot-policy/api/v1alpha1"
+	rulematch "github.com/vfarcic/dot-policy/internal/match"
 )
 
 var (
@@ -112,6 +114,16 @@ func TestDefaults(t *testing.T) {
 func TestValidation(t *testing.T) {
 	match := func(fields string) string { return "spec: {rule: r, match: {" + fields + "}}" }
 	with := func(field string) string { return `spec: {rule: r, match: {apiGroups: ["*"]}, ` + field + "}" }
+	ruleText := func(length int) string {
+		return `spec: {rule: "` + strings.Repeat("a", length) + `", match: {apiGroups: ["*"]}}`
+	}
+	list := func(n int) string {
+		items := make([]string, n)
+		for i := range items {
+			items[i] = fmt.Sprintf("x%d", i)
+		}
+		return "[" + strings.Join(items, ", ") + "]"
+	}
 	tests := map[string]struct {
 		spec  string
 		valid bool
@@ -123,6 +135,8 @@ func TestValidation(t *testing.T) {
 		"empty rule":           {`spec: {rule: "", match: {apiGroups: ["*"]}}`, false},
 		"blank rule":           {`spec: {rule: " \n ", match: {apiGroups: ["*"]}}`, false},
 		"multi-line rule":      {`spec: {rule: "One.\nTwo.", match: {apiGroups: ["*"]}}`, true},
+		"longest rule":         {ruleText(4000), true},
+		"rule too long":        {ruleText(4001), false},
 		"no match":             {`spec: {rule: r}`, false},
 		"no apiGroups":         {match(`resources: ["*"]`), false},
 		"null apiGroups":       {match(`apiGroups: null`), false},
@@ -167,10 +181,15 @@ func TestValidation(t *testing.T) {
 		"mode: case":    {with(`mode: enforce`), false},
 		"mode: empty":   {with(`mode: ""`), false},
 
-		"exclude: wildcard":  {match(`apiGroups: ["*"], namespaces: {exclude: ["sandbox-*", "*-dev"]}`), true},
-		"exclude: empty":     {match(`apiGroups: ["*"], namespaces: {exclude: [""]}`), false},
-		"exclude: uppercase": {match(`apiGroups: ["*"], namespaces: {exclude: [Prod]}`), false},
-		"exclude: regexp":    {match(`apiGroups: ["*"], namespaces: {exclude: ["sandbox-.+"]}`), false},
+		"exclude: wildcard":      {match(`apiGroups: ["*"], namespaces: {exclude: ["sandbox-*", "*-dev"]}`), true},
+		"exclude: empty":         {match(`apiGroups: ["*"], namespaces: {exclude: [""]}`), false},
+		"exclude: uppercase":     {match(`apiGroups: ["*"], namespaces: {exclude: [Prod]}`), false},
+		"most items":             {match(`apiGroups: ` + list(100) + `, resources: ` + list(100) + `, namespaces: {exclude: ` + list(100) + `}`), true},
+		"too many apiGroups":     {match(`apiGroups: ` + list(101)), false},
+		"too many resources":     {match(`apiGroups: ["*"], resources: ` + list(101)), false},
+		"too many exclude items": {match(`apiGroups: ["*"], namespaces: {exclude: ` + list(101) + `}`), false},
+
+		"exclude: regexp": {match(`apiGroups: ["*"], namespaces: {exclude: ["sandbox-.+"]}`), false},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -180,6 +199,70 @@ func TestValidation(t *testing.T) {
 			}
 			if !tt.valid && !apierrors.IsInvalid(err) {
 				t.Errorf("err = %v, want an Invalid error", err)
+			}
+		})
+	}
+}
+
+// TestNeverMatchingRules checks that a Rule is rejected if it names only what
+// rulematch.Covers never covers, and accepted if anything it names can be covered.
+func TestNeverMatchingRules(t *testing.T) {
+	const secrets, events, apps = "secrets", "events", "apps"
+	tests := map[string]struct {
+		groups, resources []string // nil resources are left out of the request
+		valid             bool
+	}{
+		"Secrets":                      {[]string{""}, []string{secrets}, false},
+		"Secrets and core Events":      {[]string{""}, []string{secrets, events}, false},
+		"events.k8s.io Events":         {[]string{"events.k8s.io"}, []string{events}, false},
+		"Events in both groups":        {[]string{"", "events.k8s.io"}, []string{events}, false},
+		"Leases":                       {[]string{"coordination.k8s.io"}, []string{"leases"}, false},
+		"authentication":               {[]string{"authentication.k8s.io"}, nil, false},
+		"authorization, all":           {[]string{"authorization.k8s.io"}, []string{"*"}, false},
+		"own kinds":                    {[]string{"policy.devopstoolkit.ai"}, []string{"rules"}, false},
+		"policy reports":               {[]string{"wgpolicyk8s.io", "openreports.io"}, nil, false},
+		"Secrets and an ignored group": {[]string{"", "openreports.io"}, []string{secrets}, false},
+
+		"Secrets and ConfigMaps":   {[]string{""}, []string{secrets, "configmaps"}, true},
+		"Secrets in every group":   {[]string{"*"}, []string{secrets}, true},
+		"secrets of another group": {[]string{"secretsmanager.aws.m.upbound.io"}, []string{secrets}, true},
+		"Secrets or another group": {[]string{"", apps}, []string{secrets}, true},
+		"core group":               {[]string{""}, nil, true},
+		"lease candidates":         {[]string{"coordination.k8s.io"}, []string{"leasecandidates"}, true},
+		"ignored and other group":  {[]string{"authentication.k8s.io", apps}, nil, true},
+		"wildcard over own group":  {[]string{"*.devopstoolkit.ai"}, nil, true},
+		"RBAC":                     {[]string{"rbac.authorization.k8s.io"}, nil, true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			fields := map[string]any{"apiGroups": tt.groups}
+			if tt.resources != nil {
+				fields["resources"] = tt.resources
+			}
+			spec, err := json.Marshal(map[string]any{"rule": "r", "match": fields})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = create(t, "spec: "+string(spec))
+			if tt.valid && err != nil {
+				t.Errorf("rejected: %v", err)
+			}
+			if !tt.valid && (!apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "would never apply")) {
+				t.Errorf("err = %v, want the never-applies validation error", err)
+			}
+
+			// The matcher has to agree. "x" stands for anything a wildcard selects.
+			covers := false
+			for _, group := range tt.groups {
+				for _, resource := range append([]string{"x"}, tt.resources...) {
+					covers = covers || rulematch.Covers(
+						v1alpha1.RuleMatch{APIGroups: tt.groups, Resources: tt.resources},
+						rulematch.Resource{Group: strings.Replace(group, "*", "x", 1), Resource: strings.Replace(resource, "*", "x", 1)},
+						nil)
+				}
+			}
+			if covers != tt.valid {
+				t.Errorf("rulematch.Covers can match = %v, want %v", covers, tt.valid)
 			}
 		})
 	}

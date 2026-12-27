@@ -58,7 +58,19 @@ spec:
 | `scope` | `*` | `*`, `Namespaced` or `Cluster` |
 | `namespaces.exclude` | none | Namespace names, with `*` for any characters. Added to the system namespaces (`kube-system`, `kube-public`, `kube-node-lease` and dot-policy's own). Doesn't affect cluster-scoped resources |
 
-`Secret` objects, Events, Leases and status updates are never covered, even with `*`.
+A wildcard in `namespaces.exclude` lets anyone who can create a namespace with a matching name avoid the rule. With `sandbox-*`, that is anyone who can create `sandbox-x`.
+
+These are never covered, even with `*`:
+
+- `Secret` objects, Events and Leases
+- everything in `authentication.k8s.io` and `authorization.k8s.io` (a `TokenReview` holds a live bearer token)
+- everything in `policy.devopstoolkit.ai`, so that a badly worded rule can't reject the edit that fixes it
+- policy reports (`wgpolicyk8s.io` and `openreports.io`), which are audit's own output
+- subresources, such as `status`, `scale` and `exec`. The exceptions are `pods/ephemeralcontainers` (used by `kubectl debug`) and `pods/resize`: their requests carry the whole Pod, so they are judged as `pods`
+
+A rule about replica counts therefore sees changes to a Deployment, but not `kubectl scale`. A `Rule` that names nothing but never-covered kinds or groups, such as `secrets` in the core group, is rejected.
+
+`rule` can have up to 4000 characters, and each list in `match` up to 100 entries.
 
 ## Development
 
