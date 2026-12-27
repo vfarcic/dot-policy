@@ -40,7 +40,7 @@ Creations and updates, also with `--dry-run=server`, which costs the same but ch
 
 | What happens | `onJudgeFailure: Admit` (default) | `onJudgeFailure: Block` |
 |---|---|---|
-| A judge is down or slow, its account has no credit, or there are no API keys | Admitted with a warning, and audited about a minute later (without API keys, once there are some) | Rejected with "try again" |
+| A judge is down or slow, or refuses every request because of a wrong key or model name, its account has no credit, there are no API keys, or the rules that cover the manifest are together [too big](rules.md#fields) | Admitted with a warning, and audited about a minute later. If the judges still can't answer then, once they can | Rejected with "try again" |
 | dot-policy itself is down | Admitted. The next audit finds it | Rejected by the API server |
 | The LLM refuses to review the manifest, or its answer is cut off or unusable | Rejected | Rejected |
 | The manifest is too big or nested too deeply to judge, or dot-policy fails while it works on it | Rejected | Rejected |
@@ -50,7 +50,8 @@ Creations and updates, also with `--dry-run=server`, which costs the same but ch
 
 Outages admit, authors don't: the author of a request can cause the last five, so admitting them would be a way around the rules. The LLM is asked only when the classifier has already flagged the manifest.
 
-- **That time ran out doesn't count as an outage by itself.** A manifest is admitted without a judgment only if a judge failed when it was asked about this manifest, with all the time it is ever given, or if the manifest had to wait because the classifier didn't answer others. An LLM that takes long for some manifests is no reason to admit others: while it is down, a manifest that has to wait for flagged ones of the same author is rejected with "try again".
+- **An HTTP status such as 400, 401 or 404 from a judge counts as an outage,** because a wrong key or model name looks like that, and everything would be rejected otherwise. Refusals by a content filter don't count, nor does a manifest that is too big for the model: those are rejected.
+- **That time ran out doesn't count as an outage by itself.** When time runs out, a manifest is admitted without a judgment only if a judge failed when it was asked about this manifest, with all the time it is ever given, or if the manifest had to wait because the classifier didn't answer others. An LLM that takes long for some manifests is no reason to admit others: while it is down, a manifest that has to wait for flagged ones of the same author is rejected with "try again".
 - **An LLM that takes too long counts as an outage,** also for a manifest that the classifier flagged. The warning then says that it may violate the rule, and the reason in the metric is `JudgeFailedFlagged`. A manifest made to keep the LLM thinking could use this, until the audit a minute later finds it. Use `Block` where that matters.
 - **"Try again" comes with a `Retry-After` header.** `kubectl` and most controllers then retry by themselves, up to ten times, before they show the message. During an outage, a manifest under a rule with `Block` can therefore take minutes to be rejected.
 
@@ -105,7 +106,7 @@ Exclude the namespaces of your network, storage and DNS components from rules wi
 
 ### When something is blocked
 
-If something is blocked that shouldn't be, set `onJudgeFailure: Admit` in the rule, or delete the configuration if dot-policy is down. The manager can't create it again. When you want it back, run `helm upgrade` with the values you use, or `kubectl apply -k config/default` if you installed it that way.
+If something is blocked that shouldn't be, set `onJudgeFailure: Admit` in the rule, or delete the configuration if dot-policy is down. The manager can't create it again, but Argo CD or Flux may, and the manager then fills it. They may also undo a change of the rule. **If one of them manages the rules or dot-policy, pause its automated sync first.** When you want it back, run `helm upgrade` with the values you use, or `kubectl apply -k config/default` if you installed it that way.
 
 ```sh
 kubectl delete validatingwebhookconfiguration dot-policy-webhook
@@ -126,6 +127,17 @@ The flags end with `user` or `service-accounts`. Nobody can use more than half o
 A manifest that waits too long is rejected, not admitted. Otherwise flooding dot-policy would be a way around the rules. If the wait is long because the classifier doesn't answer, that is an outage: at least half of the time of somebody's own slots, or of all slots, must have been lost to that.
 
 If an operator stores results in annotations, as Crossplane does after it creates a cloud resource, "try again" can delay that. Try a rule with your operators before you enforce it on what they write.
+
+### What it can cost
+
+There is no limit for all users together. These are estimates for somebody who uses up a share for a whole day, per replica, with one request to each judge at [the prices of our evaluation](audit.md#cost). The chart runs two replicas, so double them:
+
+| Per day and replica | Judgments | Small manifests | All at 128 KiB |
+|---|---|---|---|
+| One user | 172,800 | $76 | $1,000 |
+| The service accounts of one namespace | 432,000 | $190 | $2,500 |
+
+The burst adds up to 500 or 5,000 judgments once. If requests have to be repeated, it can be about three times as much. [One person can have several shares](#rate-limits-of-the-providers), one for each namespace whose service accounts they can use, so only a spending limit with the providers really limits the bill. When it is reached, that is an [outage](#when-there-is-no-answer), so set an alert well below it.
 
 ### Who can reach the webhook
 

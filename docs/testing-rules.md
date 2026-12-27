@@ -4,7 +4,7 @@
 
 ```sh
 go install github.com/vfarcic/dot-policy/cmd/rule-test@<commit>
-set -a && . ./judges.env && set +a # TYPESAFE_API_KEY=... and OPENAI_API_KEY=...
+set -a && . ../judges.env && set +a # TYPESAFE_API_KEY=... and OPENAI_API_KEY=..., outside the clone
 rule-test -examples examples/databases-stay-internal examples/databases-stay-internal/rule.yaml
 ```
 

@@ -41,6 +41,8 @@ A wildcard in `namespaces.exclude` lets anyone who can create a namespace with a
 
 `rule` can have up to 4000 characters, and each list in `match` up to 100 entries.
 
+**All rules that cover a manifest go to the classifier in one request, and together they can be too big for it.** The limit is about 12,000 tokens, estimated at one for three characters, so about nine rules of the maximum length on one kind reach it, or two in a script such as Chinese. Then the manifest isn't judged: admission [treats it as an outage](admission.md#when-there-is-no-answer), so by default it admits with a warning although `Enforced` is `True`, and audit counts the resources in `notJudged`. At admission only rules in `Enforce` mode count, in audits all.
+
 ## What rules never cover
 
 Even with `*`:
@@ -54,3 +56,13 @@ Even with `*`:
 A rule about replica counts therefore sees changes to a Deployment, but not `kubectl scale`. A `Rule` that names nothing but never-covered kinds or groups, such as `secrets` in the core group, is rejected.
 
 [Audit](audit.md#what-isnt-judged) and [admission](admission.md#what-is-judged) each leave out some more, mostly what Kubernetes writes itself.
+
+## Who should write them
+
+**Only cluster administrators, or people you trust as much.** Whoever can write rules decides for the whole cluster:
+
+- which manifests are sent to the providers, for example all ConfigMaps
+- how many paid calls are made
+- which changes are rejected, and whether anything is enforced at all
+
+By default, only cluster administrators can. dot-policy comes with the ClusterRoles `dot-policy-rule-editor-role` and `dot-policy-rule-admin-role`: don't bind them to application teams. `dot-policy-rule-viewer-role` only reads.

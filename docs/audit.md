@@ -151,4 +151,4 @@ The limit is for a window, not for any 24 hours: what is judged at the end of on
 
 Three things use up the limit: a new or changed rule, which judges everything it covers again, resources that change, and edited or deleted reports. The first round of a big cluster is faster with a higher limit for a few days. The count is in `dot_policy_audit_daily_judgments`, and when the limit is reached, the status of the rules says when audits go on. A crash can count up to 50 judgments that didn't happen.
 
-The limit doesn't include admission, which has [limits per user](admission.md#limits-per-user).
+The limit doesn't include admission, which has [limits per user](admission.md#limits-per-user) and [no total](admission.md#what-it-can-cost).

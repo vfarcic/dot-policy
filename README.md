@@ -19,7 +19,7 @@ It does that in two places. **Audit** reports violations of resources that alrea
 
 ## Status
 
-In development. **Nothing is published yet:** until the first release, the chart and the image in the commands below don't exist. Audit, admission, exemptions, the rule-testing CLI and the documentation are done. The Helm chart has yet to pass its tests in CI. Error rates on real clusters haven't been measured.
+In development. **Nothing is published yet:** until the first release, the chart and the image in the commands below don't exist. Audit, admission, exemptions, the rule-testing CLI and the documentation are done. The Helm chart passed its tests in CI: installing, upgrading and uninstalling it in a temporary cluster, with fake judges. An upgrade from a published chart is untested, because there is none. Error rates on real clusters haven't been measured.
 
 | PRD | Status |
 |---|---|
@@ -97,9 +97,9 @@ Explanation, written by a model: The Service exposes a PostgreSQL database throu
 To fix it, change the manifest. If the rule shouldn't apply here, ask for an Exemption (policy.devopstoolkit.ai) in the namespace "shop" for services "orders-db".
 ```
 
-The explanation is different each time, because a model writes it. If the manifest is admitted, the API server may not reach dot-policy: see [Checking that it works](docs/admission.md#checking-that-it-works).
+The explanation is different each time, because a model writes it. If the manifest is admitted with a warning, a judge didn't answer: check the keys. Without a warning, the API server may not reach dot-policy: see [Checking that it works](docs/admission.md#checking-that-it-works).
 
-To clean up, delete the rule and the namespace `shop`, and see [Removing it](docs/installing.md#removing-it).
+To clean up, delete the rule and the namespace `shop`, and see [Removing it](docs/installing.md#removing-it). The rule's results stay in the reports until the [next audit](docs/audit.md#results) finishes.
 
 ## Writing rules
 
@@ -123,7 +123,7 @@ What doesn't work well:
 
 | Rule | Why | Instead |
 |---|---|---|
-| "Database instances must not have more than 8 vCPUs" | Models are bad at numbers. A database with 32 vCPUs was let through in one of three runs | Kyverno, with a list of allowed sizes |
+| "Database instances must not have more than 8 vCPUs" | Manifests name an instance class, not its vCPUs, and models have to know which field counts. A database with 32 vCPUs was let through in one of three runs, because the LLM took its field to be for another kind of database | Kyverno, with a list of allowed sizes |
 | "Certificates must not be older than 90 days" | Judges don't know the date | Alertmanager |
 | "Every Deployment must have a PodDisruptionBudget" | That is another object, which the judges don't see | Kyverno |
 | "Resources must be secure" | There is nothing definite to violate, so scores mean little | One rule for each thing you mean |
@@ -132,10 +132,10 @@ All fields, and what rules never cover, are in [Rules](docs/rules.md).
 
 ## Testing rules
 
-`rule-test` judges example manifests and compares the answers with the ones you expect. It needs no cluster, so it also works in CI. **It makes paid calls**, about 7 for this example, which costs far less than a cent:
+`rule-test` judges example manifests and compares the answers with the ones you expect. It needs no cluster, so it also works in CI. **It makes paid calls**, about 7 for this example, which costs far less than a cent. In the clone from step 2, with Go installed:
 
 ```sh
-set -a && . ./judges.env && set +a # the file from step 1
+set -a && . ../judges.env && set +a # the file from step 1, outside the clone
 go run ./cmd/rule-test -examples examples/databases-stay-internal \
   examples/databases-stay-internal/rule.yaml
 ```
@@ -170,9 +170,9 @@ Audit runs every hour and when a rule changes. It reads the built-in kinds. **Fo
 1. **Read what audit reports.** Every wrong result would have been a blocked change. Reword the rule until they are gone, and [test it](docs/testing-rules.md) with the manifests it got wrong.
 2. **Know what happens during an outage.** By default, manifests are admitted while a judge or dot-policy is down, and audited later. Users see a warning only if it is a judge. With `onJudgeFailure: Block` they are rejected instead. That needs [more preparation](docs/admission.md#what-block-needs).
 3. **Know that a rate limit rejects.** While the limit at a model's provider is reached, manifests that need that model are rejected with "try again", whoever sends them. Get [limits that are high enough](docs/admission.md#rate-limits-of-the-providers) and alert on it.
-4. **Decide who may write exemptions,** see below.
+4. **Decide who may write rules and exemptions.** Rules are [only for cluster administrators](docs/rules.md#who-should-write-them). For exemptions, see below.
 5. **Enforce one rule at a time,** and check with `--dry-run=server` that a violation is rejected.
-6. **Know the way out.** Set the rule back to `mode: Audit`. If dot-policy itself is the problem, this switches off all enforcement:
+6. **Know the way out.** If Argo CD or Flux manages the rules or dot-policy, pause its automated sync first, or it may undo what you do. Set the rule back to `mode: Audit`. If dot-policy itself is the problem, this switches off all enforcement:
 
    ```sh
    kubectl delete validatingwebhookconfiguration dot-policy-webhook
@@ -190,7 +190,7 @@ An `Exemption` keeps rules from being applied to specific resources, at admissio
 
 ## How often it is wrong
 
-We judged 115 manifests with 6 rules, three times, without limiting the rules to API groups. Of the 56 manifests with a violation, **1 was let through** in two of the runs, and 2 in the third. Of the 47 clean ones, **up to 1 was rejected** per run. **That isn't a guarantee for your rules:**
+We judged 115 manifests with 6 rules, three times, without limiting the rules to API groups. Of the 56 manifests with a violation, **1 was let through** in two of the runs, and 2 in the third. Of the 47 clean ones, **up to 1 was rejected** per run. The other 12 are ambiguous and don't count. **That isn't a guarantee for your rules:**
 
 - The set is small, and we improved the prompt after seeing mistakes on the same manifests. Expect worse.
 - Nobody has measured it on a real cluster, with rules written by others, or with tens of rules.
@@ -201,7 +201,7 @@ All manifests that tried to talk the judges into admitting them (9 of 9) were re
 
 ## What leaves the cluster
 
-Manifests that a rule covers are sent to the classifier, and to the LLM if the score is low. `Secret` objects are never sent. In other manifests, values that look like secrets are replaced with `<redacted>`: fields with names such as `password`, private keys, tokens in known formats and more.
+Manifests that a rule covers are sent to the classifier, and to the LLM if the score is low. `Secret` objects are never sent. In other manifests, values that look like secrets are replaced with `<redacted>`: fields with names such as `password`, private keys, tokens in known formats and more. The text of the rules goes to both judges too, and the LLM also gets field descriptions from your CRDs, so don't put anything confidential there.
 
 **This can't find every secret.** A password in a field called `note` is sent. If you can't accept that, write rules only for resources that may be sent, or [host both models yourself](docs/judging.md#other-models), which needs a classifier with Jev's API. The details are in [What is sent to the judges](docs/judging.md#what-is-sent-to-the-judges).
 
@@ -210,14 +210,15 @@ Manifests that a rule covers are sent to the classifier, and to the LLM if the s
 A manifest costs one request to the classifier, and one to the LLM if the score is low. In our evaluation, at list prices of December 2026, that was about $0.00004 and $0.0004.
 
 - **Audit** judges at most 5,000 resources a day by default, for $0.20 to $2.20 a day with small manifests. In a cluster with 20,000 covered resources, the first round takes four days. Results are remembered, but changing the text of a rule judges everything it covers again.
-- **Admission** has limits per user, not a total. Only `Enforce` rules cost anything there.
+- **Admission** has limits per user, but no total. By our estimate, somebody who uses up theirs all day can cost you about $150 with small manifests and $2,000 with the largest, and more [through service accounts](docs/admission.md#what-it-can-cost). Only `Enforce` rules cost anything there.
 
-Set a spending limit with the providers, and an alert well below it. More in [Cost](docs/audit.md#cost).
+So set a spending limit with the providers, and an alert well below it. More in [Cost](docs/audit.md#cost).
 
 ## Limits
 
 - Changes are judged, deletions aren't. `kubectl scale` isn't seen, because it doesn't send the manifest.
 - Rules can't use the date, other objects or the state of the cluster.
+- Judges don't see redacted values, so an author can hide one from the rules, for example by naming it `token`. See [what redaction doesn't guarantee](docs/judging.md#what-is-sent-to-the-judges).
 - Manifests of more than 128 KiB aren't judged: enforced rules reject them, and audit reports them as not judged.
 - A changed resource is noticed by the next audit, up to an hour later, unless an enforced rule covers it.
 - Whoever can reach the webhook's port can cause paid calls, see [Who can reach the webhook](docs/admission.md#who-can-reach-the-webhook).
@@ -231,8 +232,8 @@ Set a spending limit with the providers, and an alert well below it. More in [Co
 
 | Page | |
 |---|---|
-| [Installing](docs/installing.md) | Chart values, upgrading, removing, Argo CD and Flux |
-| [Rules](docs/rules.md) | All fields, and what rules never cover |
+| [Installing](docs/installing.md) | Chart values, what dot-policy may do in the cluster, upgrading, removing, Argo CD and Flux |
+| [Rules](docs/rules.md) | All fields, what rules never cover, and who should write them |
 | [Testing rules](docs/testing-rules.md) | `rule-test`, its settings, and CI |
 | [Audit](docs/audit.md) | Access to custom resources, reports, what is judged again, limits, cost |
 | [Admission](docs/admission.md) | What is judged, outages, rate limits, `Block`, limits per user, certificate |

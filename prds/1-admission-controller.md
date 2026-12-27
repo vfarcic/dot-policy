@@ -7,7 +7,7 @@
 
 ## To be confirmed by the user
 
-This is the only list of open choices. Everything in the tables is built and in use, so nothing waits for an answer. The sections below have the reasons.
+This is the only list of open choices. **The first table needs you:** the first release and the evaluation on a real cluster wait for it. Choices 1 to 48 are built and in use, so nothing waits for an answer there. The sections below have the reasons.
 
 **Needs you, because nobody else can do or decide it:**
 
@@ -332,7 +332,7 @@ Uninstalling the chart leaves the reports behind.
   - Upgrading the chart must not empty what the manager wrote. The install test in CI checks it.
 - Uninstalling the chart must not delete the user's Rules, and upgrading the chart must upgrade the CRDs. Helm does only one of them by itself: it never upgrades CRDs in `crds/`, and uninstalling deletes CRDs in templates, with every Rule.
 - With cert-manager enabled, the manager and cert-manager must not overwrite each other's CA in the webhook configuration.
-- The install test in CI uses fake judges, because pull requests from forks have no keys.
+- The install test in CI uses fake judges, because pull requests from forks have no keys. It passed in KinD for `76a269c`: install, admission, audit, upgrade, uninstall and cert-manager. An upgrade from a published chart is untested, because there is none.
 - Only the publishing job on `main` may write packages.
 - **Two replicas by default,** with a PodDisruptionBudget and spread over nodes if possible. Any author of a rule can choose `Block`, without a change of the installation, and with one replica a drained node means that manifests are admitted unjudged, or blocked. The cost: separate caches and limits, so some manifests are judged twice, and one user can cause twice as many judgments. The priority class isn't set, because some clusters reject `system-cluster-critical` outside `kube-system`. Whoever uses `Block` should set it. `config/` has none of this.
 - **Names don't depend on the release.** Rules are cluster-wide, so a second dot-policy would fight with the first one.
@@ -360,6 +360,7 @@ Uninstalling the chart leaves the reports behind.
 
 ### What leaves the cluster
 
+- The text of the rules goes to both judges, and field descriptions from CRDs go to the LLM.
 - Only resources that a rule covers are sent, without the last-applied annotation and the [parts Kubernetes maintains](#what-counts-as-a-change).
 - Values are redacted on a best-effort basis: known formats (private keys, AWS keys, JWTs, tokens with a known prefix), field names such as `password` or `token`, CRD fields with `format: password`, and paths users add. A `<redacted>` marker shows the judge that a value was there.
 - Secrets are replaced where they are. YAML and JSON in strings are parsed to find them, but never written back, so only the markers add to their size.

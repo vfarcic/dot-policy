@@ -16,7 +16,7 @@ How often they are wrong is in the [README](../README.md#how-often-it-is-wrong).
 | `Violated` | The LLM confirmed the violation |
 | `CouldNotJudge` | A judge failed. The verdict says which one and why; refusals (`Refused`) and answers that reached the token limit (`CutOff`) have their own reasons, because the manifest may have caused them. Never treated as a pass |
 | `ManifestTooBig` | The manifest is too big to judge: over 128 KiB as YAML by default, before or after redaction, more than a model accepts, or built so that finding the secrets in it takes far too much work |
-| `RulesTooBig` | The rules that cover the manifest are together too big for one request. The manifest isn't the cause |
+| `RulesTooBig` | The rules that cover the manifest are together [too big](rules.md#fields) for one request. The manifest isn't the cause, so admission treats it as an outage |
 
 CRD authors are trusted: the LLM relies on the defaults that field descriptions document, so a false one ("always private") can get a violation overturned.
 
@@ -37,7 +37,7 @@ The manager judges at most 64 manifests at the same time; the others wait. A jud
 
 ## What is sent to the judges
 
-Manifests leave the cluster unless both models are self-hosted. A `Secret` is never sent. From other manifests, these are removed first:
+Manifests leave the cluster unless both models are self-hosted. So does the text of the rules that cover them, which goes to both judges, and the LLM also gets field descriptions from the manifest's CRD. Neither is redacted, so don't put anything confidential there. A `Secret` is never sent. From other manifests, these are removed first:
 
 - what Kubernetes maintains (`managedFields`, `uid` and similar, and `status` where it is a subresource) and the last-applied annotation
 - values that look like secrets, replaced with `<redacted>`:

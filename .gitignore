@@ -1,6 +1,7 @@
 # Local secrets
 .env
 .env.vals
+judges.env
 
 # Agent task files and messages
 .dot-agent-deck/

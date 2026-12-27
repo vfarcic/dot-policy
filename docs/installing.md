@@ -43,6 +43,19 @@ The chart passes its values as flags. In the other pages, settings are named by 
 
 Kubernetes sets variables for Services that can have the same names, such as `DOT_POLICY_WEBHOOK_PORT=tcp://10.96.0.7:443`. A value like that is ignored if it is a whole address.
 
+## What dot-policy may do in the cluster
+
+This is what the chart allows its service account. The permissions are in [`config/rbac/`](../config/rbac).
+
+- **Read** (`list`) the built-in kinds in all namespaces, including ConfigMaps and RBAC, but **no Secrets**. Custom resources only if you [give it access](audit.md#setup). CRDs, rules and exemptions it also watches.
+- **Read and update one Secret,** `dot-policy-webhook-certificate`, by name and only in its own namespace. The Secret with the API keys is passed to its Pods by Kubernetes.
+- **Update one webhook configuration,** `dot-policy-webhook`, by name. It can't create or delete any. Why that is still powerful is in [Admission](admission.md#who-can-change-the-webhook-configuration).
+- **Write** policy reports in all namespaces, and the status of rules.
+- In its own namespace, manage leases, for the leader election, and write Events.
+- Ask the API server who is calling and what they may do (`TokenReview` and `SubjectAccessReview`), to protect its metrics.
+
+It can't change or delete your workloads. What it sends to the providers is in [What is sent to the judges](judging.md#what-is-sent-to-the-judges).
+
 ## Upgrading
 
 `helm upgrade` also updates the CRDs. It keeps your rules, the certificate, and audit's key and count. Don't use `--force-replace` (`--force` in Helm 3): it empties the [Secret](audit.md#the-secret), so everything is judged again.
@@ -52,7 +65,7 @@ Kubernetes sets variables for Services that can have the same names, such as `DO
 `helm uninstall dot-policy --namespace dot-policy-system` removes the webhook configuration first, so nothing is blocked, also if dot-policy doesn't run. The Secret with audit's key goes too. These stay:
 
 - the CRDs with your rules and exemptions. `kubectl delete crd rules.policy.devopstoolkit.ai exemptions.policy.devopstoolkit.ai` deletes them all
-- the policy reports and their CRDs. `kubectl delete policyreports --all-namespaces --field-selector metadata.name=dot-policy` deletes the first report of every namespace; big ones have [more](audit.md#results)
+- the policy reports and their CRDs. `kubectl delete policyreports --all-namespaces --field-selector metadata.name=dot-policy` deletes the first report of every namespace; big ones have [more](audit.md#results). If you only delete a rule and keep dot-policy, its results go with the next audit that finishes
 - the Secret with your API keys, and the namespace
 
 ## Installing over an existing installation
@@ -84,6 +97,7 @@ The chart leaves out what the manager writes: `webhooks` in the `ValidatingWebho
     syncPolicy:
       syncOptions: [CreateNamespace=true, ServerSideApply=true, RespectIgnoreDifferences=true]
   ```
+- With `selfHeal`, Argo CD should create the webhook configuration again after you delete it to [switch off enforcement](admission.md#when-something-is-blocked). Pause the automated sync first.
 - Deleting the Application deletes the webhook configuration only if Argo CD tracks objects in the usual way, with its annotation or the label `app.kubernetes.io/instance`. The manager recognizes both. With another label, delete the configuration yourself: `kubectl delete validatingwebhookconfiguration dot-policy-webhook`. CRDs are kept.
 
 **Flux** installs charts with Helm's own code and access to the cluster, so everything works as with `helm`.
