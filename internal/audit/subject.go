@@ -50,6 +50,7 @@ type subject struct {
 type tally struct {
 	rules    []*policyv1alpha1.Rule // that it has to be judged against
 	exempted []exempted
+	unlisted bool // there was no room for the results about the exemptions
 }
 
 // count adds the object to the numbers, or takes it out again with -1. The caller holds
@@ -61,6 +62,9 @@ func (r *run) count(t *tally, change int32) {
 	for _, e := range t.exempted {
 		r.covered[e.rule.Name] += change
 		r.exempted[e.rule.Name] += change
+		if t.unlisted {
+			r.unlistedExempt[e.rule.Name] += change
+		}
 	}
 }
 
@@ -97,11 +101,11 @@ func (r *run) look(ctx context.Context, k served.Kind, object *unstructured.Unst
 	s = &subject{
 		run: r, kind: k, key: objectKey{k.Resource, object.GetName()}, id: objectID(k, object.GetNamespace(), object.GetName()),
 		apiVersion: object.GetAPIVersion(), kindName: object.GetKind(), uid: string(object.GetUID()),
-		reports: r.reportsOf(object.GetNamespace()), tally: &tally{rules, exemptions},
+		reports: r.reportsOf(object.GetNamespace()), tally: &tally{rules: rules, exempted: exemptions},
 	}
 	r.mu.Lock()
-	r.count(s.tally, 1)
 	s.exempt()
+	r.count(s.tally, 1)
 	r.mu.Unlock()
 	if len(rules) == 0 {
 		return nil, nil
@@ -130,15 +134,21 @@ func (r *run) look(ctx context.Context, k served.Kind, object *unstructured.Unst
 	return s, prepared
 }
 
-// exempt reports the rules that weren't applied. The caller holds mu.
+// exempt reports the rules that weren't applied, as far as there is room. The caller holds
+// mu.
 func (s *subject) exempt() {
 	if len(s.exempted) == 0 {
 		return
 	}
 	previous := s.reports.skipped[s.key]
+	if !hasRoom(&s.reports.exempt, &s.run.exempt, len(s.exempted)) {
+		s.unlisted = true
+		delete(s.reports.skipped, s.key)
+		return
+	}
 	current := &skippedObject{apiVersion: s.apiVersion, kind: s.kindName, uid: s.uid, seen: true}
 	for _, e := range s.exempted {
-		skipped := newSkip(e, s.run.now())
+		skipped := s.run.skipOf(e)
 		if previous != nil {
 			for _, p := range previous.rules {
 				if p.rule == skipped.rule && p.exemption == skipped.exemption {
@@ -259,11 +269,15 @@ func (s *subject) failed(message string) {
 // couldn't be read for example. That says nothing about earlier verdicts, and
 // forgetting them would cost another judgment. It isn't known which mark is the object's,
 // so those of its kind in the namespace stay.
+//
+// If all that is known is that it couldn't be prepared before, this is only the same
+// again. It then needs room in every audit, or else the results would add up.
 func (s *subject) transient(result judge.Result) {
 	s.question = seal{}
 	s.run.mu.Lock()
 	s.run.keptMarks[marksOf{s.reports.namespace, s.kind.Resource}] = true
-	_, known := s.reports.findings[s.key]
+	r, known := s.reports.findings[s.key]
+	known = known && (r.question != (seal{}) || slices.ContainsFunc(r.findings, func(f finding) bool { return !f.isError() }))
 	s.run.mu.Unlock()
 	if known {
 		s.postpone()
@@ -325,7 +339,10 @@ func (s *subject) judged(result judge.Result) {
 		s.reports.unsaved += 2 * (markBytes + markNameBytes(s.kind.Resource))
 		return
 	}
-	if s.question == (seal{}) && !s.run.hasRoom(s.reports, r) {
+	if s.question == (seal{}) && !hasRoom(&s.reports.unsent, &s.run.unsent, len(r.findings)) {
+		for _, f := range r.findings {
+			s.run.unlisted[f.rule]++
+		}
 		delete(s.reports.findings, s.key)
 		return
 	}
@@ -340,19 +357,15 @@ func (s *subject) judged(result judge.Result) {
 	s.reports.unsaved += size
 }
 
-// hasRoom reports whether the results about an object that can't be sent to the judges can
-// be kept, and otherwise only counts them. The caller holds mu.
-func (r *run) hasRoom(n *namespaceReports, record *record) bool {
-	results := len(record.findings)
-	if n.unsent+results <= maxUnsentInNamespace && r.unsent+results <= maxUnsent {
-		n.unsent += results
-		r.unsent += results
-		return true
+// hasRoom reports whether results that cost no judgment can be kept, and counts them if so.
+// Otherwise the caller only counts them. It holds mu.
+func hasRoom(inNamespace, inAll *int, results int) bool {
+	if *inNamespace+results > maxFreeInNamespace || *inAll+results > maxFree {
+		return false
 	}
-	for _, f := range record.findings {
-		r.unlisted[f.rule]++
-	}
-	return false
+	*inNamespace += results
+	*inAll += results
+	return true
 }
 
 // resultBytes is about what a result takes in a report besides its texts.

@@ -144,6 +144,9 @@ func (r *run) outcome(rule string, status policyv1alpha1.RuleStatus) (reason, me
 	}
 	if *status.Exempted > 0 {
 		message += fmt.Sprintf(", %d exempted", *status.Exempted)
+		if unlisted := r.unlistedExempt[rule]; unlisted > 0 {
+			message += fmt.Sprintf(" (%d of them aren't in the reports)", unlisted)
+		}
 	}
 	message += "."
 	incomplete := *status.NotJudged > 0 || *status.Pending > 0

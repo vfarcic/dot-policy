@@ -29,6 +29,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
@@ -143,6 +144,7 @@ func newRun(rules ...*policyv1alpha1.Rule) *run {
 		waiting: waiting{}, namespaces: map[string]*namespaceReports{},
 		kept: map[schema.GroupResource]bool{}, keptMarks: map[marksOf]bool{}, unreadable: map[schema.GroupResource]string{},
 		covered: map[string]int32{}, exempted: map[string]int32{}, pending: map[string]int32{}, unlisted: map[string]int32{},
+		unlistedExempt: map[string]int32{}, skipTexts: map[*policyv1alpha1.Exemption]skipTexts{},
 	}
 }
 
@@ -179,16 +181,129 @@ func TestUnsentObjects(t *testing.T) {
 			results += len(record.findings)
 			counted++ // one is about rule-0
 		}
-		if all += results; results > maxUnsentInNamespace {
+		if all += results; results > maxFreeInNamespace {
 			t.Errorf("%s has %d results", name, results)
 		}
 	}
-	if all != maxUnsent || counted != namespaces*objects {
+	if all != maxFree || counted != namespaces*objects {
 		t.Errorf("%d results; %d objects are counted, want %d", all, counted, namespaces*objects)
 	}
 	status := policyv1alpha1.RuleStatus{Covered: new(int32(1)), Violations: new(int32(0)), Exempted: new(int32(0)), Pending: new(int32(0)), NotJudged: new(int32(counted))}
 	if reason, message := r.outcome("rule-0", status); reason != policyv1alpha1.ReasonNotJudged || !strings.Contains(message, "aren't in the reports") {
 		t.Errorf("%s: %s", reason, message)
+	}
+}
+
+// again returns the next audit, which knows what this one stored.
+func (r *run) again() *run {
+	next := newRun(r.rules...)
+	next.exemptions = r.exemptions
+	for name, n := range r.namespaces {
+		next.namespaces[name] = newNamespaceReports(r.seals, name)
+		next.namespaces[name].contents = n.contents
+		for _, record := range n.findings {
+			record.seen = false
+		}
+		for _, object := range n.skipped {
+			object.seen = false
+		}
+	}
+	return next
+}
+
+// TestUnsentAgain checks that results about objects that couldn't be prepared don't add up
+// from audit to audit, and that violations, which cost something, stay.
+func TestUnsentAgain(t *testing.T) {
+	rules := make([]*policyv1alpha1.Rule, 20)
+	for i := range rules {
+		rules[i] = &policyv1alpha1.Rule{Name: fmt.Sprint("rule-", i)}
+	}
+	r := newRun(rules...)
+	const objects = 400
+	last := r.subject("ns", fmt.Sprint("cm-", objects-1))
+	last.reports.findings[last.key] = &record{question: seal{1}, findings: []finding{{rule: "rule-0", outcome: judge.Violated}}}
+	for audit := range 4 {
+		for i := range objects {
+			r.subject("ns", fmt.Sprint("cm-", i)).failed("the schema can't be read")
+		}
+		r.prune()
+		results := 0
+		for _, record := range r.reportsOf("ns").findings {
+			results += len(record.findings)
+		}
+		// One object is pending, because there is an answer about it.
+		listed, counted := (results-1)/len(rules), int(r.unlisted["rule-0"])
+		if results != maxFreeInNamespace+1 || listed+counted != objects-1 || r.pendingObjects != 1 {
+			t.Errorf("audit %d: %d results, %d objects are only counted and %d pending", audit, results, counted, r.pendingObjects)
+		}
+		r = r.again()
+	}
+}
+
+// TestExemptedObjects checks that exempted objects don't fill the memory, and that they are
+// all counted, also those that are looked at twice because other rules cover them.
+func TestExemptedObjects(t *testing.T) {
+	rules := make([]*policyv1alpha1.Rule, 20)
+	for i := range rules {
+		rules[i] = &policyv1alpha1.Rule{Name: fmt.Sprint("rule-", i)}
+	}
+	exemption := &policyv1alpha1.Exemption{Name: "e", Spec: policyv1alpha1.ExemptionSpec{Reason: strings.Repeat("x", 1000)}}
+	all := make([]exempted, 0, len(rules))
+	for _, rule := range rules {
+		all = append(all, exempted{rule, exemption})
+	}
+	const namespaces, objects = 25, 400
+	r := newRun(rules...)
+	for audit := range 2 {
+		look := func(namespace, name string) candidate {
+			s := r.subject(namespace, name)
+			s.tally = &tally{exempted: all}
+			s.exempt()
+			r.count(s.tally, 1)
+			return candidate{kind: configMapKind, namespace: namespace, name: name, tally: s.tally}
+		}
+		for i := range namespaces {
+			for j := range objects {
+				c := look(fmt.Sprint("ns-", i), fmt.Sprint("cm-", j))
+				if j%100 == 0 { // both of those with and those without results
+					r.count(c.tally, -1)
+					r.unlook(c)
+					look(c.namespace, c.name)
+				}
+			}
+		}
+		r.prune()
+		results := 0
+		texts := map[*byte]bool{}
+		for name, n := range r.namespaces {
+			inNamespace := 0
+			for _, object := range n.skipped {
+				inNamespace += len(object.rules)
+				for _, skip := range object.rules {
+					texts[unsafe.StringData(skip.message)] = true
+				}
+			}
+			if inNamespace > maxFreeInNamespace || inNamespace != n.exempt {
+				t.Errorf("audit %d: %s has %d results, %d are counted", audit, name, inNamespace, n.exempt)
+			}
+			results += inNamespace
+		}
+		exempt, unlisted := int(r.exempted["rule-0"]), int(r.unlistedExempt["rule-0"])
+		if results != maxFree || exempt != namespaces*objects || results/len(rules)+unlisted != exempt {
+			t.Errorf("audit %d: %d results; %d of %d objects aren't listed", audit, results, unlisted, exempt)
+		}
+		if len(texts) != 1 {
+			t.Errorf("the reason is in memory %d times", len(texts))
+		}
+		r.subject("ns-0", "failed").failed("m") // exemptions leave room for failures
+		if r.unsent != len(rules) {
+			t.Error("there is no room for a failure")
+		}
+		status := policyv1alpha1.RuleStatus{Covered: new(int32(exempt)), Violations: new(int32(0)), Exempted: new(int32(exempt)), Pending: new(int32(0)), NotJudged: new(int32(0))}
+		if reason, message := r.outcome("rule-0", status); reason != policyv1alpha1.ReasonComplete || !strings.Contains(message, fmt.Sprintf("(%d of them aren't in the reports)", unlisted)) {
+			t.Errorf("%s: %s", reason, message)
+		}
+		r = r.again()
 	}
 }
 
@@ -665,6 +780,12 @@ func TestShares(t *testing.T) {
 	u = usage{Since: start.Add(day)}
 	if got := take("busy", limit, u.Since); got != limit/2 {
 		t.Errorf("%d judgments the next day", got)
+	}
+	for i := range 50 { // as the README says
+		take(fmt.Sprint("small-", i), limit, u.Since)
+	}
+	if u.Judgments != limit {
+		t.Errorf("51 namespaces can take only %d judgments at once", u.Judgments)
 	}
 	for _, limit := range []int{1, 2, 3} {
 		if s := (&shares{}); !s.allows("a", u, 0, limit, u.Since) {

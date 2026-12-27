@@ -69,11 +69,12 @@ const (
 	// decoded.
 	maxReportBytes = 2 << 20
 
-	// Objects that can't be sent to the judges cost no judgment, so no other limit
-	// applies to them, and there is a result for each rule. More than these are only
-	// counted, per namespace and in all, so that they don't fill the memory.
-	maxUnsentInNamespace = 1000
-	maxUnsent            = 20_000
+	// Objects that can't be sent to the judges and exempted ones cost no judgment, so no
+	// other limit applies to them, and there is a result for each rule. More than these are
+	// only counted, per namespace and in all, so that they don't fill the memory. The two
+	// are counted apart, so that exemptions don't take the place of failures.
+	maxFreeInNamespace = 1000
+	maxFree            = 20_000
 
 	maxRedactedBytes = 2000
 
@@ -262,15 +263,23 @@ type skip struct {
 	seconds   int64 // when it was noticed
 }
 
-func newSkip(e exempted, now time.Time) skip {
-	s := skip{
+// skipTexts are the texts that all results of an exemption share.
+type skipTexts struct{ message, expires string }
+
+// skipOf returns what is reported about the rule. The caller holds mu.
+func (r *run) skipOf(e exempted) skip {
+	texts, ok := r.skipTexts[e.exemption]
+	if !ok {
+		texts.message = "Exempted: " + e.exemption.Spec.Reason
+		if e.exemption.Spec.ExpiresAt != nil {
+			texts.expires = e.exemption.Spec.ExpiresAt.UTC().Format(time.RFC3339)
+		}
+		r.skipTexts[e.exemption] = texts
+	}
+	return skip{
 		rule: e.rule.Name, severity: e.rule.Spec.Severity, mode: e.rule.Spec.Mode, exemption: e.exemption.Name,
-		message: "Exempted: " + e.exemption.Spec.Reason, seconds: now.Unix(),
+		message: texts.message, expires: texts.expires, seconds: r.now().Unix(),
 	}
-	if e.exemption.Spec.ExpiresAt != nil {
-		s.expires = e.exemption.Spec.ExpiresAt.UTC().Format(time.RFC3339)
-	}
-	return s
 }
 
 func (c *contents) skippedResults(key objectKey, o *skippedObject) []reportResult {

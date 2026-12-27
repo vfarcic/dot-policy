@@ -39,6 +39,7 @@ type namespaceReports struct {
 	dirty   bool // contents differ from what was saved
 	unsaved int  // bytes, about
 	unsent  int  // results of this audit about objects that can't be sent to the judges
+	exempt  int  // results of this audit about exempted objects
 
 	// Only used by the goroutine that runs the audit.
 	saved      map[string]savedReport // by name

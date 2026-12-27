@@ -226,6 +226,7 @@ func (a *Auditor) audit(ctx context.Context, rules []*policyv1alpha1.Rule, start
 		owners: &owners{lister: a.lister, kinds: kinds, known: map[schema.GroupResource]map[ownerID]description{}, claims: map[claimID]bool{}},
 		queue:  queue{limit: a.config.MaxJudgments, random: a.random}, waiting: waiting{},
 		kept: map[schema.GroupResource]bool{}, keptMarks: map[marksOf]bool{}, unlisted: map[string]int32{}, unreadable: map[schema.GroupResource]string{},
+		unlistedExempt: map[string]int32{}, skipTexts: map[*policyv1alpha1.Exemption]skipTexts{},
 		covered: map[string]int32{}, exempted: map[string]int32{}, pending: map[string]int32{},
 	}
 	if err := r.scanAndJudge(ctx); err != nil {
@@ -343,6 +344,9 @@ type run struct {
 	keptMarks      map[marksOf]bool
 	unsent         int              // results about objects that can't be sent to the judges
 	unlisted       map[string]int32 // by rule: those that there was no room for
+	exempt         int              // results about exempted objects
+	unlistedExempt map[string]int32 // by rule: those that there was no room for
+	skipTexts      map[*policyv1alpha1.Exemption]skipTexts
 	covered        map[string]int32 // by rule
 	exempted       map[string]int32 // by rule
 	pending        map[string]int32 // by rule
@@ -478,6 +482,7 @@ func (r *run) next(ctx context.Context, c candidate) (ask func(), next bool) {
 	r.mu.Lock()
 	r.countPending(c.tally, -1)
 	r.count(c.tally, -1)
+	r.unlook(c)
 	r.mu.Unlock()
 	if object == nil {
 		r.forget(c)
@@ -510,6 +515,17 @@ func (r *run) next(ctx context.Context, c candidate) (ask func(), next bool) {
 		r.breaker.observe(c.namespace, result.Verdicts, r.now())
 		s.judged(result)
 	}, true
+}
+
+// unlook takes back the results about exemptions, because the object is looked at again.
+// They stay until then, for the time in them. The caller holds mu.
+func (r *run) unlook(c candidate) {
+	n := r.namespaces[c.namespace]
+	if o := n.skipped[objectKey{c.kind.Resource, c.name}]; o != nil && o.seen {
+		o.seen = false
+		n.exempt -= len(o.rules)
+		r.exempt -= len(o.rules)
+	}
 }
 
 // forget removes an object that doesn't exist any more.
