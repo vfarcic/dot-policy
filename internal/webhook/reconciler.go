@@ -158,11 +158,16 @@ func (r *reconciler) update(ctx context.Context, s *scope) (notBlocking []string
 		entries, notBlocking = s.webhooks()
 		last := candidates[0]
 		candidates = []*admissionregistrationv1.ValidatingWebhookConfiguration{with(entries)}
-		for _, name := range []string{warningEntry, blockingEntry} {
-			if left := withoutEntry(entries, name); len(left) < len(entries) {
-				entries = left
-				candidates = append(candidates, with(entries))
-			}
+		// Blocking matters more than warnings, so they are left out first.
+		hasWarnings, hasBlocking := hasEntry(entries, warningEntry), hasEntry(entries, blockingEntry)
+		if hasWarnings {
+			candidates = append(candidates, with(withoutEntry(entries, warningEntry)))
+		}
+		if hasBlocking {
+			candidates = append(candidates, with(withoutEntry(entries, blockingEntry)))
+		}
+		if hasWarnings && hasBlocking {
+			candidates = append(candidates, with(withoutEntry(withoutEntry(entries, warningEntry), blockingEntry)))
 		}
 		candidates = append(candidates, last)
 	}

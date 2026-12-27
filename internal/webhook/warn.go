@@ -37,7 +37,8 @@ import (
 
 const (
 	// warnTimeout is how long the API server waits for warnings. It asks all entries at the
-	// same time, so it is also the most that rules in Audit mode can add to a request.
+	// same time, but answers after the last one, also if another has already rejected. So it
+	// is the most that rules in Audit mode can add to a request.
 	warnTimeout = 5 * time.Second
 	// warnPerShare and warnInAll limit the judgments for warnings at the same time. They
 	// have no place among those that the engine allows for enforcement and audit.

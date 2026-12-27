@@ -36,8 +36,8 @@ So you see what a rule would reject before you enforce it. It is a service, not 
 - **`kubectl` shows warnings, but users of Argo CD or Flux may not see them.** The [reports](audit.md) have all violations, so they still matter.
 - **Rules in `Audit` mode never reject, whatever goes wrong and whatever `onJudgeFailure` says.** If they can't be judged, there is just no warning.
 - **They don't change the answer of enforced rules.** They have an entry of their own in the webhook configuration, `warnings.policy.devopstoolkit.ai`, and are judged in requests of their own. In audits, all rules that cover a resource are judged together, so audit can come to another result.
-- **They add at most 5 seconds,** and normally nothing if enforced rules cover the manifest too, because the API server asks for both at the same time. A judgment that takes longer goes on, and the warning comes with the next try. If no replica of dot-policy can be reached, requests can take those 5 seconds longer until one can.
-- **Enforcement comes first.** The judgments count against the author's [share](#limits-per-user), but only while more than half of its burst is left. At most 2 per share and 8 in all run at the same time, apart from those for enforcement. What finds no place isn't judged, and nothing is for a minute after a provider's [rate limit](#rate-limits-of-the-providers) was reached.
+- **They can delay a manifest,** usually by about 2 seconds and at most by about 4, if the classifier flags it for a rule in `Audit` mode and the LLM has to be asked. That is also so if enforced rules cover it and have already answered, even with a rejection: the API server asks for both at the same time, but waits for all answers. A judgment that takes longer goes on, and the warning comes with the next try. If no replica of dot-policy can be reached, requests can take 5 seconds longer until one can.
+- **Enforcement comes first.** The judgments count against the author's [share](#limits-per-user), but only while more than half of its burst is left. With a burst of 1 (`-admission-burst-per-…`), there are no warnings at all. At most 2 per share and 8 in all run at the same time, apart from those for enforcement. What finds no place isn't judged, and nothing is for a minute after a provider's [rate limit](#rate-limits-of-the-providers) was reached.
 - **They cost something:** one request to the classifier for each manifest they cover, and one to the LLM if the score is low, also if an enforced rule covers it too. See [What it can cost](#what-it-can-cost).
 - Exemptions, redaction, the cache and [what isn't judged](#what-is-judged) are the same as for enforced rules. What Kubernetes' own components write is never judged for a warning.
 
@@ -75,7 +75,7 @@ Creations and updates, also with `--dry-run=server`, which costs the same but ch
 
 **So by default, whoever wants to can get around a rule,** for example with a manifest that is too big, a timeout that is too short, or a text that the LLM refuses to read. Use `Block` for rules where that isn't acceptable, and prepare [what it needs](#what-block-needs). If several rules cover a manifest, one violation rejects it, and so does one rule with `Block` that couldn't be judged.
 
-- **An audit follows** a minute after something was admitted without being judged, and then at most one every five minutes while it goes on. It finds the violations, also in what came in while dot-policy was down. What audit can't judge either, such as a manifest that is too big, stays visible as `error` in the [reports](audit.md) and in `notJudged` of the rule. [Audit's limits](audit.md#limits) apply.
+- **An audit follows** a minute after something was admitted without being judged, and then at most one every five minutes while it goes on. It finds the violations, also in what came in while dot-policy was down. The exception is a request that dot-policy couldn't connect with any rule, because it was unreadable or the rules couldn't be listed: only the next regular audit finds its violations, by default within an hour. What audit can't judge either, such as a manifest that is too big, stays visible as `error` in the [reports](audit.md) and in `notJudged` of the rule. [Audit's limits](audit.md#limits) apply.
 - **The warning says if the classifier had already flagged the manifest,** so that it may violate the rule. The reason in the metric is then `JudgeFailedFlagged` if the LLM was down or too slow. It never quotes the manifest.
 - **"Try again" comes with a `Retry-After` header.** `kubectl` and most controllers then retry by themselves, up to ten times, before they show the message. During an outage, a manifest under a rule with `Block` can therefore take minutes to be rejected.
 
@@ -139,17 +139,17 @@ Nobody can use up the judges for the others. The service accounts of a namespace
 
 | Flag | Default for `user` | Default for `service-accounts` | |
 |---|---|---|---|
-| `-admission-concurrency-per-…` | `4` | `8` | Manifests judged at the same time. Others wait for up to 20 seconds. Up to 2 more are judged for [warnings](#warnings-from-rules-in-audit-mode) |
+| `-admission-concurrency-per-…` | `4` | `8` | Manifests judged at the same time. Others wait for up to 10 seconds. Up to 2 more are judged for [warnings](#warnings-from-rules-in-audit-mode) |
 | `-admission-burst-per-…` | `500` | `5000` | Judgments that somebody can cause at once |
 | `-admission-rate-per-…` | `2` | `5` | Judgments per second after that |
 
 The flags end with `user` or `service-accounts`. Nobody can use more than half of the memory for reading manifests either, or a quarter of the one for waiting requests. What becomes free goes to those who use the least, and among equals to those whose last turn is longest ago. Small manifests don't wait for big ones.
 
-A manifest that waits too long isn't judged. It is admitted with a warning, or rejected with "try again" by a rule with `Block`. If an operator stores results in annotations, as Crossplane does after it creates a cloud resource, a rejection can delay that. Try a rule with your operators before you enforce it on what they write.
+A manifest that waits longer than 10 seconds isn't judged. It is admitted with a warning and [audited later](#when-there-is-no-answer), or rejected with "try again" by a rule with `Block`. **So in a burst from one user, some manifests are admitted without a judgment although the judges work.** In a simulation with 40 manifests at once and 2 seconds per judgment, that were 17. A longer wait would hold up everybody's manifests for longer while the judges hang. Those that already have a place then still wait for the judge's own timeout, up to 18 seconds for the LLM, and so does the Kubernetes controller that sent them. Lower `-llm-timeout` if that is too long. If an operator stores results in annotations, as Crossplane does after it creates a cloud resource, a rejection can delay that. Try a rule with your operators before you enforce it on what they write.
 
 ### What it can cost
 
-Rules in both modes cost something at admission. There is no limit for all users together. These are estimates for somebody who uses up a share for a whole day, per replica, with one request to each judge at [the prices of our evaluation](audit.md#cost). The chart runs two replicas, so double them:
+Rules in both modes cost something at admission. There is no limit for all users together, and [audit's daily limit](audit.md#cost) doesn't include admission. So a cluster that has only rules in `Audit` mode, which is the default, pays for changes too, for example if an operator keeps rewriting what they cover. These are estimates for somebody who uses up a share for a whole day, per replica, with one request to each judge at [the prices of our evaluation](audit.md#cost). The chart runs two replicas, so double them:
 
 | Per day and replica | Judgments | Small manifests | All at 128 KiB |
 |---|---|---|---|

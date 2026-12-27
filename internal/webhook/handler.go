@@ -44,8 +44,10 @@ const (
 	timeout = 30 * time.Second
 	// answerTime is left to answer after the judges had their time.
 	answerTime = 3 * time.Second
-	// maxWait is how long a request waits for its author's share.
-	maxWait = 20 * time.Second
+	// maxWait is how long a request waits for its author's share. While the judges hang, all
+	// but the first requests of a burst wait that long for nothing. While they work, more of a
+	// burst isn't judged the shorter it is.
+	maxWait = 10 * time.Second
 	// readTime is how long the API server may take to send a request.
 	readTime = 10 * time.Second
 	// spareTime is what a request may lose before the judges have less than their normal

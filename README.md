@@ -207,7 +207,7 @@ Manifests that a rule covers are sent to the classifier, and to the LLM if the s
 
 ## Cost
 
-A manifest costs one request to the classifier, and one to the LLM if the score is low. In our evaluation, at list prices of December 2026, that was about $0.00004 and $0.0004. [Without the LLM](docs/judging.md#without-the-llm), only the first is left.
+A manifest costs one request to the classifier, and one to the LLM if the score is low. At admission, that is for each `mode`: a manifest that rules in `Audit` and in `Enforce` mode cover is judged twice. In our evaluation, at list prices of December 2026, that was about $0.00004 and $0.0004. [Without the LLM](docs/judging.md#without-the-llm), only the first is left.
 
 - **Audit** judges at most 5,000 resources a day by default, for $0.20 to $2.20 a day with small manifests. In a cluster with 20,000 covered resources, the first round takes four days. Results are remembered, but changing the text of a rule judges everything it covers again.
 - **Admission** has limits per user, but no total. By our estimate, somebody who uses up theirs all day can cost you about $150 with small manifests and $2,000 with the largest, and more [through service accounts](docs/admission.md#what-it-can-cost). Rules in `Audit` mode cost something there too, because they [warn](docs/admission.md#warnings-from-rules-in-audit-mode).

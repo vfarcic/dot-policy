@@ -608,30 +608,47 @@ func TestRejectedConfiguration(t *testing.T) {
 	f.expectEnforcement("s", policyv1alpha1.ReasonConfigurationNotUpdated, metav1.ConditionFalse)
 }
 
-// TestRejectedWarnings: rules in Audit mode must not cost those that are enforced anything.
-func TestRejectedWarnings(t *testing.T) {
-	f := start(t, nil)
-	r := f.reconciler(interceptor.NewClient(k8s.(client.WithWatch), interceptor.Funcs{
-		Update: func(ctx context.Context, c client.WithWatch, object client.Object, o ...client.UpdateOption) error {
-			if configuration, ok := object.(*admissionregistrationv1.ValidatingWebhookConfiguration); ok && hasEntry(configuration.Webhooks, warningEntry) {
-				return apierrors.NewInvalid(admissionregistrationv1.SchemeGroupVersion.WithKind("X").GroupKind(), "x", nil)
+// TestRejectedEntries: an entry that the API server refuses costs only that entry. Rules in
+// Audit mode must not cost those that are enforced anything.
+func TestRejectedEntries(t *testing.T) {
+	for name, c := range map[string]struct {
+		refused, left []string
+		reason        string
+	}{
+		"warnings": {[]string{warningEntry}, []string{rulesEntry, blockingEntry}, policyv1alpha1.ReasonActive},
+		"blocking": {[]string{blockingEntry}, []string{rulesEntry, warningEntry}, policyv1alpha1.ReasonActiveWithoutBlocking},
+		"both":     {[]string{warningEntry, blockingEntry}, []string{rulesEntry}, policyv1alpha1.ReasonActiveWithoutBlocking},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, nil)
+			r := f.reconciler(interceptor.NewClient(k8s.(client.WithWatch), interceptor.Funcs{
+				Update: func(ctx context.Context, w client.WithWatch, object client.Object, o ...client.UpdateOption) error {
+					configuration, ok := object.(*admissionregistrationv1.ValidatingWebhookConfiguration)
+					if ok && slices.ContainsFunc(c.refused, func(entry string) bool { return hasEntry(configuration.Webhooks, entry) }) {
+						return apierrors.NewInvalid(admissionregistrationv1.SchemeGroupVersion.WithKind("X").GroupKind(), "x", nil)
+					}
+					return w.Update(ctx, object, o...)
+				},
+			}))
+			f.create(rule("r", blocking("configmaps"), ""))
+			f.create(auditing("audited"))
+			for range 2 {
+				if _, err := r.reconcile(t.Context()); err == nil {
+					t.Error("no error")
+				}
+				r.updated = time.Time{}
 			}
-			return c.Update(ctx, object, o...)
-		},
-	}))
-	f.create(rule("r", blocking("configmaps"), ""))
-	f.create(auditing("audited"))
-	for range 2 {
-		if _, err := r.reconcile(t.Context()); err == nil {
-			t.Error("no error")
-		}
-		r.updated = time.Time{}
+			var left []string
+			for _, entry := range f.configuration().Webhooks {
+				left = append(left, entry.Name)
+			}
+			if !slices.Equal(left, c.left) {
+				t.Errorf("entries = %q, want %q", left, c.left)
+			}
+			f.expectEnforcement("r", c.reason, metav1.ConditionTrue)
+			f.expectEnforcement("audited", "", "")
+		})
 	}
-	if entries := f.configuration().Webhooks; len(entries) != 2 || entries[0].Name != rulesEntry || entries[1].Name != blockingEntry {
-		t.Errorf("%d entries", len(entries))
-	}
-	f.expectEnforcement("r", policyv1alpha1.ReasonActive, metav1.ConditionTrue)
-	f.expectEnforcement("audited", "", "")
 }
 
 // TestCovers compares the expression for the entry that blocks with what the handler
