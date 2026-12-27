@@ -89,6 +89,7 @@ spec:
 - Writes by Kubernetes' own components are skipped, except for some of the objects they create (next point). GitOps tools, Crossplane and other operators are not Kubernetes' own components: their writes are judged.
 - **Provisional, awaiting the user's confirmation:** when a Kubernetes controller creates an object, it is skipped only if its owner can be identified and the rule also covers the owner's kind (a Pod created for a ReplicaSet, by a rule that covers `replicasets`). Otherwise it is judged. This applies to each rule separately.
   - Without this, a rule that names only `pods` could be avoided by creating a Deployment.
+  - An owner reference counts only if the controller that sent the request creates objects for that kind of owner (`match.CreatedFor`). The StatefulSet controller copies claim templates with everything users wrote there, so a reference to a Pod could otherwise hide a claim. With `system:kube-controller-manager`, which can be any controller, the rule must cover both kinds of owners that a claim can have.
   - Some objects have no owner reference, such as the PersistentVolumeClaims from a StatefulSet's `volumeClaimTemplates` with the default retention policy. They are judged.
   - A short explicit list of objects is skipped regardless when Kubernetes creates them: the kinds that audit skips (see [Audit](#audit)), the `kube-root-ca.crt` ConfigMap and the `default` ServiceAccount. The list is in `internal/match/kubernetes.go`, for webhook and audit.
   - Remaining limit: a covered owner may never have been judged, because it predates the rule or was admitted during an outage. What is created for it is then skipped at admission, and only audit reports the violation.
@@ -96,7 +97,7 @@ spec:
   - anything in the object, such as owner references or manager names in `managedFields`, because users can set it
   - the `kube-system` service account group, because operators can run there too
 
-**Audit** has no request to look at, so it sees neither the old object nor who wrote it. It leaves out the same parts, so a change in them alone doesn't cause a new judgment. It recognizes objects written by Kubernetes' own components by their controller owner reference, see [Audit](#audit).
+**Audit** has no request to look at, so it sees neither the old object nor who wrote it. It leaves out the same parts, so a change in them alone doesn't cause a new judgment. It recognizes objects written by Kubernetes' own components by their controller owner reference, see [Audit](#audit), and only if they are what the owner describes: Pods, ReplicaSets and Jobs by their Pod template, and claims by name and content. A ReplicaSet without replicas may differ from its Deployment. ControllerRevisions are skipped if their owner exists, because nothing runs from them.
 
 **Provisional answers by the orchestrator, awaiting the user's confirmation:**
 
@@ -117,11 +118,15 @@ spec:
 - **Decision model or LLM down:** admit, log it, count it in a metric, return an admission warning, and have audit recheck the resource. Never cache it as a pass. A rule can opt into blocking instead (`spec.onJudgeFailure: Block`; the default is `Admit`).
 - **dot-policy itself down:** admit by default (webhook `failurePolicy: Ignore`). Kubernetes sets this per webhook, so rules that opt into blocking need a separate webhook entry.
 - **The manifest is the cause** (too big to judge, or too much work to redact): deny with a clear message. Admitting it would be a way around the rules.
-- **Too many manifests at once:** the engine limits simultaneous judgments. One that runs out of time while waiting is a judge failure like any other.
+- **Outages admit, authors don't** (decided by the user). If the judges are really down, the default admits, visibly. Whatever the author of a request can cause must deny: a short client timeout, their own queue, a manifest that can't be read, an LLM that refuses or gives an unusable answer. `internal/webhook/outcome.go` is the only place that decides which it is, and `TestOutcomes` fails when a judgment can end in a way that nobody decided on.
+- **One user can't affect others** (decided by the user): not through memory, time, limits or the size of the configuration.
 
 **Provisional answers by the orchestrator, awaiting the user's confirmation:**
 
-- In `Enforce` mode, a manifest is denied whatever `onJudgeFailure` says when the LLM refused (`Refused`) or its answer was cut off (`CutOff`). The author can provoke either, after the decision model has already flagged the manifest. The message says that it couldn't be reviewed. To change it: `mayBeProvoked` in `internal/webhook/submission.go`.
+- In `Enforce` mode, a manifest is denied whatever `onJudgeFailure` says when the LLM refused (`Refused`) or its answer was cut off (`CutOff`). The author can provoke either, after the decision model has already flagged the manifest. The message says that it couldn't be reviewed. The same goes for an answer of the LLM that can't be used (`InvalidAnswer`). A violation without an explanation stays a violation. To change it: `kindOfFailure` in `internal/webhook/outcome.go`.
+- **An LLM timeout on a flagged manifest admits by default,** like any outage, if the LLM had its normal time. The warning says that the manifest may violate the rule, audit follows, and the metric has the reason `JudgeFailedFlagged`. The trade-off: a manifest built to need a lot of reasoning can get in this way until audit finds it. Denying would close that gap, but an outage of the LLM would then reject every flagged manifest, which in our evaluation were about 5 of 47 clean ones. To change it: `kindOfFailure`, one line.
+- **HTTP 400 from a judge counts as an outage.** A wrong model name or key looks the same, and denying would then reject everything. A manifest that a provider refuses this way would be admitted, with a warning.
+- **A mistake in dot-policy (a panic) while it works on a manifest denies,** because the manifest may be the cause. Before it knows that a rule covers the request, it answers with an HTTP error, and the failure policy decides.
 - Denials list the paths of redacted fields, without values. To change it: `denial` in `internal/webhook/message.go`.
 
 ### Webhook
@@ -132,19 +137,33 @@ spec:
 - **`onJudgeFailure: Block` is rejected together with the API group `*`.** It could otherwise block kinds that nobody thought of while the cluster recovers.
 - **Blocking has a fixed list of exceptions** (`match.Recovery*`): what nodes, networking and dot-policy itself need after an outage. For these, no answer means admitted, although the rule says `Block`. The README lists them. Users have to exclude network and storage components outside `kube-system` themselves.
 - **Changes to the CRDs of `policy.devopstoolkit.ai` are never judged,** so that dot-policy can be repaired.
-- **One share of the judges per user** (4 at a time, 500 at once, then 2 per second), and one per namespace for service accounts. Above it a request is denied with "try again". Admitting would make flooding a way around the rules.
-- **Requests over 256 KiB share 14 MiB of memory,** so that nobody can bring dot-policy down with many large manifests. One that waits over 10 s is denied with "try again".
+- **One share of the judges per user** (4 at a time, 500 at once, then 2 per second), and one per namespace for service accounts (8, 5000, 5). Above it a request is denied with "try again". Admitting would make flooding a way around the rules.
+  - The numbers for service accounts are provisional: a bootstrap of 1,000 Crossplane resources with four or five writes each is about 5,000 judgments, and one judgment takes one to two seconds, so 8 slots allow about 5 per second. At the prices in the README, 5,000 judgments cost up to $2, per namespace and replica. Check it with Crossplane before a release.
+  - Judgments without an answer don't use up a share, and the two webhook entries of one request count once.
+- **Waiting because the judges hang is an outage, waiting because of a flood is not.** A request that got no slot looks at its own share only: if judgments without an answer took at least half of the time of the slots while it waited, it is treated like an outage, after 10 s. Otherwise it is denied after 20 s. This can never affect another share. An LLM timeout that a manifest provoked also counts here, but only for its author, who gets such manifests admitted anyway.
+- **A client's timeout below what the judges may need denies** when it is the reason that there is no answer. The judgment goes on, so the next try finds it.
+- **"Try again" has a `Retry-After`** of 2 s after a short timeout, 3 to 8 s for a queue and 5 s when a rule blocks. client-go retries ten times before it shows the message, so longer times would look like a hang.
+- **Memory is reserved before a manifest is read,** by its size: 1,000 times the size, up to 64 MiB, while it is read and prepared, which is what the worst manifests take. Of the 160 MiB for that, one user gets half. It is given back before the judges are asked. Waiting requests keep twice their size, up to 512 KiB, of 48 MiB, of which one user gets a quarter. Objects are read as a stream, and only what can be judged is kept.
+  - Requests of up to 40 MiB are read, which holds two objects of the API server's maximum with every character escaped. Finalizers can therefore always be removed, and exempted resources are admitted unread.
+  - Manifests nested deeper than 1,000 levels are denied.
 - **No circuit breaker,** unlike audit. Whoever can make the judges fail would otherwise switch off the rules for everybody.
-- **Requests are answered within 27 s,** with `timeoutSeconds: 30`. If a judge or the wait takes longer, that is a judge failure.
+- **Requests are answered within 27 s,** with `timeoutSeconds: 30`. If a judge takes longer, that is a judge failure.
+- **Blocking rules that don't fit don't block.** The expression for them is limited to 90,000 of the 100,000 characters that the API server accepts. In the order of their names, rules that don't fit are left out of the blocking entry, and stay enforced. If the API server refuses a configuration, the manager writes it without the blocking entry, and if that fails too, only the certificate.
+- **The condition `Enforced`** says whether a rule is enforced, and why not. The leader's webhook controller writes it, audit writes the rest of the status, and neither touches the other's part. For 5 s after a change of the configuration it is `Unknown`, because nothing says when the API servers have noticed.
 - **What was admitted without an answer is audited about a minute later.** The webhook sets `status.lastAdmittedUnjudged` in the rule, because only the leader audits. What is admitted while dot-policy is down is found by the next regular audit; the audit at its start finds it if all replicas were down.
 - **The manager can't create the webhook configuration.** Deleting it is the way out of a locked cluster. dot-policy's namespace owns it, so it disappears with the namespace.
 - **The certificate signs itself,** for 90 days. The API server is told to trust a new one before any replica serves it. With cert-manager, the CA that it injects is kept.
-- **Kubernetes 1.30 is the minimum for the webhook,** because of match conditions. On older versions the manager removes the entries again and reports an error.
+- **Kubernetes 1.30 is the minimum for the webhook,** because of match conditions. On older versions the manager removes the entries again and reports an error, and tries again after an upgrade.
 
 Known limits:
 
 - The webhook doesn't authenticate its callers, as is usual. Whoever reaches the port can cause paid calls under any username. A network policy is the remedy, but the API server often has no address or label to select.
 - Several replicas have separate caches and limits.
+- A burst of one user can exhaust the quota at a judge's provider. That is an outage for everybody. The remedy is a quota above the limits, and an alert.
+- `pods/binding` can add labels and annotations to a Pod and isn't judged. Usually only schedulers may use it.
+- Cloud controller managers count as users.
+- Whoever may update the webhook configuration can read all writes in the cluster. A ValidatingAdmissionPolicy in the chart could limit that.
+- An exemption covers a name, whatever the object with that name contains.
 - An exemption or rule takes effect at admission after the caches have seen it, usually within a second.
 
 ### Audit
@@ -165,7 +184,7 @@ Known limits:
 - **Memory is limited by bytes.** Lists are read as a stream, at most 4 MiB wait to be decoded, and one resource is decoded at a time. A page of 50 hostile ConfigMaps got the manager killed at 512 MiB; now it needs about 100 MiB. `GOMEMLIMIT` is the second line of defence.
 - **The status says when it isn't current.** An audit that was cut off is noticed by the next one, since nothing can be written at the moment of a crash.
 - **An old violation stays, marked as outdated,** while its resource waits for a new judgment. Otherwise a violation could disappear because a limit was reached.
-- **Objects created by Kubernetes' controllers** are recognized by a controller owner reference to an object that exists, for a fixed list of pairs such as Pod and ReplicaSet. Users can write such references, so a Pod is skipped only if it runs what its owner's template says. The cost: Pods with injected sidecars are judged one by one. The remaining gap: other kinds, such as a ReplicaSet that points at an existing Deployment, aren't compared.
+- **Objects created by Kubernetes' controllers** are recognized by a controller owner reference to an object that exists, for a fixed list of pairs such as Pod and ReplicaSet. Users can write such references, so an object is skipped only if it is what its owner describes: Pods, ReplicaSets and Jobs by the template of their Pods, PersistentVolumeClaims by their name and the claim template of the Pod or StatefulSet, ResourceClaims by the Pod's status. The cost: Pods with injected sidecars and resized claims are judged one by one. The remaining gap: labels and annotations aren't compared.
 - **Never audited,** because Kubernetes writes them and they change constantly: Endpoints, EndpointSlices, ComponentStatuses, LeaseCandidates, PodCertificateRequests, IPAddresses, StorageVersions, CSIStorageCapacities, ResourceSlices and `*.metrics.k8s.io`. A rule that names one of them is never shown as completely audited. The same goes for the `kube-root-ca.crt` ConfigMap, whose changes Kubernetes undoes. The `default` ServiceAccount is judged: users can change it, and audit can't see who did.
 - **Exempted resources** are results with `skip` and the exemption's reason. An audit runs when an exemption expires.
 - **No watches on resources.** Lists, page by page, at every interval keep memory bounded and one user's rapid changes from causing a stream of calls. The cost: a violation is noticed up to one interval later.
@@ -201,6 +220,7 @@ For the Helm chart milestone. **These are provisional choices by the orchestrato
   - Kubernetes can't limit `create` by name. This way the manager needs no `create`: it only updates the two by name, the `Secret` in dot-policy's own namespace.
   - Helm removes both on uninstall, so no webhook configuration stays behind that blocks requests.
   - Upgrading the chart must not empty what the manager wrote. The install test in CI has to include an upgrade that checks it.
+- Rules with `onJudgeFailure: Block` need a dot-policy that is always there: at least two replicas on different nodes, a PodDisruptionBudget and a priority class. `config/` has none of them. A network policy for the webhook port should be an option.
 - Uninstalling the chart must not delete the user's Rules, and upgrading the chart must upgrade the CRDs. Helm does only one of them by itself: it never upgrades CRDs in `crds/`, and uninstalling deletes CRDs in templates, with every Rule.
 - With cert-manager enabled, the manager and cert-manager must not overwrite each other's CA in the webhook configuration.
 - The install test in CI uses fake judges, because pull requests from forks have no keys. `CLAUDE.md` says that tests never use a real cluster, so it needs an exception for KinD on CI runners.

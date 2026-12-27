@@ -203,6 +203,8 @@ Rules in `Audit` mode are never judged at admission, not even for a warning: tha
 
 Before you set `mode: Enforce`, read what audit reports for the rule and [test it](#testing-rules).
 
+`kubectl get rules` shows whether a rule is enforced. If the column `Enforced` says `False`, or `Unknown` for longer than a few seconds, `kubectl describe rule` says why: the webhook configuration is missing or couldn't be updated, Kubernetes is too old, or there are no judges, for example. `dot_policy_rules_not_enforced` counts such rules, so you can alert on it.
+
 ### What users see
 
 ```text
@@ -220,23 +222,30 @@ Creations and updates, also with `--dry-run=server`, which costs the same but ch
 
 - Updates that change only what Kubernetes maintains: `managedFields`, `generation` and similar, and `status` where it is a subresource. Everything else counts as a change, also a label.
 - Updates that only remove finalizers from an object that is being deleted. Otherwise a violation could keep it from ever being deleted.
-- Updates by Kubernetes' own components, and objects they create if the rule also covers the owner's kind. A Pod of a ReplicaSet is skipped by a rule that covers `replicasets`; a rule that covers only `pods` judges it. Kubernetes is recognized only by the username of the request, never by anything in the object. Argo CD, Flux, Crossplane and other operators count as users.
+- Updates by Kubernetes' own components, and objects they create if the rule also covers the owner's kind. A Pod of a ReplicaSet is skipped by a rule that covers `replicasets`; a rule that covers only `pods` judges it. Kubernetes is recognized only by the username of the request, never by anything in the object. Argo CD, Flux, Crossplane and other operators count as users. So do cloud controller managers: exclude the namespaces or kinds they write if their updates, such as finalizers on Services, must never be rejected.
 - What Kubernetes itself creates without an owner: Endpoints, EndpointSlices, the `default` ServiceAccount, the `kube-root-ca.crt` ConfigMap and a few more.
 - What an [exemption](#exemptions) covers.
+
+`pods/binding` isn't judged either. Whoever may create bindings, usually only schedulers, can add labels and annotations to a Pod that way.
 
 ### When there is no answer
 
 | What happens | `onJudgeFailure: Admit` (default) | `onJudgeFailure: Block` |
 |---|---|---|
-| A judge is down, slow or rate-limited, or there are no API keys | Admitted with a warning, and audited about a minute later (without API keys, once there are some) | Rejected |
+| A judge is down, slow or rate-limited, or there are no API keys | Admitted with a warning, and audited about a minute later (without API keys, once there are some) | Rejected with "try again" |
 | dot-policy itself is down | Admitted. The next audit finds it | Rejected by the API server |
-| The LLM refuses to review the manifest, or its answer is cut off | Rejected | Rejected |
-| The manifest is too big to judge | Rejected | Rejected |
+| The LLM refuses to review the manifest, or its answer is cut off or unusable | Rejected | Rejected |
+| The manifest is too big or nested too deeply to judge, or dot-policy fails while it works on it | Rejected | Rejected |
+| The client's timeout is too short for the judges | Rejected with "try again" | Rejected with "try again" |
 | Somebody's [share](#limits-per-user) of the judges is used up | Rejected with "try again" | Rejected with "try again" |
 
-The manifest's author can cause the last three, so admitting them would be a way around the rules. The LLM is asked only when the classifier has already flagged the manifest.
+Outages admit, authors don't: the author of a request can cause the last four, so admitting them would be a way around the rules. The LLM is asked only when the classifier has already flagged the manifest.
 
-dot-policy answers within 27 of the 30 seconds that Kubernetes allows a webhook, or earlier if the client has a shorter timeout.
+- **An LLM that takes too long counts as an outage,** also for a manifest that the classifier flagged. The warning then says that it may violate the rule, and the reason in the metric is `JudgeFailedFlagged`. A manifest made to keep the LLM thinking could use this, until the audit a minute later finds it. Use `Block` where that matters.
+- **A burst of big manifests can use up the quota you have with a provider.** Its HTTP 429 looks like an outage, and then manifests of others are admitted too. Give dot-policy a quota well above the [limits](#limits-per-user), and alert on `JudgeFailed` and `JudgeFailedFlagged`.
+- **"Try again" comes with a `Retry-After` header.** `kubectl` and most controllers then retry by themselves, up to ten times, before they show the message. During an outage, a manifest under a rule with `Block` can therefore take minutes to be rejected.
+
+dot-policy answers within 27 of the 30 seconds that Kubernetes allows a webhook, or earlier if the client has a shorter timeout. Judges need up to 25 seconds when they are slow, so don't set a shorter `--request-timeout`. A judgment goes on when a client gives up, and the next try finds its answer.
 
 ### How it can't lock the cluster
 
@@ -245,6 +254,10 @@ dot-policy answers within 27 of the 30 seconds that Kubernetes allows a webhook,
 - `Block` can't be combined with the API group `*`, so nobody blocks a kind without naming its group.
 - No rule covers dot-policy's namespace, its own CRDs or the rules themselves.
 - Deleting dot-policy's namespace also deletes the webhook configuration.
+
+**What `Block` needs.** While no replica of dot-policy answers, everything that rules with `Block` cover is rejected, except for the list above. `config/` runs one replica, so that happens whenever its Pod moves to another node. Before you use `Block`, set at least two replicas on different nodes, a PodDisruptionBudget and a high priority class. The Helm chart will do that.
+
+All rules with `Block` together have to fit into one expression of the webhook configuration, which is enough for hundreds of ordinary rules. Those that don't fit are enforced, but block nothing while dot-policy is down. Their condition `Enforced` then has the reason `ActiveWithoutBlocking`.
 
 Exclude the namespaces of your network, storage and DNS components from rules with `Block`, unless they are in `kube-system`. The same goes for their API groups, such as `cilium.io`.
 
@@ -275,7 +288,8 @@ spec:
 ```
 
 - It covers only resources in its own namespace. Cluster-scoped resources can't be exempted.
-- Rules and resources are exact names, without wildcards, so it covers what it lists and nothing that is added later. Resources with a generated name can't be exempted.
+- Rules and resources are exact names, without wildcards. Resources with a generated name can't be exempted.
+- It covers names, not objects or contents. An exempted resource can be changed in any way, or deleted and created again with other content, and stays exempted. The same goes for a rule that is replaced by another one with the same name. Set `expiresAt` to limit that.
 - What a controller creates for an exempted resource isn't exempted. If a rule covers only `pods`, exempting the Deployment has no effect.
 - `reason` is required and shown in policy reports, where the resource has the result `skip`.
 - After `expiresAt`, changes are judged again, and an audit follows at once. Without it, the exemption is valid until it is deleted.
@@ -284,17 +298,23 @@ Whoever can write exemptions decides what the rules don't apply to. No default r
 
 ### Limits per user
 
-Nobody can use up the judges for the others. The service accounts of a namespace share one limit, and what Kubernetes' controllers create counts for its namespace. Answers from the [cache](#verdict-cache) are free. Limits apply to each replica.
+Nobody can use up the judges for the others. The service accounts of a namespace share one limit, which is higher because Argo CD or Crossplane does everything from one namespace. What Kubernetes' controllers create counts for the namespace it is in. Answers from the [cache](#verdict-cache) and judgments that got no answer are free. Limits apply to each replica.
 
-| Flag | Default | |
-|---|---|---|
-| `-admission-concurrency-per-user` | `4` | Manifests judged at the same time. Others wait for up to 10 seconds |
-| `-admission-burst-per-user` | `500` | Judgments that somebody can cause at once |
-| `-admission-rate-per-user` | `2` | Judgments per second after that |
+| Flag | Default for `user` | Default for `service-accounts` | |
+|---|---|---|---|
+| `-admission-concurrency-per-…` | `4` | `8` | Manifests judged at the same time. Others wait for up to 20 seconds |
+| `-admission-burst-per-…` | `500` | `5000` | Judgments that somebody can cause at once |
+| `-admission-rate-per-…` | `2` | `5` | Judgments per second after that |
 
-Requests over 256 KiB also share a limit on memory, for all users together. A manifest that waits too long is rejected, not admitted. Otherwise flooding dot-policy would be a way around the rules. A tool that applies more than 500 new manifests at once may have to retry, as Argo CD and Flux do.
+The flags end with `user` or `service-accounts`. Nobody can use more than half of the memory for reading manifests either, or a quarter of the one for waiting requests.
 
-The webhook can't tell the API server from another client. Whoever can reach its port can send it manifests under any username and cause paid calls. Limit access with a network policy if your cluster's network allows it.
+A manifest that waits too long is rejected, not admitted. Otherwise flooding dot-policy would be a way around the rules. If the wait is long because the judges don't answer, that is an outage: at least half of the time of somebody's own slots must have gone to judgments without an answer.
+
+If an operator stores results in annotations, as Crossplane does after it creates a cloud resource, "try again" can delay that. Try a rule with your operators before you enforce it on what they write.
+
+**Who can reach the webhook.** It can't tell the API server from another client. Whoever can reach its port can send it manifests under any username, cause paid calls, use up other users' shares and find out what a rule lets through, without a trace in the API server's audit log. Limit access with a network policy if your cluster's network allows it: `config/default` doesn't.
+
+**Who can change the webhook configuration.** Whoever may update it, including whoever takes over the manager's service account, can send all writes in the cluster, also of Secrets, to a server of their choice. The manager may update only its own configuration, by name.
 
 ### Certificate
 
@@ -393,7 +413,7 @@ The fingerprints can't be used to guess what a manifest contains, because they a
 - Objects that one of Kubernetes' own controllers created, such as the Pods of a ReplicaSet, if the owner exists and the same rule covers the owner's kind. The owner is judged instead. Audit can't see who wrote an object, so it goes by the owner reference, which users can write too:
   - A Pod is skipped only if it runs what its owner's template says. If it has other containers, images, volumes or privileges, it is judged itself: after `kubectl debug` or a change of the image, if a user created it, or if a webhook injected a sidecar. **With a service mesh, every Pod is therefore judged** by rules that cover Pods. Leave `pods` out of such rules if that costs too much. Pods of a rollout in progress can be judged as well.
   - Labels, annotations, resources and `imagePullPolicy` of a Pod aren't compared, because Kubernetes changes them itself.
-  - Other objects aren't compared. Someone can avoid a rule that covers both kinds by pointing a ReplicaSet at an existing Deployment, a Job at a CronJob or a PersistentVolumeClaim at a Pod. A rule that covers only the created kind can't be avoided that way.
+  - ReplicaSets, Jobs and PersistentVolumeClaims are compared with their owner too, and judged if they differ, such as a claim that was resized. ReplicaSets without replicas and ControllerRevisions aren't: nothing runs from them. Labels and annotations aren't compared.
 - Kinds that Kubernetes or its drivers write and that change constantly: Endpoints, EndpointSlices, ComponentStatuses, LeaseCandidates, PodCertificateRequests, IPAddresses, StorageVersions, CSIStorageCapacities, ResourceSlices and everything in `*.metrics.k8s.io`. A rule that names one of them never gets `Audited=True`. The `kube-root-ca.crt` ConfigMap, which Kubernetes restores after every change, isn't judged either.
 - What an [exemption](#exemptions) covers. It is reported as skipped.
 
@@ -449,7 +469,8 @@ No label names a rule, resource or namespace.
 | `dot_policy_audit_pending_resources` | Resources the last audit left to judge |
 | `dot_policy_audit_last_finished_timestamp_seconds` | When the last audit finished |
 | `dot_policy_audit_daily_judgments`, `dot_policy_audit_daily_judgments_limit` | Judgments that count towards the daily limit, and the limit |
-| `dot_policy_admission_duration_seconds` | Admission requests by `decision` (`admitted`, `denied`, `failed`) and `reason`, such as `Violated`, `Complies`, `JudgeFailed`, `Exempted` or `TooManyRequests` |
+| `dot_policy_admission_duration_seconds` | Admission requests by `decision` (`admitted`, `denied`, `failed`) and `reason`, such as `Violated`, `Complies`, `JudgeFailed`, `JudgeFailedFlagged`, `Exempted`, `TimeoutTooShort` or `TooManyRequests` |
+| `dot_policy_rules_not_enforced` | Rules in `Enforce` mode that aren't enforced as they should be, by `reason` |
 | `dot_policy_webhook_certificate_expiry_timestamp_seconds` | When the certificate that dot-policy made expires |
 
 ## How manifests are judged
