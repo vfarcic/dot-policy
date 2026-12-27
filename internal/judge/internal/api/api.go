@@ -117,8 +117,9 @@ const retryDelay = 500 * time.Millisecond
 
 // Post sends request as JSON and decodes the answer into response. It returns
 // judge.ErrTooLarge or a *judge.Error. A server that fails (HTTP status 5xx) is asked once
-// more, if there is time for it. One whose rate limit is reached (429) only if it says when:
-// limits are per minute, so a second attempt at once would rarely help, and it may count too.
+// more, if there is time for it. One whose rate limit is reached (429) never is, not even if
+// it says when to try again: the second request may count too, so whoever sends a lot could
+// keep the limit reached with twice the requests that their share allows.
 func (c *Client) Post(ctx context.Context, request, response any) error {
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -140,19 +141,10 @@ func (c *Client) Post(ctx context.Context, request, response any) error {
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-		_, again := c.try(ctx, body, response)
-		if isReason(err, judge.ReasonRateLimited) && isReason(again, judge.ReasonTimeout) {
-			return err // the limit took the time, not the server
-		}
-		return again
+		_, err = c.try(ctx, body, response)
 	case <-ctx.Done():
 	}
 	return err
-}
-
-func isReason(err error, reason judge.Reason) bool {
-	judgeError, ok := errors.AsType[*judge.Error](err)
-	return ok && judgeError.Reason == reason
 }
 
 // try sends the request once. retryAfter is 0 if there is no point in repeating it.
@@ -175,16 +167,13 @@ func (c *Client) try(ctx context.Context, body []byte, response any) (retryAfter
 		return 0, c.transportError(err)
 	}
 	status := httpResponse.StatusCode
-	seconds, noTime := strconv.ParseUint(httpResponse.Header.Get("Retry-After"), 10, 16)
-	if status == http.StatusTooManyRequests && noTime == nil || status >= 500 {
+	if status >= 500 {
+		// Without a valid number it is 0.
+		seconds, _ := strconv.ParseUint(httpResponse.Header.Get("Retry-After"), 10, 16)
 		retryAfter = max(retryDelay, time.Duration(seconds)*time.Second)
 	}
 	if status != http.StatusOK {
-		err := c.statusError(status, data)
-		if status == http.StatusTooManyRequests && !isReason(err, judge.ReasonRateLimited) {
-			retryAfter = 0 // waiting brings no credit
-		}
-		return retryAfter, err
+		return retryAfter, c.statusError(status, data)
 	}
 	if len(data) > maxResponse {
 		return 0, Invalid("the answer is too long")

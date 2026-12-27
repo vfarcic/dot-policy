@@ -90,15 +90,13 @@ func TestRetry(t *testing.T) {
 		"limited":              {[]int{429, 200}, "", 0, 1, judge.ReasonRateLimited, 0},
 		"failed once":          {[]int{503, 200}, "", 0, 2, "", retryDelay},
 		"failed twice":         {[]int{500, 502, 200}, "", 0, 2, judge.ReasonUnavailable, retryDelay},
-		"the server says when": {[]int{429, 200}, "3", 0, 2, "", 3 * time.Second},
+		"limited, says when":   {[]int{429, 200}, "3", 0, 1, judge.ReasonRateLimited, 0},
 		"another failure":      {[]int{503, 401}, "", 0, 2, judge.ReasonRejected, retryDelay},
-		"right away":           {[]int{429, 200}, "0", 0, 2, "", retryDelay},
-		"odd header":           {[]int{429, 200}, "soon", 0, 1, judge.ReasonRateLimited, 0},
+		"limited, right away":  {[]int{429, 200}, "0", 0, 1, judge.ReasonRateLimited, 0},
+		"failed, then limited": {[]int{503, 429}, "", 0, 2, judge.ReasonRateLimited, retryDelay},
 		"failed, odd header":   {[]int{503, 200}, "soon", 0, 2, "", retryDelay},
 		"failed, says when":    {[]int{503, 200}, "3", 0, 2, "", 3 * time.Second},
-		"too late":             {[]int{429, 200}, "10", 0, 1, judge.ReasonRateLimited, 0},
-		"limited twice":        {[]int{429, 429, 200}, "1", 0, 2, judge.ReasonRateLimited, time.Second},
-		"limited, then down":   {[]int{429, 503}, "1", 0, 2, judge.ReasonUnavailable, time.Second},
+		"too late":             {[]int{503, 200}, "10", 0, 1, judge.ReasonUnavailable, 0},
 		"no time":              {[]int{503, 200}, "", 6 * time.Second, 1, judge.ReasonUnavailable, 6 * time.Second},
 		"not worth it":         {[]int{400, 200}, "", 0, 1, judge.ReasonRejected, 0},
 	}
@@ -138,35 +136,6 @@ func TestRetry(t *testing.T) {
 					t.Errorf("%d requests in %v, want %d in %v", requests, time.Since(started), tt.requests, tt.took)
 				}
 			})
-		})
-	}
-}
-
-// TestLimitThenTimeout: when a rate limit leaves too little time for the second attempt,
-// the limit is the reason. Whoever uses up the quota could otherwise cause an outage.
-func TestLimitThenTimeout(t *testing.T) {
-	for status, want := range map[int]judge.Reason{429: judge.ReasonRateLimited, 503: judge.ReasonTimeout} {
-		synctest.Test(t, func(t *testing.T) {
-			requests := 0
-			client, err := New(Config{URL: exampleURL, KeyEnv: keyEnv, Timeout: 10 * time.Second,
-				Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
-					if requests++; requests > 1 {
-						<-r.Context().Done()
-						return nil, r.Context().Err()
-					}
-					recorder := httptest.NewRecorder()
-					recorder.Header().Set("Retry-After", "9")
-					recorder.WriteHeader(status)
-					return recorder.Result(), nil
-				})})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var into map[string]any
-			checkReason(t, client.Post(t.Context(), "sent", &into), want)
-			if requests != 2 {
-				t.Errorf("%d requests", requests)
-			}
 		})
 	}
 }
