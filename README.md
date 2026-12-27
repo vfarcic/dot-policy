@@ -89,7 +89,7 @@ All values, with comments, are in [`values.yaml`](charts/dot-policy/values.yaml)
 Helm refuses to use objects that exist and belong to something else:
 
 - If you install it again into another namespace or with another release name, add `--take-ownership`.
-- If you installed it with `kubectl apply -k config/default`, run `helm install` for the same namespace with `--take-ownership --force-conflicts` (Helm 4). Rules, certificate, and audit's key and count are kept.
+- If you installed it with `kubectl apply -k config/default`, run `helm install` for the same namespace with `--take-ownership --force-conflicts` (Helm 4). Rules, certificate, and audit's key and count are kept. **Add `--force-conflicts` to every later `helm upgrade` too:** `kubectl` stays an owner of all fields that were the same in both, so an upgrade that changes one of them, for example a flag or a CRD, fails without it. Nothing is lost if you forget it.
 
 ### Argo CD and Flux
 
@@ -765,9 +765,10 @@ A merge to `main` publishes the image and the chart with one version if somethin
 
 - Every release is at least a patch version, whatever the commits say, so that updates of dependencies are published. `feat:` raises the minor version, and `!` after the type the major one, or the minor one before 1.0.0. Only the subjects of commits that changed the image or the chart count, not `BREAKING CHANGE:` in the text, which can be a quote from a dependency's release notes.
 - To jump ahead, for example to 1.0.0, set `version` in `charts/dot-policy/Chart.yaml`. Otherwise leave it alone.
-- Published versions are never overwritten: `hack/release.sh` checks it again right before each push, and a registry that can't be read stops the run. A failed run can be repeated: it goes on with the image it has already published, unless a later merge was released since.
-- **The first release has to be confirmed,** because ghcr.io doesn't say whether a package is missing or can't be read. Until then every run on `main` fails in "Decide what to publish". Run it once by hand: `gh workflow run publish.yml --ref main -f first_release=true`. If that run fails after the image, repeat it.
-- **Then make both packages public,** `dot-policy` and `charts/dot-policy`, in their settings on GitHub. New packages are private: nobody else can install them, and CI skips the upgrade test with a warning.
+- Published versions aren't overwritten: `hack/release.sh` checks it again right before each push, and a registry that can't be read stops the run. Only the confirmed first release accepts one, until `hack/nothing-released-yet` is deleted. A failed run can be repeated: it goes on with the image it has already published, unless a later merge was released since.
+- **The first release has to be confirmed,** because ghcr.io doesn't say whether a package is missing or can't be read. Until then every run on `main` fails in "Decide what to publish". Run it once by hand: `gh workflow run publish.yml --ref main -f first_release=true`. If that run fails, repeat it, but never start or repeat it once it has succeeded.
+- **Then make both packages public,** `dot-policy` and `charts/dot-policy`, in their settings on GitHub. New packages are private, so nobody else can install them.
+- **Then delete `hack/nothing-released-yet`** in a pull request. Until that is merged, all other runs on `main` fail, so it can't be forgotten; what they didn't publish is in the next release. From then on, `first_release` has no effect, also in repeated runs, and CI fails if it can't read the published chart to test upgrades. Until then it skips that test with a warning. The pull request itself therefore fails if the packages aren't public. What only served the first release can go in the same pull request or later: the input `first_release` and `FIRST_RELEASE` in `publish.yml`, `confirm` and `first` in `hack/release.sh`, and the exception in `test/chart/install.sh`, each with its tests.
 - Releases have no Git tags. The chart says which commit it is from: `helm show chart oci://ghcr.io/vfarcic/charts/dot-policy | grep revision`.
 - Images are for amd64 and arm64. Image and chart have a signed provenance attestation.
 

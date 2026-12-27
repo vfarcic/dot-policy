@@ -214,12 +214,14 @@ case $scenario in
     for attempt in 1 2 3 4 5; do
       if helm show chart "$published_chart" >"$work/published" 2>"$work/error"; then break; fi
       cat "$work/error"
-      # Without a login, the registry doesn't say whether a chart is private or missing.
-      if grep -qE 'status code 40[134]|denied|name unknown' "$work/error"; then
-        echo "::warning::Upgrades weren't tested: there is no published chart, or it isn't public."
-        exit 0
+      if ((attempt == 5)); then
+        # Without a login, the registry doesn't say whether a chart is private or missing.
+        if [[ -e hack/nothing-released-yet ]] && grep -qE 'status code 40[134]' "$work/error"; then
+          echo "::warning::Upgrades weren't tested: there is no published chart yet, or it isn't public."
+          exit 0
+        fi
+        fail "The published chart can't be read. If this is about a new package, it has to be made public."
       fi
-      ((attempt < 5)) || fail "The published chart can't be read."
       sleep $((attempt * 10))
     done
     version=$(yq .version "$work/published")

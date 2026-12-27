@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       first_release:
-        description: Nothing was ever published. Without this, a registry that shows nothing stops the run.
+        description: Nothing was ever published. Has no effect once hack/nothing-released-yet is deleted.
         type: boolean
         default: false
 

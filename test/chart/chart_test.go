@@ -34,6 +34,7 @@ import (
 	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -605,14 +606,38 @@ func TestFromConfig(t *testing.T) {
 	}}
 	eventually(t, "the CRD", func() error { return k8s.Create(t.Context(), rule) })
 
+	checkKept := func(after string) {
+		t.Helper()
+		read()
+		if string(secret.Data["audit-key"]) != "a" || len(webhooks.Webhooks) != 1 {
+			t.Errorf("%s removed something: %d entries in the Secret, webhooks %+v", after, len(secret.Data), webhooks.Webhooks)
+		}
+		kept := &policyv1alpha1.Rule{}
+		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(rule), kept); err != nil || kept.UID != rule.UID {
+			t.Errorf("%s: %v, or the rule is another one", after, err)
+		}
+	}
 	helm(t, "install", release, chart, "--namespace="+namespace, "--take-ownership", "--force-conflicts")
-	read()
-	if string(secret.Data["audit-key"]) != "a" || len(webhooks.Webhooks) != 1 {
-		t.Errorf("Helm removed something: %d entries in the Secret, webhooks %+v", len(secret.Data), webhooks.Webhooks)
+	checkKept("installing")
+
+	// kubectl still owns the fields that were the same in both.
+	for _, change := range []string{"audit.rate=4", "audit.rate=4,resources.limits.memory=1Gi"} {
+		output, err := run("helm", "upgrade", release, chart, "--namespace="+namespace, "--set="+change)
+		if err == nil || !strings.Contains(output, "conflict") {
+			t.Errorf("README.md asks for --force-conflicts, but without it %s gives %v\n%s", change, err, output)
+		}
+		helm(t, "upgrade", release, chart, "--namespace="+namespace, "--set="+change, "--force-conflicts")
 	}
-	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(rule), &policyv1alpha1.Rule{}); err != nil {
-		t.Error(err)
+	manager := &appsv1.Deployment{}
+	managerKey := client.ObjectKey{Namespace: namespace, Name: "dot-policy-controller-manager"}
+	if err := k8s.Get(t.Context(), managerKey, manager); err != nil {
+		t.Fatal(err)
 	}
+	c := manager.Spec.Template.Spec.Containers[0]
+	if memory := c.Resources.Limits.Memory().String(); memory != "1Gi" || !slices.Contains(c.Args, "--audit-rate=4") {
+		t.Errorf("after the upgrades: memory %s, arguments %v", memory, c.Args)
+	}
+	checkKept("upgrading")
 	helm(t, "uninstall", release, "--namespace="+namespace)
 }
 

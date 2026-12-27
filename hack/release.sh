@@ -14,7 +14,9 @@
 #
 # REGISTRY_USER and REGISTRY_PASSWORD are optional. HEAD is what gets published, and the
 # whole history has to be there. FIRST_RELEASE=true confirms that nothing was published
-# yet: the registry gives the same answer for that as when it denies access.
+# yet: the registry gives the same answer for that as when it denies access. It only counts
+# while main has the file hack/nothing-released-yet, and without it nothing is published
+# until that file is deleted.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -23,6 +25,7 @@ registry=${RELEASE_REGISTRY:-https://ghcr.io}
 image=${RELEASE_IMAGE:-vfarcic/dot-policy}
 chart=${RELEASE_CHART:-vfarcic/charts/dot-policy}
 folder=charts/dot-policy
+pending=hack/nothing-released-yet
 revision_annotation=org.opencontainers.image.revision
 
 # What is in the image, according to .dockerignore, and in the chart. Documentation and
@@ -33,6 +36,18 @@ paths+=(Dockerfile .dockerignore "$folder"
   ':(exclude)cmd/evaluate' ':(exclude)cmd/rule-test')
 
 fail() { echo "release.sh: $*" >&2; exit 1; }
+
+# confirm: sets "first" to true if this can be the first release.
+confirm() {
+  first=false
+  [[ -e $pending ]] || return 0
+  # A repeated run has an old commit, and actions/checkout sets origin/main to it.
+  git fetch --quiet origin main || fail "main can't be read"
+  git cat-file -e "FETCH_HEAD:$pending" 2>/dev/null || return 0
+  [[ ${FIRST_RELEASE:-} == true ]] ||
+    fail "$pending is still there. Confirm the first release or, if it happened, delete that file: see README.md, \"Releases\""
+  first=true
+}
 
 request() { curl --silent --show-error --retry 3 --max-time 30 --output "$work/body" --write-out '%{http_code}' "$@"; }
 
@@ -68,8 +83,8 @@ versions() {
   local last="" page
   while true; do
     if ! fetch "$1" "tags/list?n=1000${last:+&last=$last}"; then
-      [[ -z $last && ${FIRST_RELEASE:-} == true ]] ||
-        fail "the registry denies access to $1, or it doesn't exist. If nothing was ever published, see README.md, \"Releases\""
+      [[ -z $last && $first == true ]] ||
+        fail "the registry denies access to $1, or it doesn't exist"
       break
     fi
     page=$(jq -r '.tags // [] | .[]' "$work/body") || fail "the registry gave no list of tags"
@@ -121,7 +136,7 @@ plan() {
   floor=$(sed -nE 's/^version: ([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' "$folder/Chart.yaml")
   [[ -n $floor ]] || fail "$folder/Chart.yaml has no version such as 1.2.3"
   published=$(versions "$chart")
-  [[ -n $published || ${FIRST_RELEASE:-} == true ]] || fail "the registry has no version of the chart"
+  [[ -n $published || $first == true ]] || fail "the registry has no version of the chart"
   latest=$(tail -n 1 <<<"$published")
   if [[ -z $latest ]]; then
     version=$floor
@@ -202,8 +217,8 @@ package() {
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 case ${1:-} in
-  plan) plan ;;
-  check) check "$2" "$3" ;;
+  plan) confirm; plan ;;
+  check) confirm; check "$2" "$3" ;;
   package) package "$2" "$3" "$4" ;;
   *) fail "usage: release.sh plan | check image|chart VERSION | package VERSION IMAGE_DIGEST FOLDER" ;;
 esac
