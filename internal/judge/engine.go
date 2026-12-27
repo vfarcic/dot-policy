@@ -116,6 +116,8 @@ type Engine struct {
 	// preparing limits how many manifests are redacted at the same time, which
 	// takes CPU and memory but no judge.
 	preparing chan struct{}
+	// outages is about the slots of MaxConcurrent.
+	outages *Outages
 	// hashKey makes cache keys useless for guessing what a manifest contained.
 	hashKey []byte
 }
@@ -144,6 +146,7 @@ func New(config Config) (*Engine, error) {
 		config:    config,
 		cache:     newCache(max(config.CacheSize, 0), config.CacheBytes, config.MaxConcurrent),
 		preparing: make(chan struct{}, runtime.GOMAXPROCS(0)),
+		outages:   NewOutages(config.MaxConcurrent),
 		hashKey:   make([]byte, sha256.Size),
 	}
 	for _, path := range config.RedactPaths {
@@ -173,6 +176,10 @@ func (e *Engine) Timeout() time.Duration { return e.config.Timeout }
 
 // MaxManifestBytes returns the limit for a manifest.
 func (e *Engine) MaxManifestBytes() int { return e.config.MaxManifestBytes }
+
+// DownSince reports whether manifests had to wait since then because the judges are down,
+// and not because there are many of them.
+func (e *Engine) DownSince(since time.Time) bool { return e.outages.Since(since) }
 
 // Unencrypted lists the judges that manifests are sent to over plain http. The
 // caller should warn about them at startup.
@@ -362,6 +369,8 @@ type judgment struct {
 	redacted []string // paths
 	rules    []orderedRule
 	key      cacheKey
+	// late says that others used up time that the judges should have had.
+	late bool
 }
 
 // judge returns verdicts in the order of the judgment's rules.
@@ -370,7 +379,9 @@ func (e *Engine) judge(ctx context.Context, j judgment, deadline time.Time) (ver
 		if ctx.Err() != nil {
 			return e.failAll(j, waitFailure(ctx.Err(), "too many other manifests are being judged"))
 		}
-		return e.ask(ctx, j)
+		asked := j // the caller may be gone, or read it at the same time
+		asked.late = time.Until(deadline) < e.config.Timeout*19/20
+		return e.ask(ctx, asked)
 	})
 	if err != nil {
 		return e.failAll(j, waitFailure(err, "the caller stopped waiting for the judges")), false
@@ -561,7 +572,9 @@ func (e *Engine) ask(ctx context.Context, j judgment) (verdicts []Verdict) {
 		return e.tooBig(j, ManifestTooBig, ComponentDecisionModel, "the manifest is too big for the decision model")
 	}
 	if err != nil {
-		return e.failAll(j, failureFrom(ctx, ComponentDecisionModel, err, j.secrets))
+		failure := judgeFailure(ctx, ComponentDecisionModel, err, j, started)
+		e.outages.Add(started, failure)
+		return e.failAll(j, failure)
 	}
 
 	verdicts = make([]Verdict, len(j.rules))
@@ -584,6 +597,7 @@ func (e *Engine) ask(ctx context.Context, j judgment) (verdicts []Verdict) {
 // review asks the LLM about the rules with a low score and completes their
 // verdicts, which are the ones without an outcome.
 func (e *Engine) review(ctx context.Context, j judgment, low []RuleText, verdicts []Verdict) {
+	first := time.Now()
 	ask := func(fields string) (ReviewResponse, error) {
 		started := time.Now()
 		response, err := e.config.LLM.Review(ctx, ReviewRequest{Manifest: j.manifest, Fields: fields, Rules: low})
@@ -610,7 +624,7 @@ func (e *Engine) review(ctx context.Context, j judgment, low []RuleText, verdict
 			v.tooBig(ManifestTooBig, Failure{Component: ComponentLLM, Reason: ReasonManifestTooBig, Message: "the manifest is too big for the LLM"})
 			e.failed(j, *v)
 		case err != nil:
-			v.fail(failureFrom(ctx, ComponentLLM, err, j.secrets))
+			v.fail(judgeFailure(ctx, ComponentLLM, err, j, first))
 			e.failed(j, *v)
 		default:
 			review := reviews[rule.ID]
@@ -680,6 +694,14 @@ func plain(text string) string {
 		return string(runes[:maxExplanation]) + "…"
 	}
 	return string(runes)
+}
+
+// judgeFailure is for a judge that was asked at started. If the time for the judgment ends
+// and nobody else used up any of it, the judge had all the time it is ever given.
+func judgeFailure(ctx context.Context, component Component, err error, j judgment, started time.Time) Failure {
+	failure := failureFrom(ctx, component, err, j.secrets)
+	failure.Interrupted, failure.Took = failure.Interrupted && j.late, time.Since(started)
+	return failure
 }
 
 // failureFrom describes err without what must not be shown or logged. ctx is what the

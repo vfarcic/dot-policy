@@ -66,14 +66,18 @@ type fakeLLM struct {
 	id     string
 	review func(context.Context, judge.ReviewRequest) (judge.ReviewResponse, error)
 	calls  atomic.Int32
-	last   judge.ReviewRequest
+
+	mu   sync.Mutex
+	last judge.ReviewRequest
 }
 
 func (f *fakeLLM) ID() string { return f.id }
 
 func (f *fakeLLM) Review(ctx context.Context, r judge.ReviewRequest) (judge.ReviewResponse, error) {
 	f.calls.Add(1)
+	f.mu.Lock()
 	f.last = r
+	f.mu.Unlock()
 	return f.review(ctx, r)
 }
 
@@ -1087,6 +1091,69 @@ func TestViolationWithoutExplanation(t *testing.T) {
 	}
 }
 
+// TestQueue: a manifest that waited for others must not look as if the judges were down,
+// and one that waited because they are down must.
+func TestQueue(t *testing.T) {
+	const took = 5 * time.Second
+	for name, tt := range map[string]struct {
+		score func(context.Context, judge.ScoreRequest) (judge.ScoreResponse, error)
+		llm   func(context.Context, judge.ReviewRequest) (judge.ReviewResponse, error)
+		down  bool
+	}{
+		"the judges work": {score: func(context.Context, judge.ScoreRequest) (judge.ScoreResponse, error) {
+			time.Sleep(took)
+			return judge.ScoreResponse{Scores: map[string]float64{"R1": 1}}, nil
+		}},
+		"the LLM hangs": {
+			score: func(context.Context, judge.ScoreRequest) (judge.ScoreResponse, error) {
+				return judge.ScoreResponse{Scores: map[string]float64{"R1": 0}}, nil
+			},
+			llm: func(context.Context, judge.ReviewRequest) (judge.ReviewResponse, error) {
+				time.Sleep(took)
+				return judge.ReviewResponse{}, context.DeadlineExceeded
+			},
+		},
+		"the decision model hangs": {down: true, score: func(context.Context, judge.ScoreRequest) (judge.ScoreResponse, error) {
+			time.Sleep(took)
+			return judge.ScoreResponse{}, context.DeadlineExceeded
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				engine := newEngine(t, &fakeModel{score: tt.score}, &fakeLLM{review: tt.llm}, func(c *judge.Config) {
+					c.MaxConcurrent, c.Timeout = 2, 4*took-time.Second
+				})
+				started, late := time.Now(), 0
+				verdicts := make([]judge.Verdict, 12)
+				var wg sync.WaitGroup
+				for i := range verdicts {
+					wg.Go(func() {
+						verdicts[i] = mustJudge(t, engine, fmt.Sprintf(`{apiVersion: v1, kind: ConfigMap, metadata: {name: x%d}}`, i), rules("a")).Verdicts[0]
+					})
+				}
+				wg.Wait()
+				for _, v := range verdicts {
+					if v.Outcome == judge.CouldNotJudge && v.Failure.Component == judge.ComponentEngine {
+						if late++; !v.Failure.Interrupted || v.Failure.ProvesOutage() || v.Failure.Took != 0 {
+							t.Errorf("failure = %+v", v.Failure)
+						}
+					}
+				}
+				if late < 2 {
+					t.Errorf("%d had to wait for too long", late)
+				}
+				if down := engine.DownSince(started); down != tt.down {
+					t.Errorf("DownSince = %v", down)
+				}
+				time.Sleep(time.Minute)
+				if engine.DownSince(time.Now().Add(-time.Second)) {
+					t.Error("it is still down")
+				}
+			})
+		})
+	}
+}
+
 // TestInterrupted tells a judge that had its full time from one that hadn't.
 func TestInterrupted(t *testing.T) {
 	wait := func(limit time.Duration) *fakeModel {
@@ -1102,7 +1169,7 @@ func TestInterrupted(t *testing.T) {
 		want                  bool
 	}{
 		"the judge's own limit": {10 * time.Millisecond, time.Minute, time.Minute, false},
-		"the engine's limit":    {time.Minute, 10 * time.Millisecond, time.Minute, true},
+		"the engine's limit":    {time.Minute, 100 * time.Millisecond, time.Minute, false}, // nobody else took any of it
 		"the caller's limit":    {time.Minute, time.Minute, 10 * time.Millisecond, true},
 	} {
 		engine := newEngine(t, wait(tt.judge), reviews(), func(c *judge.Config) { c.Timeout = tt.engine })
