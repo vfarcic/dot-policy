@@ -66,21 +66,41 @@ func (x Exemptions) Remove(e *policyv1alpha1.Exemption) {
 	}
 }
 
-// Find returns the exemption because of which the rule doesn't apply to the resource with
-// this name, or nil. If there are several, it returns the one that ends last.
-func (x Exemptions) Find(rule string, r Resource, name string, now time.Time) *policyv1alpha1.Exemption {
+// Find returns the exemptions because of which some of the rules don't apply to the resource
+// with this name, by the name of the rule. If a rule has several, it is the one that ends last.
+func (x Exemptions) Find(rules []*policyv1alpha1.Rule, r Resource, name string, now time.Time) map[string]*policyv1alpha1.Exemption {
 	// Requests for Namespace objects carry their own name as the namespace.
-	if len(x) == 0 || !r.Namespaced || r.Namespace == "" || name == "" {
+	if len(x) == 0 || len(rules) == 0 || !r.Namespaced || r.Namespace == "" || name == "" {
 		return nil
 	}
-	var found *policyv1alpha1.Exemption
-	for _, e := range x[newExemptedID(r.Namespace, r.Group, r.Resource, name)] {
-		if !InEffect(e, now) || !slices.Contains(e.Spec.Rules, rule) {
+	candidates := x[newExemptedID(r.Namespace, r.Group, r.Resource, name)]
+	if len(candidates) == 0 {
+		return nil
+	}
+	// Thousands can name the same resource, with 50 rules each, so they are read only once.
+	open := make(map[string]bool, len(rules)) // rules for which a better exemption can come
+	for _, rule := range rules {
+		open[rule.Name] = true
+	}
+	found := map[string]*policyv1alpha1.Exemption{}
+	for _, e := range candidates {
+		if len(open) == 0 {
+			break
+		}
+		// The ID is a hash, and namespaces decide who can exempt what.
+		if e.Namespace != r.Namespace || !InEffect(e, now) {
 			continue
 		}
-		if found == nil || found.Spec.ExpiresAt != nil &&
-			(e.Spec.ExpiresAt == nil || found.Spec.ExpiresAt.Before(e.Spec.ExpiresAt)) {
-			found = e
+		for _, rule := range e.Spec.Rules {
+			if !open[rule] {
+				continue
+			}
+			if old := found[rule]; old == nil || e.Spec.ExpiresAt == nil || old.Spec.ExpiresAt.Before(e.Spec.ExpiresAt) {
+				found[rule] = e
+			}
+			if e.Spec.ExpiresAt == nil {
+				delete(open, rule)
+			}
 		}
 	}
 	return found

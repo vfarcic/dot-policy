@@ -557,7 +557,7 @@ func (w *world) expect(rules []*policyv1alpha1.Rule, results map[string]reportRe
 					continue
 				}
 				e.covered[rule.Name]++
-				if index.Find(rule.Name, k.In(o.namespace), o.name, w.auditor.now()) == nil {
+				if len(index.Find([]*policyv1alpha1.Rule{rule}, k.In(o.namespace), o.name, w.auditor.now())) == 0 {
 					input.Rules = append(input.Rules, judge.RuleFrom(rule))
 				}
 			}

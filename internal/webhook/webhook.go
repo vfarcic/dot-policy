@@ -170,7 +170,7 @@ func SetupWithManager(mgr ctrl.Manager, o Options) (ready func(*http.Request) er
 	h := newHandler(o.Users, o.ServiceAccounts, logger)
 	h.reader, h.engine, h.noEngine = mgr.GetClient(), o.Engine, o.NoEngine
 	h.kinds = &kindCache{discovery: o.Discovery, log: logger}
-	if err := h.exemptions.follow(context.Background(), mgr.GetCache()); err != nil {
+	if err := mgr.Add(follower{h.exemptions, mgr.GetCache(), logger}); err != nil {
 		return nil, err
 	}
 	h.excludedNamespaces, h.ownNamespace = o.ExcludedNamespaces, o.Namespace

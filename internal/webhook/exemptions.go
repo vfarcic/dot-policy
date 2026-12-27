@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-logr/logr"
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -31,17 +32,20 @@ import (
 	"github.com/vfarcic/dot-policy/internal/match"
 )
 
-// syncCheck is how often a request looks whether the exemptions have been read.
-const syncCheck = 50 * time.Millisecond
+const (
+	// syncCheck is how often a request looks whether the exemptions have been read.
+	syncCheck = 50 * time.Millisecond
+	// followRetry is how long to wait when the API server can't be reached.
+	followRetry = time.Second
+)
 
 // exemptions is the index of the exemptions in the manager's cache. Listing them for every
 // request would let whoever writes many of them slow down everybody. It is told about every
 // change by the cache, whose objects it shares.
 type exemptions struct {
+	mu     sync.RWMutex
 	synced func() bool // whether it knows all that existed when it started
-
-	mu    sync.RWMutex
-	index match.Exemptions
+	index  match.Exemptions
 	// known has what is in the index. A deletion can come with another object than the one
 	// that was added, and with other content.
 	known map[client.ObjectKey]*policyv1alpha1.Exemption
@@ -50,6 +54,37 @@ type exemptions struct {
 func newExemptions() *exemptions {
 	return &exemptions{
 		synced: func() bool { return false }, index: match.Exemptions{}, known: map[client.ObjectKey]*policyv1alpha1.Exemption{},
+	}
+}
+
+// follower makes the manager start an index with its cache, on every replica. It tries again
+// until the API server answers: after a restart of all nodes, that can take minutes, and a
+// manager that exits meanwhile is started again later and later.
+type follower struct {
+	exemptions *exemptions
+	cache      cache.Informers
+	log        logr.Logger
+}
+
+// NeedLeaderElection is for the manager.
+func (follower) NeedLeaderElection() bool { return false }
+
+// Start is for the manager.
+func (f follower) Start(ctx context.Context) error {
+	for logged := false; ; {
+		err := f.exemptions.follow(ctx, f.cache)
+		if err == nil || ctx.Err() != nil {
+			return nil
+		}
+		if !logged {
+			f.log.Error(err, "Could not read the exemptions, trying again until it works")
+			logged = true
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(followRetry):
+		}
 	}
 }
 
@@ -67,6 +102,8 @@ func (x *exemptions) follow(ctx context.Context, c cache.Informers) error {
 	if err != nil {
 		return err
 	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
 	x.synced = registration.HasSynced
 	return nil
 }
@@ -102,10 +139,16 @@ func (x *exemptions) replace(key client.ObjectKey, e *policyv1alpha1.Exemption) 
 	}
 }
 
+func (x *exemptions) isSynced() bool {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+	return x.synced()
+}
+
 // wait returns when the exemptions that existed at the start are known. Without them, what
 // they cover would be rejected.
 func (x *exemptions) wait(ctx context.Context) error {
-	for !x.synced() {
+	for !x.isSynced() {
 		select {
 		case <-ctx.Done():
 			return errors.Join(errors.New("the cache isn't ready"), ctx.Err())
@@ -119,5 +162,6 @@ func (x *exemptions) wait(ctx context.Context) error {
 func (x *exemptions) without(rules []*policyv1alpha1.Rule, r match.Resource, name string, now time.Time) []*policyv1alpha1.Rule {
 	x.mu.RLock()
 	defer x.mu.RUnlock()
-	return slices.DeleteFunc(rules, func(rule *policyv1alpha1.Rule) bool { return x.index.Find(rule.Name, r, name, now) != nil })
+	found := x.index.Find(rules, r, name, now)
+	return slices.DeleteFunc(rules, func(rule *policyv1alpha1.Rule) bool { return found[rule.Name] != nil })
 }

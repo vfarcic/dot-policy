@@ -39,9 +39,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
 	toolscache "k8s.io/client-go/tools/cache"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllertest"
 
 	policyv1alpha1 "github.com/vfarcic/dot-policy/api/v1alpha1"
 	"github.com/vfarcic/dot-policy/internal/judge"
@@ -691,6 +693,38 @@ func TestShares(t *testing.T) {
 	if len(l.shares) != 2 || l.shares["user jane"] != nil {
 		t.Errorf("%d shares are left, want the one in use and the one that isn't full", len(l.shares))
 	}
+}
+
+// unreachable has no informers until the API server answers.
+type unreachable struct {
+	cache.Informers
+	failures int
+}
+
+func (u *unreachable) GetInformer(context.Context, client.Object, ...cache.InformerGetOption) (cache.Informer, error) {
+	if u.failures--; u.failures >= 0 {
+		return nil, errors.New("connection refused")
+	}
+	return controllertest.NewFakeInformer(controllertest.Synced), nil
+}
+
+// TestUnreachableAPIServer: a manager that starts before the API server keeps trying.
+func TestUnreachableAPIServer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		x := newExemptions()
+		f := follower{x, &unreachable{failures: 300}, logr.Discard()}
+		if f.NeedLeaderElection() {
+			t.Error("only the leader knows the exemptions")
+		}
+		if err := f.Start(t.Context()); err != nil || !x.isSynced() {
+			t.Errorf("err = %v, synced: %t", err, x.isSynced())
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		if err := (follower{newExemptions(), &unreachable{failures: 300}, logr.Discard()}).Start(ctx); err != nil {
+			t.Errorf("stopping: %v", err)
+		}
+	})
 }
 
 // TestExemptionIndex checks that the index follows the cache, also when a deletion was missed

@@ -20,22 +20,28 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -102,7 +108,7 @@ func TestManager(t *testing.T) {
 		}
 	})
 	const name = "dot-policy-webhook"
-	secret := &corev1.Secret{Name: name, Namespace: "default"}
+	secret := &corev1.Secret{Name: name, Namespace: corev1.NamespaceDefault}
 	if err := k8s.Create(t.Context(), secret); err != nil {
 		t.Fatal(err)
 	}
@@ -150,6 +156,7 @@ func TestManager(t *testing.T) {
 			}
 		}
 	})
+	t.Run("without an API server", func(t *testing.T) { testUnreachable(t, binary, config, env.KubeConfig) })
 	t.Run("invalid settings", func(t *testing.T) {
 		for _, variable := range []string{
 			"DOT_POLICY_AUDIT_INTERVAL=1s", "DOT_POLICY_AUDIT_MAX_JUDGMENTS_PER_DAY=0",
@@ -176,7 +183,7 @@ func testCache(t *testing.T, config *rest.Config, k8s client.Client) {
 		Rules: []string{"r"}, Reason: "Why.",
 		Resources: []policyv1alpha1.ExemptedResource{{Resource: "configmaps", Name: "x"}},
 	}}
-	exemption.Namespace = "default"
+	exemption.Namespace = corev1.NamespaceDefault
 	rule := &policyv1alpha1.Rule{ObjectMeta: *big.DeepCopy(), Spec: policyv1alpha1.RuleSpec{
 		Rule: "Never.", Match: policyv1alpha1.RuleMatch{APIGroups: []string{""}, Resources: []string{"nodes"}},
 	}}
@@ -220,6 +227,199 @@ func testCache(t *testing.T, config *rest.Config, k8s client.Client) {
 	}
 }
 
+// testUnreachable starts the manager before the API server, as after a restart of all nodes.
+func testUnreachable(t *testing.T, binary string, config *rest.Config, kubeconfig []byte) {
+	addr := freeAddr(t)
+	target, err := url.Parse(config.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(file, bytes.ReplaceAll(kubeconfig, []byte(target.Host), []byte(addr)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, probes := launchManager(t, binary, file, "DOT_POLICY_WEBHOOK_CONFIGURATION=dot-policy-webhook",
+		"DOT_POLICY_WEBHOOK_SECRET=dot-policy-webhook", "DOT_POLICY_NAMESPACE=default",
+		"DOT_POLICY_WEBHOOK_PORT="+strings.TrimPrefix(freeAddr(t), "127.0.0.1:"))
+	m.wait("a health check", func() bool { return responds(probes + "/healthz") })
+	time.Sleep(2 * time.Second)
+	if responds(probes + "/readyz") {
+		t.Error("ready without the API server")
+	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	go func() {
+		for {
+			in, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			out, err := net.Dial("tcp", target.Host)
+			if err != nil {
+				_ = in.Close()
+				continue
+			}
+			for _, pair := range [][2]net.Conn{{in, out}, {out, in}} {
+				go func() {
+					_, _ = io.Copy(pair[0], pair[1])
+					_ = pair[0].Close()
+				}()
+			}
+		}
+	}()
+	m.wait("a ready webhook", func() bool { return responds(probes + "/readyz") })
+	m.stop()
+}
+
+// TestCacheWithoutStreaming has an API server that sends whole lists, as Kubernetes 1.30, 1.31
+// and 1.33 do. What the lists contain must not be in memory all at once.
+func TestCacheWithoutStreaming(t *testing.T) {
+	const exemptions = 2*pageSize + 5
+	env := &envtest.Environment{
+		CRDDirectoryPaths: []string{filepath.Join("..", "config", "crd", "bases")}, ErrorIfCRDPathMissing: true,
+	}
+	env.ControlPlane.GetAPIServer().Configure().Append("feature-gates", "WatchList=false")
+	t.Cleanup(func() {
+		if err := env.Stop(); err != nil {
+			t.Errorf("stopping envtest: %v", err)
+		}
+	})
+	config, err := env.Start()
+	if err != nil {
+		t.Fatalf("starting envtest (run through `make test`): %v", err)
+	}
+	k8s, err := client.New(config, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range exemptions {
+		e := &policyv1alpha1.Exemption{Spec: policyv1alpha1.ExemptionSpec{
+			Rules: []string{"r"}, Reason: "Why.",
+			Resources: []policyv1alpha1.ExemptedResource{{Resource: "configmaps", Name: "x"}},
+		}}
+		e.Name, e.Namespace = fmt.Sprintf("e-%d", i), corev1.NamespaceDefault
+		e.Annotations = map[string]string{"a": strings.Repeat("x", 10_000)}
+		if err := k8s.Create(t.Context(), e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var mu sync.Mutex
+	pages, biggest := 0, 0
+	config = rest.CopyConfig(config)
+	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return roundTrip(func(r *http.Request) (*http.Response, error) {
+			response, err := next.RoundTrip(r)
+			isList := strings.HasSuffix(r.URL.Path, "/exemptions") && !r.URL.Query().Has("watch")
+			if err != nil || response.StatusCode != http.StatusOK || !isList {
+				return response, err
+			}
+			body, err := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			response.Body = io.NopCloser(bytes.NewReader(body))
+			mu.Lock()
+			defer mu.Unlock()
+			pages, biggest = pages+1, max(biggest, bytes.Count(body, []byte("Why.")))
+			return response, err
+		})
+	})
+	options := cacheOptions()
+	options.Scheme = scheme
+	cached, err := cache.New(config, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = cached.Start(t.Context()) }()
+	if !cached.WaitForCacheSync(t.Context()) { // returns when it has started, because it has no informers yet
+		t.Fatal("the cache doesn't start")
+	}
+	var list policyv1alpha1.ExemptionList
+	if err := cached.List(t.Context(), &list); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if len(list.Items) != exemptions || pages != 3 || biggest != pageSize {
+		t.Errorf("%d exemptions in %d pages, the biggest has %d", len(list.Items), pages, biggest)
+	}
+	mu.Unlock()
+
+	// The watch goes on where the list ended.
+	if err := k8s.Delete(t.Context(), &list.Items[0]); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(30 * time.Second); len(list.Items) != exemptions-1; time.Sleep(50 * time.Millisecond) {
+		if err := cached.List(t.Context(), &list); err != nil || time.Now().After(deadline) {
+			t.Fatalf("%d exemptions are left, err = %v", len(list.Items), err)
+		}
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// pagedList has a page for every entry, and fails after them if there are no more.
+type pagedList struct {
+	t     *testing.T
+	pages []*policyv1alpha1.ExemptionList
+	asked int
+}
+
+func (p *pagedList) ListWithContext(_ context.Context, options metav1.ListOptions) (runtime.Object, error) {
+	if options.Limit != pageSize || options.ResourceVersion != "" || options.ResourceVersionMatch != "" {
+		p.t.Errorf("options = %+v", options)
+	}
+	if p.asked > 0 {
+		if options.Continue != fmt.Sprint(p.asked) {
+			p.t.Errorf("page %d is asked for with %q", p.asked, options.Continue)
+		}
+		for _, e := range p.pages[p.asked-1].Items {
+			if len(e.Annotations) != 0 {
+				p.t.Errorf("%s isn't trimmed before the next page is read", e.Name)
+			}
+		}
+	}
+	if p.asked == len(p.pages) {
+		return nil, apierrors.NewResourceExpired("too old")
+	}
+	p.asked++
+	return p.pages[p.asked-1], nil
+}
+
+func TestListInPages(t *testing.T) {
+	list := func(more bool) (runtime.Object, error) {
+		source := &pagedList{t: t}
+		for i := range 3 {
+			page := &policyv1alpha1.ExemptionList{Items: make([]policyv1alpha1.Exemption, 2)}
+			for j := range page.Items {
+				page.Items[j].Name, page.Items[j].Annotations = fmt.Sprint(i, "-", j), map[string]string{"a": "b"}
+			}
+			page.ResourceVersion = "7"
+			if i < 2 || more {
+				page.Continue = fmt.Sprint(i + 1)
+			}
+			source.pages = append(source.pages, page)
+		}
+		// client-go asks for a version and sets a limit of its own.
+		return listInPages(source)(t.Context(), metav1.ListOptions{ResourceVersion: "0", Limit: 500})
+	}
+	object, err := list(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := object.(*policyv1alpha1.ExemptionList)
+	if len(all.Items) != 6 || all.Items[0].Name != "0-0" || all.Items[5].Name != "2-1" ||
+		all.ResourceVersion != "7" || all.Continue != "" {
+		t.Errorf("list = %+v", all)
+	}
+	// An incomplete list would make exemptions disappear.
+	if object, err := list(true); !apierrors.IsResourceExpired(err) || object != nil {
+		t.Errorf("list = %v, err = %v", object, err)
+	}
+}
+
 // environment is the one of the tests without anything that configures the manager.
 func environment() []string {
 	return slices.DeleteFunc(os.Environ(), func(variable string) bool {
@@ -239,8 +439,18 @@ type process struct {
 // startManager returns when the manager is ready.
 func startManager(t *testing.T, binary, kubeconfig string, variables ...string) *process {
 	t.Helper()
+	p, probes := launchManager(t, binary, kubeconfig, variables...)
+	for _, path := range []string{"/healthz", "/readyz"} {
+		p.wait(path, func() bool { return responds(probes + path) })
+	}
+	return p
+}
+
+// launchManager also returns the URL of the probes.
+func launchManager(t *testing.T, binary, kubeconfig string, variables ...string) (p *process, probes string) {
+	t.Helper()
 	probeAddr := freeAddr(t)
-	p := &process{T: t, exited: make(chan struct{}), command: exec.Command(binary,
+	p = &process{T: t, exited: make(chan struct{}), command: exec.Command(binary,
 		"--kubeconfig="+kubeconfig,
 		"--health-probe-bind-address="+probeAddr,
 		"--metrics-bind-address=127.0.0.1:0")}
@@ -257,10 +467,7 @@ func startManager(t *testing.T, binary, kubeconfig string, variables ...string) 
 		_ = p.command.Process.Kill()
 		<-p.exited
 	})
-	for _, path := range []string{"/healthz", "/readyz"} {
-		p.wait(path, func() bool { return responds("http://" + probeAddr + path) })
-	}
-	return p
+	return p, "http://" + probeAddr
 }
 
 func (p *process) fail(problem string) {
@@ -301,9 +508,9 @@ func (p *process) stop() string {
 	return p.output.String()
 }
 
-func responds(url string) bool {
+func responds(address string) bool {
 	httpClient := http.Client{Timeout: time.Second}
-	resp, err := httpClient.Get(url)
+	resp, err := httpClient.Get(address)
 	if err != nil {
 		return false
 	}

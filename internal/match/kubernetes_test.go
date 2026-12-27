@@ -17,7 +17,9 @@ limitations under the License.
 package match
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +30,10 @@ import (
 )
 
 const deployments = "deployments"
+
+func find(x Exemptions, rule string, r Resource, name string, now time.Time) *policyv1alpha1.Exemption {
+	return x.Find([]*policyv1alpha1.Rule{{Name: "another"}, {Name: rule}}, r, name, now)[rule]
+}
 
 func TestExemption(t *testing.T) {
 	now := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
@@ -68,13 +74,61 @@ func TestExemption(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			got := ""
-			if e := NewExemptions(tt.exemptions).Find(tt.rule, tt.resource, tt.name, now); e != nil {
+			if e := find(NewExemptions(tt.exemptions), tt.rule, tt.resource, tt.name, now); e != nil {
 				got = e.Name
 			}
 			if got != tt.want {
 				t.Errorf("Find = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestExemptionOfAnotherNamespace: the ID of a resource is a hash, which somebody could try to
+// hit with an exemption in another namespace.
+func TestExemptionOfAnotherNamespace(t *testing.T) {
+	e := &policyv1alpha1.Exemption{Name: "e", Namespace: "other", Spec: policyv1alpha1.ExemptionSpec{Rules: []string{"r"}}}
+	index := Exemptions{newExemptedID(prodNS, appsGroup, deployments, "x"): {e}}
+	if e := find(index, "r", Resource{Group: appsGroup, Resource: deployments, Namespaced: true, Namespace: prodNS}, "x", time.Now()); e != nil {
+		t.Errorf("exempted by one in the namespace %s", e.Namespace)
+	}
+}
+
+// TestManyExemptionsForOne: exemptions that name the same resource are read once, not once for
+// each rule. Requests for it would otherwise take the CPU from others.
+func TestManyExemptionsForOne(t *testing.T) {
+	const covering, exemptions = 20, 1000
+	name := func(i int) string { return fmt.Sprintf("%s-%03d", strings.Repeat("x", 240), i) }
+	rules := make([]*policyv1alpha1.Rule, covering)
+	for i := range rules {
+		rules[i] = &policyv1alpha1.Rule{Name: name(i)}
+	}
+	list := make([]policyv1alpha1.Exemption, exemptions)
+	for i := range list {
+		list[i].Namespace = prodNS
+		list[i].Spec.Resources = []policyv1alpha1.ExemptedResource{{APIGroup: appsGroup, Resource: deployments, Name: "x"}}
+		for j := range 50 {
+			list[i].Spec.Rules = append(list[i].Spec.Rules, name(100+j))
+		}
+	}
+	list[exemptions-1].Spec.Rules[49] = name(0)
+	index := NewExemptions(list)
+	took := func(rules []*policyv1alpha1.Rule) time.Duration {
+		best := time.Hour // other processes only make it slower
+		for range 10 {
+			started := time.Now()
+			found := index.Find(rules, Resource{Group: appsGroup, Resource: deployments, Namespaced: true, Namespace: prodNS}, "x", started)
+			best = min(best, time.Since(started))
+			if len(found) != 1 || found[name(0)] != &list[exemptions-1] {
+				t.Fatalf("%d are exempted", len(found))
+			}
+		}
+		return best
+	}
+	one, all := took(rules[:1]), took(rules)
+	t.Logf("%s for one rule, %s for %d", one, all, covering)
+	if all > covering/2*one {
+		t.Errorf("%s for one rule, %s for %d", one, all, covering)
 	}
 }
 
@@ -94,10 +148,10 @@ func TestExemptionsChange(t *testing.T) {
 	index.Add(a)
 	index.Add(b)
 	index.Remove(a)
-	if e := index.Find("r", deployment, "x", time.Now()); e != b {
+	if e := find(index, "r", deployment, "x", time.Now()); e != b {
 		t.Errorf("x is exempted by %v", e)
 	}
-	if e := index.Find("r", deployment, "y", time.Now()); e != nil {
+	if e := find(index, "r", deployment, "y", time.Now()); e != nil {
 		t.Errorf("y is exempted by %v", e)
 	}
 	if index.Remove(b); len(index) != 0 {

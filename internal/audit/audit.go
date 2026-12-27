@@ -567,7 +567,6 @@ func (r *run) covering(ctx context.Context, k served.Kind, object *unstructured.
 		return nil, nil
 	}
 	var rules []*policyv1alpha1.Rule
-	var exemptions []exempted
 	resource := k.In(object.GetNamespace())
 	ownerResource, reference, created := match.OwnerOf(k.Resource, object)
 	for _, rule := range r.rules {
@@ -580,12 +579,20 @@ func (r *run) covering(ctx context.Context, k served.Kind, object *unstructured.
 		}, r.config.ExcludedNamespaces) && r.owners.describes(ctx, ownerResource, reference, k.Resource, object) {
 			continue
 		}
-		if e := r.exemptions.Find(rule.Name, resource, object.GetName(), r.started); e != nil {
-			exemptions = append(exemptions, exempted{rule, e})
-			continue
-		}
 		rules = append(rules, rule)
 	}
+	found := r.exemptions.Find(rules, resource, object.GetName(), r.started)
+	if len(found) == 0 {
+		return rules, nil
+	}
+	var exemptions []exempted
+	rules = slices.DeleteFunc(rules, func(rule *policyv1alpha1.Rule) bool {
+		e := found[rule.Name]
+		if e != nil {
+			exemptions = append(exemptions, exempted{rule, e})
+		}
+		return e != nil
+	})
 	return rules, exemptions
 }
 

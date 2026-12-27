@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,9 +27,12 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
+	toolscache "k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -59,6 +63,9 @@ const (
 	// webhookAPITimeout limits the webhook's own requests to the API server, which
 	// admission requests may be waiting for.
 	webhookAPITimeout = 5 * time.Second
+	// pageSize is for lists of the cache. An object can take megabytes in memory.
+	pageSize = 20
+
 	// schemaTimeout limits reading a CRD, which can have megabytes.
 	schemaTimeout = 10 * time.Second
 )
@@ -122,7 +129,51 @@ func splitList(list string) []string {
 
 // cacheOptions are for the manager's cache, which keeps every Rule, every Exemption and the
 // metadata of every CRD.
-func cacheOptions() cache.Options { return cache.Options{DefaultTransform: trimMetadata} }
+func cacheOptions() cache.Options {
+	return cache.Options{
+		DefaultTransform: trimMetadata,
+		NewInformer: func(source toolscache.ListerWatcher, object runtime.Object, resync time.Duration,
+			indexers toolscache.Indexers) toolscache.SharedIndexInformer {
+			original := toolscache.ToListerWatcherWithContext(source)
+			return toolscache.NewSharedIndexInformer(&toolscache.ListWatch{
+				ListWithContextFunc: listInPages(original), WatchFuncWithContext: original.WatchWithContext,
+			}, object, resync, indexers)
+		},
+	}
+}
+
+// listInPages reads a list in pages and trims each one before the next. An API server that
+// streams lists (WatchList, the default in Kubernetes 1.32 and from 1.34) sends one object at a
+// time instead. client-go asks the others for a list, and also those when that fails. It
+// would hold everything in memory before it trims anything.
+func listInPages(source toolscache.ListerWithContext) toolscache.ListWithContextFunc {
+	return func(ctx context.Context, options metav1.ListOptions) (runtime.Object, error) {
+		// With a version, API servers can answer from their cache and ignore the limit.
+		options.ResourceVersion, options.ResourceVersionMatch = "", ""
+		options.Limit, options.Continue = pageSize, ""
+		var all []runtime.Object
+		for {
+			list, err := source.ListWithContext(ctx, options)
+			if err != nil {
+				return nil, err // also when it took too long for one consistent list: client-go starts again
+			}
+			if err := meta.EachListItem(list, func(object runtime.Object) error {
+				_, err := trimMetadata(object)
+				all = append(all, object)
+				return err
+			}); err != nil {
+				return nil, err
+			}
+			page, err := meta.ListAccessor(list)
+			if err != nil {
+				return nil, err
+			}
+			if options.Continue = page.GetContinue(); options.Continue == "" {
+				return list, meta.SetList(list, all) // every page has the version of the first
+			}
+		}
+	}
+}
 
 // trimMetadata removes what nothing here reads from an object before it is cached. Whoever
 // writes Exemptions in one namespace could otherwise fill the memory with it: the CRD
