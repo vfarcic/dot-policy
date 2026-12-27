@@ -134,6 +134,18 @@ func TestManifest(t *testing.T) {
 			`{args: [--token, "*", --token, /, --token, "* * *"], a: '{"args": ["--token", "*"]}', b: 'x --token * --password "/*"'}`,
 			`{args: [--token, "*", --token, /, --token, "* * *"], a: '{"args": ["--token", "*"]}', b: 'x --token * --password "/*"'}`,
 		},
+		"commands by other names": {
+			`{runcmd: [[curl, --password, a]], bootcmd: [x, --token, a], cmdline: [--token, a], extraargs: [--token, a], entryPoint: [--token, a], entry: [--token, b], point: [--token, b], pointOfEntry: [--token, b]}`,
+			`{runcmd: [[curl, --password, <redacted>]], bootcmd: [x, --token, <redacted>], cmdline: [--token, <redacted>], extraargs: [--token, <redacted>], entryPoint: [--token, <redacted>], entry: [--token, b], point: [--token, b], pointOfEntry: [--token, b]}`,
+		},
+		"arguments as a list in a string": {
+			`{args: '["--token","x"]', a: '{"args": "[\"--token\",\"x\"]"}', verbs: '["--token","x"]'}`,
+			`{args: '["--token","<redacted>"]', a: '{"args": "[\"--token\",\"<redacted>\"]"}', verbs: '["--token","x"]'}`,
+		},
+		"passwords of punctuation": {
+			`{args: [--password, "!@#$%^&*", --password, "*/*, */*, *", --password, "[]"]}`,
+			`{args: [--password, <redacted>, --password, "*/*, */*, *", --password, "[]"]}`,
+		},
 		"arguments in text": {
 			`{a: "run --password hunter2 --region eu-west-1", b: "x -token='a b' --api-key \"c d\" --secret \\\n  hunter2", c: "--password --verbose; my-token eu-west-1; --token-file /x"}`,
 			`{a: "run --password <redacted> --region eu-west-1", b: "x -token='<redacted>' --api-key \"<redacted>\" --secret \\\n  <redacted>", c: "--password --verbose; my-token eu-west-1; --token-file /x"}`,
@@ -199,6 +211,10 @@ func TestManifest(t *testing.T) {
 		"JSON objects one after another": {
 			"m: |\n  {\"a\": 1}\n  {\"apiVersion\": \"v1\", \"kind\": \"Secret\", \"data\": {\"x\": \"hunter2\"}}\n\n  {\"name\": \"PASSWORD\",\n    \"value\": \"x\"} [{\"name\": \"TOKEN\", \"value\": \"x\"}]\n  not JSON\n",
 			"m: |\n  {\"a\": 1}\n  {\"apiVersion\": \"v1\", \"kind\": \"Secret\", \"data\": {\"x\": \"<redacted>\"}}\n\n  {\"name\": \"PASSWORD\",\n    \"value\": \"<redacted>\"} [{\"name\": \"TOKEN\", \"value\": \"<redacted>\"}]\n  not JSON\n",
+		},
+		"JSON objects after a comment or two markers": {
+			"m: |\n  # c\n  {\"a\": 1}\n  {\"name\": \"TOKEN\", \"value\": \"x\"}\n  ...\n  ---\n  {\"a\": 1}\n  {\"name\": \"TOKEN\", \"value\": \"x\"}\n",
+			"m: |\n  # c\n  {\"a\": 1}\n  {\"name\": \"TOKEN\", \"value\": \"<redacted>\"}\n  ...\n  ---\n  {\"a\": 1}\n  {\"name\": \"TOKEN\", \"value\": \"<redacted>\"}\n",
 		},
 		"JSON with surrogates": {
 			`{a: '{"n": "\ud83d\ude00 eu-west-1", "x\uD83D": 1, "kind": "Secret", "data": {"a": "\ud83d\ude00hunter2", "b": "\\ud83d"}}', b: '{"c": "{\"d\": \"\\ud83d\\ude00\", \"name\": \"TOKEN\", \"value\": \"x\"}"}'}`,

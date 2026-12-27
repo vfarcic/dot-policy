@@ -23,10 +23,12 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"math/big"
 	"os"
 	"slices"
 	"strconv"
@@ -280,6 +282,69 @@ func TestKeyInListHidesNoItem(t *testing.T) {
 		redacted(t, map[string]any{"verbs": list}, nil)
 		if want := []any{Marker, between, Marker, between, Marker}; !slices.Equal(list, want) {
 			t.Errorf("got %q, want %q", list, want)
+		}
+	}
+}
+
+// craftedKey returns the lines of an RSA key whose numbers fit together and whose last
+// line is the word: QInv can be anything if P is chosen to match.
+func craftedKey(t *testing.T, word string) []any {
+	t.Helper()
+	ending, err := base64.StdEncoding.DecodeString(strings.Repeat("A", (4-len(word)%4)%4) + word)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for size := 60; size < 200; size++ {
+		inverse := make([]byte, size)
+		if _, err := rand.Read(inverse); err != nil {
+			t.Fatal(err)
+		}
+		inverse[0] = 1
+		qInv, q := new(big.Int).SetBytes(append(inverse, ending...)), big.NewInt(3)
+		p := new(big.Int).Mul(qInv, q)
+		p.Sub(p, big.NewInt(1))
+		one := big.NewInt(1)
+		der, err := asn1.Marshal(struct {
+			Version                     int
+			N, E, D, P, Q, DP, DQ, QInv *big.Int
+		}{0, new(big.Int).Mul(p, q), one, one, p, q, one, one, qInv})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, ok := strings.CutSuffix(base64.StdEncoding.EncodeToString(der), word)
+		if !ok {
+			continue
+		}
+		for width := 60; width < 100; width++ {
+			if len(body)%width == 0 {
+				lines := []any{keyBegin}
+				for line := range slices.Chunk([]byte(body), width) {
+					lines = append(lines, string(line))
+				}
+				return append(lines, word)
+			}
+		}
+	}
+	t.Fatal("no key found")
+	return nil
+}
+
+func TestCraftedKeysHideNoWord(t *testing.T) {
+	for _, word := range []string{"secrets", "privileged", "escalate", "true", "get", "publicRead"} {
+		list := append(craftedKey(t, word), "pods")
+		var text string
+		for _, line := range list {
+			text += line.(string) + "\n"
+		}
+		obj := map[string]any{"resources": list, "text": text, "json": jsonText(text)}
+		redacted(t, obj, nil)
+		if list[1] != Marker || list[len(list)-2] != word {
+			t.Errorf("%s: got %v", word, list)
+		}
+		for _, field := range []string{"text", "json"} {
+			if got := obj[field].(string); !strings.Contains(got, Marker) || !strings.Contains(got, word) {
+				t.Errorf("%s: got %s", word, got)
+			}
 		}
 	}
 }

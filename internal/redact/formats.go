@@ -116,7 +116,7 @@ func (f *finder) formats(s string, commands bool) []span {
 	if commands {
 		for _, at := range f.matches(flagValue, lines) {
 			value := assigned(s, at[4], at[5])
-			if isSecretFlag(s[at[2]:at[3]]) && hasLetterOrDigit(s[value.start:value.end]) {
+			if isSecretFlag(s[at[2]:at[3]]) && isValue(s[value.start:value.end]) {
 				hide(value.start, value.end)
 			}
 		}

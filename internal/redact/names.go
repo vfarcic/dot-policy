@@ -127,25 +127,34 @@ var noValue = []string{
 // commandWords are in the names of lists that hold command lines, such as args,
 // extraArgs or kubeletFlags.
 var commandWords = []string{
-	"command", "commands", "cmd", "cmds", "args", "arg", "arguments", "argument", "argv", "entrypoint", "exec",
-	"flags", "flag", "options", "opts",
+	"command", "commands", "cmd", "cmds", "cmdline", "args", "arg", "arguments", "argument", "argv", "extraargs",
+	"entrypoint", "exec", "runcmd", "bootcmd", "flags", "flag", "options", "opts",
 }
 
 // holdsCommandLine reports whether a list with this name holds the parts of a
 // command line. In other lists, such as the verbs of a role, an item that looks like
 // a flag says nothing about the next one.
 func holdsCommandLine(name string) bool {
-	return slices.ContainsFunc(splitWords(name), func(word string) bool { return slices.Contains(commandWords, word) })
+	words := splitWords(name)
+	for i, word := range words {
+		if slices.Contains(commandWords, word) || word == "point" && i > 0 && words[i-1] == "entry" { // entryPoint
+			return true
+		}
+	}
+	return false
 }
 
-// isFlagValue reports whether the argument after a secret flag can be its value. One
-// that is only punctuation, such as "*", is more likely what a rule is about.
+// isFlagValue reports whether the argument after a secret flag can be its value.
 func isFlagValue(argument string) bool {
-	return !strings.HasPrefix(argument, "-") && hasLetterOrDigit(argument)
+	return !strings.HasPrefix(argument, "-") && isValue(argument)
 }
 
-func hasLetterOrDigit(s string) bool {
-	return strings.ContainsFunc(s, func(c rune) bool { return unicode.IsLetter(c) || unicode.IsDigit(c) })
+// isValue tells a value from punctuation such as "*", which is more likely what a
+// rule is about. Only a password has a lot of different punctuation.
+func isValue(s string) bool {
+	const minPassword = 8
+	return strings.ContainsFunc(s, func(c rune) bool { return unicode.IsLetter(c) || unicode.IsDigit(c) }) ||
+		len(s) >= minPassword && strings.Trim(s, "*/,. -") != ""
 }
 
 var flagName = regexp.MustCompile(`^--?[A-Za-z0-9][A-Za-z0-9_.-]*$`)

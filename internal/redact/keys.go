@@ -17,9 +17,7 @@ limitations under the License.
 package redact
 
 import (
-	"encoding/asn1"
 	"encoding/base64"
-	"math/big"
 	"regexp"
 	"slices"
 	"strings"
@@ -275,12 +273,13 @@ func (k *pemKey) looksLikeKey(line string) bool {
 }
 
 // isLastLine reports whether a line that is shorter than the others belongs to the
-// key.
+// key. One that could be a name stays visible, even if everything together is a valid
+// key: a key can be built around any ending, such as "secrets".
 func (k *pemKey) isLastLine(line string) bool {
 	if (k.body.Len()+len(line))%4 != 0 && len(line) < shortLine {
 		return false
 	}
-	return !looksLikeWords(line) || isRSAKey(k.body.String()+line)
+	return !looksLikeWords(line)
 }
 
 // looksLikeWords tells names such as publicRead, UsEast1 and t3xlarge from random
@@ -316,37 +315,6 @@ func changes(s string, camel bool) int {
 		}
 	}
 	return count
-}
-
-// isRSAKey reports whether base64 text is a whole RSA key. Its last part depends on
-// the others, so nothing else can pass for it.
-func isRSAKey(body string) bool {
-	const maxBody = 16 << 10
-	if len(body) > maxBody {
-		return false
-	}
-	der, err := base64.StdEncoding.DecodeString(body)
-	if err != nil {
-		return false
-	}
-	var pkcs8 struct {
-		Version    int
-		Algorithm  asn1.RawValue
-		PrivateKey []byte
-	}
-	if _, err := asn1.Unmarshal(der, &pkcs8); err == nil {
-		der = pkcs8.PrivateKey
-	}
-	var key struct {
-		Version                     int
-		N, E, D, P, Q, DP, DQ, QInv *big.Int
-	}
-	if rest, err := asn1.Unmarshal(der, &key); err != nil || len(rest) > 0 || key.P.Sign() <= 0 {
-		return false
-	}
-	product := new(big.Int).Mul(key.P, key.Q)
-	inverse := new(big.Int).Mul(key.QInv, key.Q)
-	return product.Cmp(key.N) == 0 && inverse.Mod(inverse, key.P).Cmp(big.NewInt(1)) == 0
 }
 
 // run is a stretch of base64.

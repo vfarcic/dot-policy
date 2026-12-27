@@ -255,8 +255,8 @@ func (r *redactor) list(list []any, schema *apiextensionsv1.JSONSchemaProps, act
 	}
 }
 
-// inCommandLine reports whether the current path leads to a list of arguments, or to
-// a list in one.
+// inCommandLine reports whether the current path leads to a list of arguments, to a
+// list in one, or to a string that may hold one.
 func (r *redactor) inCommandLine() bool {
 	for _, segment := range slices.Backward(r.path) {
 		if !strings.HasPrefix(segment, "[") || strings.HasPrefix(segment, `["`) { // not an item
@@ -345,7 +345,7 @@ func (r *redactor) record(v any) {
 
 // string redacts what is secret in s, and the spans that are known to be.
 func (r *redactor) string(s string, known []span) string {
-	spans := append(r.text(s, 0, false), known...)
+	spans := append(r.text(s, 0, false, r.inCommandLine()), known...)
 	if len(spans) == 0 {
 		return s
 	}

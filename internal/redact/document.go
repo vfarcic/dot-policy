@@ -69,13 +69,14 @@ type visit struct {
 // comment or, after "---", a document.
 var documentEnd = regexp.MustCompile(`\n(?:---|\.\.\.(?:[ \t\r\n]|$))`)
 
-// documents finds the secrets in the YAML or JSON documents in s.
-func (f *finder) documents(s string, depth int) []span {
+// documents finds the secrets in the YAML or JSON documents in s. commandLine says that
+// the field that holds s has the name of a command line.
+func (f *finder) documents(s string, depth int, commandLine bool) []span {
 	ends := append(f.matches(documentEnd, s), []int{len(s), len(s)})
 	spans := make([]span, 0, len(ends))
 	start := 0
 	for _, end := range ends {
-		spans = append(spans, f.part(s, start, end[0], depth)...)
+		spans = append(spans, f.part(s, start, end[0], depth, commandLine)...)
 		start = min(end[0]+len("\n---"), len(s)) // not after a line break that ends the match
 	}
 	return spans
@@ -83,9 +84,10 @@ func (f *finder) documents(s string, depth int) []span {
 
 // part finds the secrets in a part of s that holds one YAML document, or JSON values
 // one after another. The YAML parser would only read the first of those.
-func (f *finder) part(s string, start, end, depth int) []span {
+func (f *finder) part(s string, start, end, depth int, commandLine bool) []span {
 	var spans []span
-	if text := s[start:end]; strings.HasPrefix(strings.TrimSpace(text), "{") || strings.HasPrefix(strings.TrimSpace(text), "[") {
+	skipped := preamble(s[start:end])
+	if text := s[start+skipped : end]; strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[") {
 		if !f.work.spend(2 * len(text)) {
 			return nil
 		}
@@ -97,12 +99,35 @@ func (f *finder) part(s string, start, end, depth int) []span {
 				break
 			}
 			next := int(values.InputOffset())
-			spans = append(spans, shift(f.document(text[at:next], depth), start+at)...)
+			spans = append(spans, shift(f.document(text[at:next], depth, commandLine), start+skipped+at)...)
 			at = next
 		}
-		start += at // what isn't JSON may be YAML
+		if at > 0 {
+			start += skipped + at // what isn't JSON may be YAML
+		}
 	}
-	return append(spans, shift(f.document(s[start:end], depth), start)...)
+	return append(spans, shift(f.document(s[start:end], depth, commandLine), start)...)
+}
+
+// preamble returns the length of what can stand before a document: white space,
+// comments and "---".
+func preamble(text string) int {
+	rest := text
+	for {
+		rest = strings.TrimLeft(rest, " \t\r\n\ufeff")
+		if after, ok := strings.CutPrefix(rest, "---"); ok && strings.TrimLeft(after, " \t\r\n") != after {
+			rest = after
+			continue
+		}
+		if !strings.HasPrefix(rest, "#") {
+			return len(text) - len(rest)
+		}
+		size := strings.IndexAny(rest, "\r\n")
+		if size < 0 {
+			return len(text)
+		}
+		rest = rest[size:]
+	}
 }
 
 // surrogate is half of a character in JSON, such as an emoji. YAML doesn't have it.
@@ -128,10 +153,10 @@ func restoreSurrogates(s string) string {
 	})
 }
 
-func (f *finder) document(text string, depth int) []span {
+func (f *finder) document(text string, depth int, inCommandLine bool) []span {
 	const byteOrderMark = "\ufeff"
 	if rest, ok := strings.CutPrefix(text, byteOrderMark); ok {
-		return shift(f.document(rest, depth), len(byteOrderMark))
+		return shift(f.document(rest, depth, inCommandLine), len(byteOrderMark))
 	}
 	if !strings.ContainsAny(text, ":-?[{") { // nothing but a scalar
 		return nil
@@ -152,7 +177,11 @@ func (f *finder) document(text string, depth int) []span {
 	if top := root.Content[0]; top.Kind == yamlv3.ScalarNode || !d.locate(top) {
 		return nil
 	}
-	d.visit(root.Content[0], 0)
+	var s state
+	if inCommandLine {
+		s = commandLine
+	}
+	d.visit(root.Content[0], s)
 	return d.spans
 }
 
@@ -405,7 +434,7 @@ func (d *document) scalar(node *yamlv3.Node, s state) {
 		d.spans = append(d.spans, span{source[start].start, source[start+len(value)-1].end})
 		return
 	}
-	for _, inner := range d.finder.text(node.Value, d.depth+1, !escaped) {
+	for _, inner := range d.finder.text(node.Value, d.depth+1, !escaped, s&commandLine != 0) {
 		if inner.start < inner.end {
 			d.spans = append(d.spans, span{source[inner.start].start, source[inner.end-1].end})
 		}

@@ -41,13 +41,14 @@ const maxEmbedded = 4
 
 // text finds the secrets in a string, which may hold YAML or JSON. known says that
 // the string was already searched as text, as part of the document that holds it.
-func (f *finder) text(s string, depth int, known bool) []span {
+// commandLine says that a list in the string holds arguments.
+func (f *finder) text(s string, depth int, known, commandLine bool) []span {
 	var spans []span
 	if !known {
 		spans = f.formats(s, true)
 	}
 	if depth < maxEmbedded && mayHoldDocument(s) {
-		spans = append(spans, f.documents(s, depth)...)
+		spans = append(spans, f.documents(s, depth, commandLine)...)
 	}
 	return spans
 }
