@@ -1,0 +1,50 @@
+# Every option, so that tests render and check it. The manager's flags get values that
+# aren't their defaults.
+replicas: 3
+image: {repository: registry.example.com/dot-policy, tag: 1.2.3, pullPolicy: Always}
+imagePullSecrets: [{name: registry}]
+judges:
+  existingSecret: keys
+  threshold: 0.65
+  allowHTTP: true
+  decisionModel: {url: "http://judges.models:8080", model: some-model, timeout: 4s}
+  llm: {url: "http://judges.models:8080", model: other-model, timeout: 15s, reasoningEffort: low}
+audit:
+  interval: 30m
+  maxJudgmentsPerDay: 2000000
+  maxJudgments: 1000000
+  rate: 2.5
+  concurrency: 2
+  customResources:
+    - apiGroups: [s3.aws.m.upbound.io, rds.aws.m.upbound.io]
+    - apiGroups: [example.com]
+      resources: [widgets]
+policyReports: {installCRDs: true}
+admission:
+  perUser: {concurrency: 3, burst: 400, rate: 1.5}
+  perServiceAccounts: {concurrency: 7, burst: 4000, rate: 4}
+excludedNamespaces: [kube-system, "sandbox-*"]
+redactPaths: [spec.userData, 'metadata.annotations["example.com/note"]']
+certManager: {enabled: true}
+networkPolicy:
+  enabled: true
+  webhookFrom: [{ipBlock: {cidr: 10.0.0.2/32}}]
+serviceMonitor: {enabled: true, interval: 30s, labels: {release: prometheus}}
+priorityClassName: system-cluster-critical
+spreadOverNodes: DoNotSchedule
+nodeSelector: {kubernetes.io/os: linux}
+tolerations: [{key: dedicated, operator: Exists}]
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 1
+        podAffinityTerm:
+          topologyKey: topology.kubernetes.io/zone
+          labelSelector: {matchLabels: {control-plane: controller-manager}}
+resources:
+  limits: {memory: 1Gi}
+  requests: {cpu: 100m, memory: 256Mi}
+podAnnotations: {example.com/a: b}
+podLabels: {example.com/c: d}
+extraEnv: [{name: HTTPS_PROXY, value: "http://proxy:3128"}]
+extraArgs: [--zap-log-level=debug]

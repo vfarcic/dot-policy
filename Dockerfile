@@ -1,7 +1,8 @@
 # Build the manager binary
 # Override BASE_IMAGE to build from another registry. Keep the Go version: older ones may not satisfy go.mod.
 ARG BASE_IMAGE=golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a
-FROM ${BASE_IMAGE} AS builder
+# Go compiles for other platforms itself, which is much faster than emulating them.
+FROM --platform=$BUILDPLATFORM ${BASE_IMAGE} AS builder
 ARG TARGETOS
 ARG TARGETARCH
 

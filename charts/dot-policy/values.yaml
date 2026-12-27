@@ -1,0 +1,149 @@
+# Settings without a value here are commented out with the manager's own default. A
+# misspelled setting fails the installation (values.schema.json).
+
+# With two replicas, manifests are still judged while a node is drained or a Pod
+# restarts. With one, they are admitted unjudged in that time, or rejected by rules with
+# onJudgeFailure: Block. Each replica has its own cache and limits per user.
+replicas: 2
+
+image:
+  repository: ghcr.io/vfarcic/dot-policy
+  # Default: the version that was published with this chart, by its digest. The digest
+  # isn't used if a tag is set.
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+judges:
+  # Existing Secret in the namespace of the release with TYPESAFE_API_KEY and
+  # OPENAI_API_KEY. Without it the manager runs but judges nothing. Restart the manager
+  # after a change. Keys can't be set as values, because Helm would store them.
+  existingSecret: dot-policy-judges
+  # From this score a manifest passes without asking the LLM.
+  # threshold: 0.7
+  # Accept http URLs although API keys are set. Only for models inside the cluster.
+  # allowHTTP: false
+  decisionModel: {}
+    # url: https://api.typesafe.ai/v1
+    # model: jev-1.16.0
+    # timeout: 5s
+  # Both timeouts together should be 25s or less.
+  llm: {}
+    # url: https://api.openai.com/v1
+    # model: gpt-6-luna
+    # timeout: 18s
+    # reasoningEffort: ""
+
+audit:
+  # interval: 1h
+  # What limits the costs of audits
+  # maxJudgmentsPerDay: 5000
+  # maxJudgments: 1000
+  # rate: 5
+  # concurrency: 4
+
+  # Custom resources that audit may list, besides the built-in kinds. Name every group;
+  # "*" and "" aren't accepted because they include Secrets.
+  # - apiGroups: [s3.aws.m.upbound.io, rds.aws.m.upbound.io]
+  #   resources: ["*"]
+  customResources: []
+
+policyReports:
+  # Install the CRDs PolicyReport and ClusterPolicyReport, which audit needs. Leave it
+  # off if Kyverno or another tool installs them, now or later. Existing CRDs of others
+  # are left alone, but only if Helm can see the cluster: not with Argo CD or
+  # `helm template`. Uninstalling never removes them.
+  installCRDs: false
+
+crds:
+  # Rule and Exemption. Upgrades update them; uninstalling keeps them and your rules.
+  install: true
+
+# Limits for judgments at admission, for each replica.
+admission:
+  perUser: {}
+    # concurrency: 4
+    # burst: 500
+    # rate: 2
+  # All service accounts of a namespace together
+  perServiceAccounts: {}
+    # concurrency: 8
+    # burst: 5000
+    # rate: 5
+
+# Namespaces that no rule covers, with * for any characters. Replaces the default list:
+# kube-system, kube-public and kube-node-lease. The namespace of the release is always
+# excluded.
+excludedNamespaces: []
+
+# Paths of fields that are never sent to the judges, besides what looks like a secret,
+# such as spec.userData.
+redactPaths: []
+
+webhook:
+  # Only let the webhook configuration point at dot-policy's own Service, whoever
+  # changes it. It can still be deleted, or emptied.
+  restrictAddress: true
+
+# Use a certificate from cert-manager, which has to be installed, for the webhook.
+certManager:
+  enabled: false
+  # Existing issuer. By default the chart creates its own CA.
+  issuerRef: {}
+    # name: my-issuer
+    # kind: ClusterIssuer
+    # group: cert-manager.io
+
+networkPolicy:
+  # Only allow what is listed here to reach the webhook and the metrics.
+  enabled: false
+  # Peers of a NetworkPolicy, such as the addresses of the API server:
+  # - ipBlock: {cidr: 10.0.0.2/32}
+  # Everybody if empty. If the API server is missing, nothing is enforced.
+  webhookFrom: []
+  metricsFrom:
+    - namespaceSelector:
+        matchLabels:
+          metrics: enabled
+
+# For the Prometheus operator. Bind its service account to the ClusterRole
+# dot-policy-metrics-reader.
+serviceMonitor:
+  enabled: false
+  labels: {}
+  # interval: 30s
+
+podDisruptionBudget:
+  # Only with more than one replica. Drains take one replica at a time.
+  enabled: true
+
+# With rules that have onJudgeFailure: Block, use system-cluster-critical or a class of
+# your own, so that other Pods can't take dot-policy's place.
+priorityClassName: ""
+
+# ScheduleAnyway: on different nodes if possible. DoNotSchedule: always. A replica that
+# finds no other node then stays pending.
+spreadOverNodes: ScheduleAnyway
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# The manager's memory budgets are made for 512Mi: don't set less. GOMEMLIMIT follows
+# the limit.
+resources:
+  limits:
+    cpu: 500m
+    memory: 512Mi
+  requests:
+    cpu: 10m
+    memory: 128Mi
+
+podAnnotations: {}
+podLabels: {}
+
+# Such as HTTPS_PROXY. Not for API keys: values are stored in the cluster by Helm.
+extraEnv: []
+# Other flags of the manager, such as --zap-log-level=debug
+extraArgs: []

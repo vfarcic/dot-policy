@@ -1,0 +1,489 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: exemptions.policy.devopstoolkit.ai
+spec:
+  group: policy.devopstoolkit.ai
+  names:
+    kind: Exemption
+    listKind: ExemptionList
+    plural: exemptions
+    singular: exemption
+  scope: Namespaced
+  versions:
+    - additionalPrinterColumns:
+        - jsonPath: .spec.rules
+          name: Rules
+          type: string
+        - jsonPath: .spec.resources[*].name
+          name: Resources
+          type: string
+        - jsonPath: .spec.expiresAt
+          name: Expires
+          type: string
+        - jsonPath: .spec.reason
+          name: Reason
+          type: string
+        - jsonPath: .metadata.creationTimestamp
+          name: Age
+          type: date
+      name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          description: |-
+            Exemption keeps rules from being applied to specific resources in its own
+            namespace, at admission and in audits.
+          properties:
+            apiVersion:
+              description: |-
+                APIVersion defines the versioned schema of this representation of an object.
+                Servers should convert recognized schemas to the latest internal value, and
+                may reject unrecognized values.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+              type: string
+            kind:
+              description: |-
+                Kind is a string value representing the REST resource this object represents.
+                Servers may infer this from the endpoint the client submits requests to.
+                Cannot be updated.
+                In CamelCase.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+              type: string
+            metadata:
+              type: object
+            spec:
+              description: spec says which rules don't apply to which resources, and why
+              properties:
+                expiresAt:
+                  description: |-
+                    expiresAt is when the exemption ends, as in "2027-03-31T00:00:00Z". Without it
+                    the exemption is valid until it is deleted.
+                  format: date-time
+                  type: string
+                reason:
+                  description: |-
+                    reason says why, for those who review exemptions. It is shown in policy
+                    reports.
+                  maxLength: 1000
+                  minLength: 1
+                  pattern: \S
+                  type: string
+                resources:
+                  description: |-
+                    resources lists the exempted resources one by one. They are always in the
+                    exemption's own namespace, so cluster-scoped resources can't be exempted. What
+                    their controllers create, such as the Pods of a Deployment, isn't exempted,
+                    except from rules that cover both: those judge only the owner.
+                  items:
+                    description: ExemptedResource names one resource in the exemption's namespace.
+                    properties:
+                      apiGroup:
+                        description: |-
+                          apiGroup is the exact API group, such as "apps". The core group is the empty
+                          string (""), which has to be written.
+                        maxLength: 253
+                        pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
+                        type: string
+                      name:
+                        description: name is the exact name of the resource. There are no wildcards.
+                        maxLength: 253
+                        minLength: 1
+                        pattern: ^[^*\s/]+$
+                        type: string
+                      resource:
+                        description: resource is the lowercase plural name, such as "deployments".
+                        maxLength: 63
+                        minLength: 1
+                        pattern: ^[a-z]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                    required:
+                      - apiGroup
+                      - name
+                      - resource
+                    type: object
+                  maxItems: 100
+                  minItems: 1
+                  type: array
+                  x-kubernetes-list-map-keys:
+                    - apiGroup
+                    - resource
+                    - name
+                  x-kubernetes-list-type: map
+                rules:
+                  description: rules lists the names of the rules that don't apply. There are no wildcards.
+                  items:
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                  maxItems: 50
+                  minItems: 1
+                  type: array
+                  x-kubernetes-list-type: set
+              required:
+                - reason
+                - resources
+                - rules
+              type: object
+          required:
+            - spec
+          type: object
+      served: true
+      storage: true
+      subresources: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: rules.policy.devopstoolkit.ai
+spec:
+  group: policy.devopstoolkit.ai
+  names:
+    kind: Rule
+    listKind: RuleList
+    plural: rules
+    singular: rule
+  scope: Cluster
+  versions:
+    - additionalPrinterColumns:
+        - jsonPath: .spec.mode
+          name: Mode
+          type: string
+        - jsonPath: .spec.severity
+          name: Severity
+          type: string
+        - jsonPath: .status.violations
+          name: Violations
+          type: integer
+        - jsonPath: .status.conditions[?(@.type=="Audited")].status
+          name: Audited
+          type: string
+        - jsonPath: .status.conditions[?(@.type=="Enforced")].status
+          name: Enforced
+          type: string
+        - jsonPath: .spec.rule
+          name: Rule
+          type: string
+        - jsonPath: .spec.match.apiGroups
+          name: API Groups
+          type: string
+        - jsonPath: .spec.match.resources
+          name: Resources
+          priority: 1
+          type: string
+        - jsonPath: .spec.match.scope
+          name: Scope
+          priority: 1
+          type: string
+        - jsonPath: .status.notJudged
+          name: Not Judged
+          priority: 1
+          type: integer
+        - jsonPath: .status.exempted
+          name: Exempted
+          priority: 1
+          type: integer
+        - jsonPath: .status.pending
+          name: Pending
+          priority: 1
+          type: integer
+        - jsonPath: .status.lastAuditTime
+          name: Last Audit
+          priority: 1
+          type: date
+        - jsonPath: .metadata.creationTimestamp
+          name: Age
+          type: date
+      name: v1alpha1
+      schema:
+        openAPIV3Schema:
+          description: Rule is a Kubernetes policy written in plain English.
+          properties:
+            apiVersion:
+              description: |-
+                APIVersion defines the versioned schema of this representation of an object.
+                Servers should convert recognized schemas to the latest internal value, and
+                may reject unrecognized values.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+              type: string
+            kind:
+              description: |-
+                Kind is a string value representing the REST resource this object represents.
+                Servers may infer this from the endpoint the client submits requests to.
+                Cannot be updated.
+                In CamelCase.
+                More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+              type: string
+            metadata:
+              type: object
+            spec:
+              description: spec is the policy and the resources it covers
+              properties:
+                match:
+                  description: |-
+                    match selects the resources the rule is judged against. Some are never
+                    judged, whatever is selected here: Secrets, Events, Leases, everything in
+                    the groups authentication.k8s.io, authorization.k8s.io,
+                    policy.devopstoolkit.ai, wgpolicyk8s.io and openreports.io, and every
+                    subresource (scale and exec, for example) except those whose requests carry
+                    the whole object: pods/ephemeralcontainers and pods/resize, and status,
+                    finalize and approval of built-in kinds if something other than the status
+                    changes. A rule that names nothing but such kinds or groups is rejected.
+                  properties:
+                    apiGroups:
+                      description: |-
+                        apiGroups the rule covers. Each entry is an exact group ("apps"), a
+                        wildcard for every group below a suffix ("*.aws.m.upbound.io"), or "*" for
+                        all groups. The core group is the empty string (""). There is no default.
+                      items:
+                        maxLength: 253
+                        pattern: ^(\*|(\*\.)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
+                        type: string
+                      maxItems: 100
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: set
+                    namespaces:
+                      description: |-
+                        namespaces filters namespaced resources. It doesn't affect cluster-scoped
+                        ones. By default all namespaces are covered except system namespaces.
+                      properties:
+                        exclude:
+                          description: |-
+                            exclude lists namespaces the rule doesn't cover, in addition to the system
+                            namespaces. "*" stands for any number of characters, as in "sandbox-*".
+                            Anyone who can create a namespace with a matching name can avoid the rule.
+                          items:
+                            maxLength: 63
+                            pattern: ^[a-z0-9*]([-a-z0-9*]*[a-z0-9*])?$
+                            type: string
+                          maxItems: 100
+                          type: array
+                          x-kubernetes-list-type: set
+                      type: object
+                    resources:
+                      default:
+                        - '*'
+                      description: |-
+                        resources the rule covers, as lowercase plural names ("deployments"), or
+                        "*" for all of them. Subresources can't be listed: "pods" includes
+                        pods/ephemeralcontainers and pods/resize, for example. A rule about replica
+                        counts doesn't see `kubectl scale`, whose requests don't carry the object.
+                      items:
+                        maxLength: 63
+                        pattern: ^(\*|[a-z]([-a-z0-9]*[a-z0-9])?)$
+                        type: string
+                      maxItems: 100
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: set
+                    scope:
+                      default: '*'
+                      description: scope limits the rule to Namespaced or Cluster resources. "*" covers both.
+                      enum:
+                        - '*'
+                        - Namespaced
+                        - Cluster
+                      type: string
+                  required:
+                    - apiGroups
+                  type: object
+                  x-kubernetes-validations:
+                    - message: rules never cover the kinds or groups named here, so this rule would never apply (Secrets, Events, Leases, authentication.k8s.io, authorization.k8s.io, policy.devopstoolkit.ai, wgpolicyk8s.io and openreports.io are never judged)
+                      rule: '!self.apiGroups.all(g, g in [''authentication.k8s.io'', ''authorization.k8s.io'', ''policy.devopstoolkit.ai'', ''wgpolicyk8s.io'', ''openreports.io''] || self.resources.all(r, (size(g) == 0 && r in [''secrets'', ''events'']) || (g == ''events.k8s.io'' && r == ''events'') || (g == ''coordination.k8s.io'' && r == ''leases'')))'
+                mode:
+                  default: Audit
+                  description: |-
+                    mode is what happens on a violation. Audit reports it without blocking.
+                    Enforce also rejects the manifest at admission.
+                  enum:
+                    - Audit
+                    - Enforce
+                  type: string
+                onJudgeFailure:
+                  default: Admit
+                  description: |-
+                    onJudgeFailure is what happens at admission when the decision model or the
+                    LLM can't answer, because it is down for example. Admit lets the manifest
+                    through with a warning. Block rejects it until it can be judged, also when
+                    dot-policy itself is down. It has no effect in Audit mode, which never blocks.
+
+                    Block can't be combined with the API group "*", and it never keeps out what a
+                    cluster needs to recover: nodes, RBAC, CRDs, what Kubernetes' own controllers
+                    create, and the namespaces of Kubernetes and dot-policy, for example.
+                  enum:
+                    - Admit
+                    - Block
+                  type: string
+                rule:
+                  description: |-
+                    rule is the policy in plain English, for example
+                    "AWS resources must be created in US regions only."
+                  maxLength: 4000
+                  minLength: 1
+                  pattern: \S
+                  type: string
+                severity:
+                  default: medium
+                  description: |-
+                    severity says how much a violation of this rule matters. The rule author
+                    sets it, and it is used only for reporting: it never affects admission. It
+                    is not the decision model's score, which says how likely a manifest is to
+                    comply with the rule.
+                  enum:
+                    - low
+                    - medium
+                    - high
+                  type: string
+                thresholdPercent:
+                  description: |-
+                    thresholdPercent overrides, for this rule, the score a manifest needs from
+                    the decision model to be admitted without asking the LLM: 85 means 0.85.
+                    Raising it sends more manifests to the LLM. By default the threshold set
+                    with the decision model applies. Scores of different models aren't
+                    comparable, so review it when the model changes.
+                  format: int32
+                  maximum: 100
+                  minimum: 1
+                  type: integer
+              required:
+                - match
+                - rule
+              type: object
+              x-kubernetes-validations:
+                - message: 'onJudgeFailure: Block can''t be combined with the API group "*", because it could then block what the cluster needs to recover; name the groups'
+                  rule: self.onJudgeFailure != 'Block' || !self.match.apiGroups.exists(g, g == '*')
+            status:
+              description: status is written by dot-policy
+              properties:
+                conditions:
+                  description: |-
+                    conditions has the condition Audited. It is false, with a reason, when
+                    something the rule covers wasn't judged, and unknown when no audit has finished
+                    since the rule changed or the last one didn't finish. Rules in Enforce mode also
+                    have the condition Enforced, which says whether violations are rejected at
+                    admission, and if not, why.
+                  items:
+                    description: Condition contains details for one aspect of the current state of this API Resource.
+                    properties:
+                      lastTransitionTime:
+                        description: |-
+                          lastTransitionTime is the last time the condition transitioned from one status to another.
+                          This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                        format: date-time
+                        type: string
+                      message:
+                        description: |-
+                          message is a human readable message indicating details about the transition.
+                          This may be an empty string.
+                        maxLength: 32768
+                        type: string
+                      observedGeneration:
+                        description: |-
+                          observedGeneration represents the .metadata.generation that the condition was set based upon.
+                          For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                          with respect to the current state of the instance.
+                        format: int64
+                        minimum: 0
+                        type: integer
+                      reason:
+                        description: |-
+                          reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                          Producers of specific condition types may define expected values and meanings for this field,
+                          and whether the values are considered a guaranteed API.
+                          The value should be a CamelCase string.
+                          This field may not be empty.
+                        maxLength: 1024
+                        minLength: 1
+                        pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                        type: string
+                      status:
+                        description: status of the condition, one of True, False, Unknown.
+                        enum:
+                          - "True"
+                          - "False"
+                          - Unknown
+                        type: string
+                      type:
+                        description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                        maxLength: 316
+                        pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                        type: string
+                    required:
+                      - lastTransitionTime
+                      - message
+                      - reason
+                      - status
+                      - type
+                    type: object
+                  type: array
+                  x-kubernetes-list-map-keys:
+                    - type
+                  x-kubernetes-list-type: map
+                covered:
+                  description: covered counts the resources that the rule covers and audit could read.
+                  format: int32
+                  type: integer
+                exempted:
+                  description: |-
+                    exempted counts the resources that an Exemption exempts from the rule. covered
+                    includes them.
+                  format: int32
+                  type: integer
+                lastAdmittedUnjudged:
+                  description: |-
+                    lastAdmittedUnjudged is when a resource was last admitted without an answer from
+                    the judges. An audit follows soon.
+                  format: date-time
+                  type: string
+                lastAuditStarted:
+                  description: |-
+                    lastAuditStarted is when an audit last started. If it is later than
+                    lastAuditTime, that audit is still running or never finished.
+                  format: date-time
+                  type: string
+                lastAuditTime:
+                  description: lastAuditTime is when the last audit finished.
+                  format: date-time
+                  type: string
+                notJudged:
+                  description: |-
+                    notJudged counts the resources that couldn't be judged, because a judge
+                    failed or they are too big, for example. They are not known to comply.
+                  format: int32
+                  type: integer
+                observedGeneration:
+                  description: observedGeneration is the generation of the rule that was audited last.
+                  format: int64
+                  type: integer
+                pending:
+                  description: |-
+                    pending counts the resources that are new or changed and still have to be
+                    judged. violations can include some of them, with an older judgment.
+                  format: int32
+                  type: integer
+                unreadableKinds:
+                  description: |-
+                    unreadableKinds lists kinds the rule covers that audit couldn't read, or that
+                    it names although they are never audited, with the reason. The list ends after 50 of them.
+                  items:
+                    type: string
+                  maxItems: 51
+                  type: array
+                  x-kubernetes-list-type: atomic
+                violations:
+                  description: violations counts the resources that violate the rule.
+                  format: int32
+                  type: integer
+              type: object
+          required:
+            - spec
+          type: object
+      served: true
+      storage: true
+      subresources:
+        status: {}

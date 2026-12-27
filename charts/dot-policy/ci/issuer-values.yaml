@@ -1,0 +1,6 @@
+# An existing issuer, and a network policy without peers.
+certManager:
+  enabled: true
+  issuerRef: {name: my-issuer, kind: ClusterIssuer, group: cert-manager.io}
+networkPolicy: {enabled: true, metricsFrom: []}
+image: {digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}

@@ -1,0 +1,16 @@
+apiVersion: v2
+name: dot-policy
+description: Kubernetes policies written in plain English, judged by a classifier and an LLM.
+type: application
+# The lowest version that CI publishes next. It normally counts up by itself from what is
+# published (hack/release.sh), so change this only to jump ahead, for example to 1.0.0.
+version: 0.1.0
+# CI sets this to the version of the chart, which is also the tag of the image.
+appVersion: 0.1.0
+# The webhook needs match conditions.
+kubeVersion: ">=1.30.0-0"
+home: https://github.com/vfarcic/dot-policy
+sources:
+  - https://github.com/vfarcic/dot-policy
+# CI adds the digest of the image and the commit here.
+annotations: {}
