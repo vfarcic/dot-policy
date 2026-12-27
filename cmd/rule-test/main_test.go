@@ -52,6 +52,8 @@ const (
 	bad       = "data: {note: VIOLATES-A}\n"
 
 	noExamples = "there are no examples in the folder"
+	crdFile    = "crds/x.yaml"
+	redefines  = "Deployment.apps is built into Kubernetes"
 )
 
 func rule(name string) string {
@@ -348,7 +350,10 @@ func jsonMap(note string) string {
 }
 
 func TestWarnings(t *testing.T) {
-	const noReject = "has no example in reject, so nothing shows that it rejects anything"
+	const (
+		noReject = "has no example in reject, so nothing shows that it rejects anything"
+		noAdmit  = "has no example in admit, so nothing shows that it admits anything"
+	)
 	for name, tt := range map[string]struct {
 		files files
 		rules []string
@@ -358,10 +363,14 @@ func TestWarnings(t *testing.T) {
 		"untested rule": {files{badFile: "", badForA: configMap + bad,
 			ruleB: strings.ReplaceAll(rule("b"), `"", `, "")}, []string{ruleA, ruleB},
 			[]problem{{Rule: "b", Message: "no example tests the rule b"}}},
-		"only admit": {files{badFile: ""}, []string{ruleA}, []problem{{Rule: "a", Message: "the rule a " + noReject}}},
+		"only admit":  {files{badFile: ""}, []string{ruleA}, []problem{{Rule: "a", Message: "the rule a " + noReject}}},
+		"only reject": {files{goodFile: ""}, []string{ruleA}, []problem{{Rule: "a", Message: "the rule a " + noAdmit}}},
 		// b covers a's example, which doesn't test it.
 		"example of another rule": {files{badFile: "", badForA: configMap + bad, ruleB: rule("b")},
 			[]string{ruleA, ruleB}, []problem{{Rule: "b", Message: "the rule b " + noReject}}},
+		"only reject for another rule": {files{badFile: "", goodFile: "", badForA: configMap + bad, ruleB: rule("b")},
+			[]string{ruleA, ruleB}, []problem{{Rule: "a", Message: "the rule a " + noAdmit},
+				{Rule: "b", Message: "the rule b " + noAdmit}, {Rule: "b", Message: "the rule b " + noReject}}},
 		"other extension": {files{badFile: "", "examples/reject/bad.yaml.txt": configMap + bad}, []string{ruleA}, []problem{
 			{File: "reject/bad.yaml.txt", Message: "it looks like a manifest, but it is ignored: " +
 				"only .yaml, .yml and .json files are examples"},
@@ -397,6 +406,59 @@ func TestWarnings(t *testing.T) {
 				t.Errorf("-fail-on-warnings: exit code %d, %d requests\n%s", code, len(j.bodies), stdout)
 			}
 		})
+	}
+}
+
+// TestIgnoredCRDs checks that files and folders that aren't read don't go unnoticed.
+func TestIgnoredCRDs(t *testing.T) {
+	newJudges(t)
+	crds := with(files{"crds/x.yaml.txt": definition, "crds/more/x.yaml": definition, "crds/README.md": "x"})
+	code, stdout, _ := execute(t, crds, crdFlag, "crds", jsonFlag, ruleA)
+	const message = "it is ignored: CRDs are read only from .yaml, .yml and .json files directly in the -crds folder"
+	want := []problem{{File: "crds/more", Message: message}, {File: "crds/x.yaml.txt", Message: message}}
+	if r := decode(t, stdout); code != exitPassed || !reflect.DeepEqual(r.Warnings, want) {
+		t.Errorf("exit code %d\n%s", code, stdout)
+	}
+	if code, stdout, _ = execute(t, crds, crdFlag, "crds", "-fail-on-warnings", ruleA); code != exitIncomplete {
+		t.Errorf("-fail-on-warnings: exit code %d\n%s", code, stdout)
+	}
+}
+
+// TestLongLastLines checks files that end with a line that fills the buffers they
+// are read with, and without a line break. Such a line once disappeared.
+func TestLongLastLines(t *testing.T) {
+	pad := func(before, after string, size int) string {
+		return before + strings.Repeat("x", size-len(before)-len(after)) + after
+	}
+	for _, size := range []int{4096, 8192} {
+		example := pad(strings.TrimSuffix(jsonMap("VIOLATES-A "), `"}}`), `"}}`, size)
+		ruleLine := pad(`{"apiVersion": "policy.devopstoolkit.ai/v1alpha1", "kind": "Rule", "metadata": {"name": "b"}, `+
+			`"spec": {"rule": "Text of b.", "match": {"apiGroups": [""]}}, "x": "`, `"}`, size)
+		crdLine := pad(`{"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition", "spec": `+
+			`{"group": "apps", "scope": "Cluster", "names": {"kind": "Deployment", "plural": "deployments"}}, `+
+			`"x": "`, `"}`, size)
+		usable := strings.Replace(definition, "SUBRESOURCES", "", 1)
+		for name, tt := range map[string]struct {
+			file, content string
+			code          int
+			want          string
+		}{
+			"example": {goodFile, configMap + "---\n" + example, exitFailed, "MISMATCH    admit/good.yaml (document 2)"},
+			"line of an example": {goodFile, configMap + pad("data: {note: VIOLATES-A ", "}", size), exitFailed,
+				"MISMATCH    admit/good.yaml"},
+			"rule":           {ruleA, rule("a") + "---\n" + ruleLine, exitIncomplete, "a.yaml: document 2: unknown fields"},
+			"line of a rule": {ruleA, rule("a") + pad("x: ", "", size), exitIncomplete, "a.yaml: document 1: unknown fields"},
+			"CRD":            {crdFile, usable + "---\n" + crdLine, exitIncomplete, redefines},
+			"line of a CRD":  {crdFile, usable + pad("kind: ", "", size), exitIncomplete, `key "kind" already set`},
+		} {
+			newJudges(t)
+			content := with(files{crdFile: usable})
+			content[tt.file] = tt.content
+			code, stdout, _ := execute(t, content, crdFlag, "crds", ruleA)
+			if code != tt.code || !strings.Contains(stdout, tt.want) {
+				t.Errorf("%s, %d bytes: exit code %d, want %q in\n%.2000s", name, size, code, tt.want, stdout)
+			}
+		}
 	}
 }
 
@@ -473,8 +535,8 @@ func TestBuiltInKinds(t *testing.T) {
 	}
 	redefined := strings.NewReplacer("example.com", "apps", "Namespaced", "Cluster", "Thing", "Deployment",
 		"things", "deployments", "SUBRESOURCES", "").Replace(definition)
-	code, stdout, _ := execute(t, with(files{"crds/x.yaml": redefined}), crdFlag, "crds", ruleA)
-	if code != exitIncomplete || !strings.Contains(stdout, "Deployment is built into Kubernetes") {
+	code, stdout, _ := execute(t, with(files{crdFile: redefined}), crdFlag, "crds", ruleA)
+	if code != exitIncomplete || !strings.Contains(stdout, redefines) {
 		t.Errorf("exit code %d\n%s", code, stdout)
 	}
 }
@@ -482,7 +544,8 @@ func TestBuiltInKinds(t *testing.T) {
 // TestOutputIsHarmless checks that text from files can't be a command for a CI
 // system or change how the output looks, and that JSON still has the data.
 func TestOutputIsHarmless(t *testing.T) {
-	const hostile = "x ##[error]a ##vso[b]\n::error::c \u202e\u0085\U000e0001\x1b[2J"
+	const hostile = "x ##[error]a ##vso[b]\n::error::c \u202e\u0085\U000e0001\x1b[2J" +
+		"\ufe0f\U000e0101\u3164\u2800"
 	r := &report{
 		Problems: []problem{{File: hostile, Message: hostile}},
 		Warnings: []problem{{File: hostile, Message: hostile}},
@@ -498,7 +561,8 @@ func TestOutputIsHarmless(t *testing.T) {
 			line = strings.TrimSuffix(line, "\n")
 			if strings.Contains(line, "##[") || strings.Contains(line, "##vso[") ||
 				strings.HasPrefix(strings.TrimSpace(line), "::") ||
-				strings.ContainsFunc(line, func(c rune) bool { return !unicode.IsPrint(c) }) {
+				strings.ContainsFunc(line, func(c rune) bool { return !unicode.IsPrint(c) }) ||
+				strings.ContainsAny(line, "\ufe0f\U000e0101\u3164\u2800") {
 				t.Errorf("%s: %q", format, line)
 			}
 		}
@@ -692,6 +756,9 @@ func TestSettings(t *testing.T) {
 
 func TestPrintable(t *testing.T) {
 	if got := printable("é a\n::error::\x1b[2J\u202e"); got != `é a\n::error::\x1b[2J\u202e` {
+		t.Errorf("got %s", got)
+	}
+	if got := printable("a\ufe0f\u3164\U000e0101ü"); got != `a\ufe0f\u3164\U000e0101ü` {
 		t.Errorf("got %s", got)
 	}
 	if got := printable("a ##[error]b ##vso[c] ## [d] [e]"); got != `a ##\x5berror]b ##vso\x5bc] ## [d] [e]` {

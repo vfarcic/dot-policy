@@ -19,6 +19,7 @@ package crd
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -97,6 +98,34 @@ func TestReadFiles(t *testing.T) {
 	}
 }
 
+func TestIgnoredFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "more"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("more", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"db.yaml": definition, "db.yaml.txt": "", "db": definition, "README.md": definition, "notes.txt": "x",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := ReadFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"db", "db.yaml.txt", "link", "more"}
+	for i, name := range want {
+		want[i] = filepath.Join(dir, name)
+	}
+	if !slices.Equal(files.Ignored, want) {
+		t.Errorf("ignored = %q, want %q", files.Ignored, want)
+	}
+}
+
 func TestKind(t *testing.T) {
 	const cache = "Cache"
 	const more = `
@@ -155,6 +184,9 @@ func TestReadFilesRejects(t *testing.T) {
 		"built-in kind": {"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n" +
 			"spec: {group: apps, scope: Cluster, names: {kind: Deployment, plural: deployments}, versions: [{name: v1}]}",
 			"is built into Kubernetes"},
+		"unknown version of a built-in kind": {"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n" +
+			"spec: {group: apps, scope: Cluster, names: {kind: Deployment, plural: deployments}, versions: [{name: v9}]}",
+			"Deployment.apps is built into Kubernetes"},
 	} {
 		if _, err := read(t, tt.content); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: err = %v, want %q", name, err, tt.want)

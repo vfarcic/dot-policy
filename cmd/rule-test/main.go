@@ -157,6 +157,11 @@ func test(ctx context.Context, o options) *report {
 		var err error
 		if definitions, err = crd.ReadFiles(o.crds); err != nil {
 			r.problem("", 0, "-crds: "+err.Error())
+		} else {
+			for _, ignored := range definitions.Ignored {
+				r.warnFile(ignored,
+					"it is ignored: CRDs are read only from .yaml, .yml and .json files directly in the -crds folder")
+			}
 		}
 	}
 	if len(r.Problems) > 0 {

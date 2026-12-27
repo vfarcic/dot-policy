@@ -106,4 +106,11 @@ func TestLookup(t *testing.T) {
 			t.Errorf("%s = %+v", gvk, got)
 		}
 	}
+	for kind, want := range map[schema.GroupKind]bool{
+		{Group: "batch", Kind: "Job"}: true, {Kind: "Pod"}: true, {Kind: "Job"}: false, {Group: "batch"}: false,
+	} {
+		if IsBuiltIn(kind) != want {
+			t.Errorf("IsBuiltIn(%s) = %v", kind, !want)
+		}
+	}
 }

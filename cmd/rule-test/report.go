@@ -323,15 +323,23 @@ func (e *exampleResult) text(line func(string, ...any)) {
 // the output never has text from files.
 var logCommand = regexp.MustCompile(`(##[A-Za-z]*)\[`)
 
+// visible reports whether a character can be seen. IsPrint accepts some that can't,
+// which could make two names look the same.
+func visible(c rune) bool {
+	const brailleBlank = '\u2800'
+	return unicode.IsPrint(c) && c != brailleBlank &&
+		!unicode.In(c, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
 // printable escapes what could change a terminal, start another line or be a command
 // for a CI system, because file names and manifests may come from someone else.
 func printable(text string) string {
 	var out strings.Builder
 	for _, c := range text {
-		if unicode.IsPrint(c) {
+		if visible(c) {
 			out.WriteRune(c)
 		} else {
-			quoted := strconv.QuoteRune(c)
+			quoted := strconv.QuoteRuneToASCII(c)
 			out.WriteString(quoted[1 : len(quoted)-1])
 		}
 	}
@@ -343,7 +351,7 @@ func printable(text string) string {
 func printableJSON(encoded string) string {
 	var out strings.Builder
 	for _, c := range encoded {
-		if unicode.IsPrint(c) || c == '\n' { // the encoder escapes those in strings
+		if visible(c) || c == '\n' { // the encoder escapes those in strings
 			out.WriteRune(c)
 			continue
 		}

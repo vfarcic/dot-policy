@@ -23,6 +23,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/fstest"
 )
 
 func TestReadFile(t *testing.T) {
@@ -73,6 +74,42 @@ func TestReadFile(t *testing.T) {
 	}
 }
 
+// TestLongLastLine checks lines that fill the reader's buffer at the end of a file.
+func TestLongLastLine(t *testing.T) {
+	for _, size := range []int{4095, 4096, 4097, 8192} {
+		for _, end := range []string{"", "\n", "\r\n"} {
+			line := func(before, after string) (string, string) {
+				text := strings.Repeat("x", size-len(before)-len(after))
+				return before + text + after, text
+			}
+			document, text := line(`{"b": "`, `"}`)
+			value, valueText := line("b: ", "")
+			for content, want := range map[string][]map[string]any{
+				"a: 1\n---\n" + document + end: {{"a": int64(1)}, {"b": text}},
+				document + end:                 {{"b": text}},
+				"a: 1\n" + value + end:         {{"a": int64(1), "b": valueText}},
+			} {
+				got, err := ReadFS(fstest.MapFS{"f": {Data: []byte(content)}}, "f")
+				if err != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("%d bytes and %q: got %d documents, %v", size, end, len(got), err)
+				}
+			}
+		}
+	}
+	// What is there already doesn't change.
+	got, err := ReadFS(fstest.MapFS{"f": {Data: []byte("a: |+\n  x\n\n")}}, "f")
+	if err != nil || !reflect.DeepEqual(got, []map[string]any{{"a": "x\n\n"}}) {
+		t.Errorf("got %q, %v", got, err)
+	}
+}
+
+func TestErrorsDoNotQuoteSeparators(t *testing.T) {
+	_, err := ReadFS(fstest.MapFS{"f": {Data: []byte("a: 1\n--- {password: hunter2}\n")}}, "f")
+	if want := "document 1: a line that starts with --- can hold only a comment after it"; err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %s", err, want)
+	}
+}
+
 func TestReadFileLimits(t *testing.T) {
 	dir := t.TempDir()
 	pipe := filepath.Join(dir, "pipe.yaml")
@@ -108,6 +145,8 @@ func TestLooksLikeManifest(t *testing.T) {
 		"x.json.bak":    {"", true},
 		"x.txt":         {manifest, true},
 		"x":             {`{"apiVersion": "v1", "kind": "Pod"}`, true},
+		"mark.txt":      {"\ufeffapiVersion: v1\nkind: Pod\n", true},
+		"indented.txt":  {"  apiVersion: v1\n  kind: Pod\n", true},
 		"README.md":     {manifest, false},
 		"notes.txt":     {"The apiVersion: and the kind: matter.", false},
 		"x.jsonnet":     {"{}", false},

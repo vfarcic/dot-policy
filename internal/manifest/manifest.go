@@ -52,8 +52,8 @@ func IsFile(path string) bool {
 var (
 	// Such as x.yaml.txt and x.yml~.
 	manifestName = regexp.MustCompile(`(?i)\.(yaml|yml|json)([^a-z0-9]|$)`)
-	apiVersion   = regexp.MustCompile(`(?m)^apiVersion[ \t]*:|"apiVersion"[ \t\r\n]*:`)
-	kind         = regexp.MustCompile(`(?m)^kind[ \t]*:|"kind"[ \t\r\n]*:`)
+	apiVersion   = regexp.MustCompile(`(?m)^[ \t\x{FEFF}]*apiVersion[ \t]*:|"apiVersion"[ \t\r\n]*:`)
+	kind         = regexp.MustCompile(`(?m)^[ \t\x{FEFF}]*kind[ \t]*:|"kind"[ \t\r\n]*:`)
 )
 
 // LooksLikeManifest reports whether a file that isn't one by its extension was
@@ -88,12 +88,21 @@ func ReadFS(fsys fs.FS, name string) ([]map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Without a line break at the end, YAMLReader drops the last line if its length is
+	// a multiple of the buffer's.
+	if !bytes.HasSuffix(data, []byte("\n")) {
+		data = append(data, '\n')
+	}
 	var documents []map[string]any
 	reader := utilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(data)))
 	for {
 		text, err := reader.Read()
 		if errors.Is(err, io.EOF) {
 			return documents, nil
+		}
+		if errors.As(err, &utilyaml.YAMLSyntaxError{}) {
+			// The original quotes the line, which can hold a secret.
+			err = errors.New("a line that starts with --- can hold only a comment after it")
 		}
 		var converted []byte
 		if err == nil {

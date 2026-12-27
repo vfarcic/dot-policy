@@ -112,17 +112,19 @@ databases-stay-internal/
 
 - A file can hold several manifests, separated by lines with `---`, also in JSON. Anything else that follows a manifest, such as a second JSON object or a document after `...`, is an error. `admit` can have subfolders.
 - Only `.yaml`, `.yml` and `.json` files are used, in any capitals. Others are ignored, with a warning if they look like manifests (`bad.yaml.txt`).
-- Files can have up to 8 MiB and must be regular files. Links to files work only within the folder with the examples; links to folders don't work.
+- Files can have up to 8 MiB and must be regular files. Links to files work only within the folder with the examples; links to folders don't work. Rule files and CRDs can be links to anywhere, but the target has to be a valid Rule or CRD.
 - **With several rules**, put each `reject` example in a folder named after the rule it violates: `reject/<rule name>/*.yaml`. That rule has to reject it. Whether others reject it too is shown but doesn't matter.
 - The judges see neither paths nor comments, so those can say what an example is about. They do see everything else: a resource named `bad-db` gives the answer away.
-- Custom resources need their CRD: pass the folder that holds the CRD files with `-crds`. Kinds built into Kubernetes are known, and a CRD can't redefine them.
+- Custom resources need their CRD: pass the folder that holds the CRD files with `-crds`. Its subfolders aren't read. Kinds built into Kubernetes are known, and a CRD can't redefine them.
 
 Nothing is judged until every file is right. Rules are validated as the API server would, and unknown fields are errors. An example that no rule covers is an error too, because it would test nothing.
 
 These cause only warnings, which don't change the exit code:
 
 - a rule without a `reject` example of its own: nothing shows that it rejects anything, even if it covers another rule's examples
+- a rule that covers no `admit` example: a rule that rejects everything would pass
 - a folder without examples, and ignored files that look like manifests
+- subfolders of the `-crds` folder, which are ignored too
 
 With `-fail-on-warnings` they are treated like mistakes in files: nothing is judged, and the exit code is `2`. Use it in CI.
 
@@ -187,8 +189,9 @@ jobs:
         run: rule-test -fail-on-warnings -examples policies/examples policies/*.yaml
 ```
 
-- **Don't use `pull_request_target`** to test pull requests from people you don't trust. GitHub doesn't give secrets to pull requests from forks, so the test ends with code 2 there. `pull_request_target` with a checkout of the fork's code would give the keys to a job that handles hostile files, and let strangers spend your money. Run the test after a review instead, for example in an environment that needs an approval.
+- **Don't use `pull_request_target`** to test pull requests from people you don't trust. GitHub doesn't give secrets to pull requests from forks, so the test ends with code 2 there. `pull_request_target` with a checkout of the fork's code would give the keys to a job that handles hostile files, and let strangers spend your money. Instead, a maintainer reviews the change, including any change to the workflow, pushes it to a branch in the repository and opens a pull request from there.
 - **Anyone who can push a branch to the repository can read the keys**, by editing the workflow. Use keys with a spending limit, or keep them in an environment that needs an approval.
+- **Keep all rules where the workflow finds them.** `policies/*.yaml` doesn't include `.yml` files or subfolders, and nothing says that a rule there was never tested.
 - Explanations can quote the examples, so don't put real secrets in them.
 - Control characters, invisible characters and the start of log commands (`##[error]`) are escaped in the output. The JSON still decodes to the original text, so escape it again before you print a decoded value to a log.
 

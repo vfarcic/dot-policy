@@ -36,13 +36,17 @@ var errNotCRD = errors.New("not a CustomResourceDefinition")
 
 // Files holds what CRDs read from files define.
 type Files struct {
+	// Ignored are the paths of subfolders, and of files that look like manifests but
+	// have another extension.
+	Ignored []string
+
 	// defined has "kind" or "plural", the name and the group of what was read.
 	defined map[[3]string]bool
 	schemas map[schema.GroupVersionKind]*apiextensionsv1.JSONSchemaProps
 	kinds   map[schema.GroupVersionKind]kinds.Kind
 }
 
-// ReadFiles reads every .yaml, .yml and .json file in dir. They must hold nothing
+// ReadFiles reads every .yaml, .yml and .json file in dir, but not in subfolders. They must hold nothing
 // but CustomResourceDefinitions, each of them only once and none for a kind that is
 // built into Kubernetes.
 func ReadFiles(dir string) (*Files, error) {
@@ -56,10 +60,14 @@ func ReadFiles(dir string) (*Files, error) {
 		kinds:   map[schema.GroupVersionKind]kinds.Kind{},
 	}
 	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
 		if !manifest.IsFile(entry.Name()) {
+			info, err := os.Stat(path) // not entry, which doesn't follow links
+			if err == nil && info.IsDir() || manifest.LooksLikeManifest(os.DirFS(dir), entry.Name()) {
+				files.Ignored = append(files.Ignored, path)
+			}
 			continue
 		}
-		path := filepath.Join(dir, entry.Name())
 		if err := files.read(path); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
@@ -107,11 +115,12 @@ func (f *Files) add(definition apiextensionsv1.CustomResourceDefinitionSpec) err
 		}
 		f.defined[key] = true
 	}
+	kind := schema.GroupKind{Group: definition.Group, Kind: definition.Names.Kind}
+	if kinds.IsBuiltIn(kind) { // in any version: the API server wouldn't accept another one either
+		return fmt.Errorf("%s is built into Kubernetes", kind)
+	}
 	for _, version := range definition.Versions {
-		gvk := schema.GroupVersionKind{Group: definition.Group, Version: version.Name, Kind: definition.Names.Kind}
-		if _, ok := kinds.BuiltIn(gvk); ok {
-			return fmt.Errorf("%s is built into Kubernetes", gvk)
-		}
+		gvk := kind.WithVersion(version.Name)
 		if version.Served {
 			f.kinds[gvk] = kinds.Kind{
 				Resource:   definition.Names.Plural,

@@ -134,11 +134,17 @@ func (l *loader) checkRules() {
 		covers := func(e example) bool {
 			return slices.ContainsFunc(e.rules, func(r judge.Rule) bool { return r.Name == rule.Name })
 		}
+		admits := func(e example) bool { return e.Expected == admit && covers(e) }
 		rejects := func(e example) bool { return e.Rule == rule.Name }
-		switch {
-		case !slices.ContainsFunc(l.examples, covers):
+		if !slices.ContainsFunc(l.examples, covers) {
 			l.report.warnRule(rule.Name, "no example tests the rule "+rule.Name)
-		case !slices.ContainsFunc(l.examples, rejects):
+			continue
+		}
+		if !slices.ContainsFunc(l.examples, admits) {
+			l.report.warnRule(rule.Name, fmt.Sprintf(
+				"the rule %s has no example in %s, so nothing shows that it admits anything", rule.Name, admit))
+		}
+		if !slices.ContainsFunc(l.examples, rejects) {
 			l.report.warnRule(rule.Name, fmt.Sprintf(
 				"the rule %s has no example in %s, so nothing shows that it rejects anything", rule.Name, reject))
 		}
