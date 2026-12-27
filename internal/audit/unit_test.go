@@ -167,57 +167,120 @@ func TestRetryDelay(t *testing.T) {
 	}
 }
 
-// TestBreakerNeedsTheSameJudge checks that answers of the decision model don't hide
-// that the LLM is down.
-func TestBreakerNeedsTheSameJudge(t *testing.T) {
-	b := &breaker{interval: time.Hour, failures: map[judge.Component]int{}}
-	now := time.Now()
-	passed := []judge.Verdict{{Outcome: judge.Passed, Scored: true}}
-	failed := []judge.Verdict{{Outcome: judge.CouldNotJudge, Scored: true, Failure: judge.Failure{
+var (
+	passedVerdicts   = []judge.Verdict{{Outcome: judge.Passed, Scored: true}}
+	violatedVerdicts = []judge.Verdict{{Outcome: judge.Violated, Scored: true}}
+	timedOutVerdicts = []judge.Verdict{{Outcome: judge.CouldNotJudge, Scored: true, Failure: judge.Failure{
 		Component: judge.ComponentLLM, Reason: judge.ReasonTimeout, Message: "m",
 	}}}
-	for i := range maxFailures {
-		if b.open(now) != "" {
-			t.Fatalf("open after %d failures", i)
+)
+
+// TestBreakerInOneNamespace checks that answers of the decision model don't hide that
+// the LLM fails, and that failures in one namespace pause only that one.
+func TestBreakerInOneNamespace(t *testing.T) {
+	b, now := newBreaker(time.Hour), time.Now()
+	paused := func(namespace string) time.Duration {
+		until, message := b.openFor(namespace, now)
+		if message == "" {
+			return 0
 		}
-		b.observe(passed, now)
-		b.observe(failed, now)
+		return until.Sub(now)
 	}
-	if message := b.open(now); !strings.Contains(message, "LLM") {
+	fail := func(want time.Duration) {
+		t.Helper()
+		for i := range maxFailures {
+			if paused("a") != 0 {
+				t.Fatalf("paused after %d failures", i)
+			}
+			b.observe("a", passedVerdicts, now)
+			b.observe("a", timedOutVerdicts, now)
+		}
+		b.observe("a", timedOutVerdicts, now) // it was asked before the pause
+		if got := paused("a"); got != want {
+			t.Errorf("paused for %s, want %s", got, want)
+		}
+		if b.open(now) != "" || paused("b") != 0 {
+			t.Error("other namespaces are paused")
+		}
+	}
+	fail(minBackoff)
+	now = now.Add(minBackoff)
+	fail(2 * minBackoff)
+	now = now.Add(2 * minBackoff)
+	b.observe("a", violatedVerdicts, now)
+	fail(minBackoff)
+	if _, message := b.openFor("a", now); !strings.Contains(message, "LLM") {
 		t.Errorf("message = %q", message)
 	}
-	b.observe(failed, now) // it was asked before the pause
-	now = now.Add(minBackoff)
-	for i := range maxFailures {
-		if b.open(now) != "" {
-			t.Fatalf("open after %d failures after the pause", i)
+	b.forget(now.Add(day))
+	if len(b.judges[judge.ComponentLLM].namespaces) != 1 {
+		t.Error("the namespace is forgotten too early")
+	}
+	b.forget(now.Add(day + time.Second))
+	if o := b.judges[judge.ComponentLLM]; len(o.namespaces) != 0 || len(o.inRow) != 0 || o.fresh != 0 {
+		t.Errorf("the namespace isn't forgotten: %+v", o)
+	}
+}
+
+// TestBreakerOutage counts the requests to an LLM that is down, in clusters with
+// different numbers of namespaces, over several pauses.
+func TestBreakerOutage(t *testing.T) {
+	for _, namespaces := range []int{1, 4, 5, 19, 20, 500} {
+		b, now := newBreaker(time.Hour), time.Now()
+		for round := range 10 {
+			calls := 0
+			for range 100 {
+				for i := range namespaces {
+					name := fmt.Sprint(i)
+					if _, held := b.openFor(name, now); held != "" || b.open(now) != "" {
+						continue
+					}
+					calls++
+					b.observe(name, passedVerdicts, now)
+					b.observe(name, timedOutVerdicts, now)
+				}
+			}
+			if limit := (maxFreshNamespaces - 1) * maxFailures; calls > limit {
+				t.Errorf("%d namespaces, round %d: %d requests, want at most %d", namespaces, round, calls, limit)
+			}
+			now = now.Add(time.Hour)
 		}
-		b.observe(failed, now)
+		b.observe("0", violatedVerdicts, now)
+		if namespaces >= maxFreshNamespaces && len(b.judges) != 0 {
+			t.Errorf("%d namespaces: not forgotten after an answer", namespaces)
+		}
 	}
-	if got := b.pause(now); got != 2*minBackoff {
-		t.Errorf("second pause = %s", got)
-	}
-	now = now.Add(2 * minBackoff)
-	b.observe([]judge.Verdict{{Outcome: judge.Violated, Scored: true}}, now)
-	for range maxFailures {
-		b.observe(failed, now)
-	}
-	if got := b.pause(now); got != minBackoff {
-		t.Errorf("pause after an answer = %s", got)
+}
+
+// TestBreakerWithBadNamespaces checks that namespaces in which the LLM never answers
+// don't pause the others again and again.
+func TestBreakerWithBadNamespaces(t *testing.T) {
+	b, now := newBreaker(time.Hour), time.Now()
+	for round := range 10 {
+		for i := range maxNamespaces - 1 {
+			for range 10 {
+				b.observe(fmt.Sprint("bad-", i), timedOutVerdicts, now)
+			}
+		}
+		// Every general pause knows five of them better.
+		if message := b.open(now); round > maxNamespaces/maxFreshNamespaces && message != "" {
+			t.Errorf("round %d: %s", round, message)
+		}
+		now = now.Add(time.Hour)
 	}
 }
 
 // TestBreakerIgnoresTheEngine checks that a busy engine doesn't look like a judge that is
 // down. No answer would ever say that it works again.
 func TestBreakerIgnoresTheEngine(t *testing.T) {
-	b := &breaker{interval: time.Hour, failures: map[judge.Component]int{}}
+	b := newBreaker(time.Hour)
 	for range 10 * maxFailures {
-		b.observe([]judge.Verdict{{Outcome: judge.CouldNotJudge, Failure: judge.Failure{
+		b.observe("ns", []judge.Verdict{{Outcome: judge.CouldNotJudge, Failure: judge.Failure{
 			Component: judge.ComponentEngine, Reason: judge.ReasonTimeout,
 		}}}, time.Now())
 	}
-	if message := b.open(time.Now()); message != "" {
-		t.Error(message)
+	if len(b.judges) != 0 {
+		t.Errorf("judges = %+v", b.judges)
 	}
 }
 
@@ -401,6 +464,44 @@ func TestDailyLimit(t *testing.T) {
 	}
 	if got := take(50, 70, now.Add(day)); got != 50 {
 		t.Errorf("granted %d the day after", got)
+	}
+}
+
+// TestShares lets a busy namespace take what it can, every hour, and checks what is left
+// for others and that the whole limit can be used in a day.
+func TestShares(t *testing.T) {
+	const limit = 5000
+	var s shares
+	start := time.Now()
+	u := usage{Since: start}
+	take := func(namespace string, most int, now time.Time) (taken int) {
+		for taken < most && u.Judgments < limit && s.allows(namespace, u, u.Judgments, limit, now) {
+			s.count(namespace, u)
+			u.Judgments++
+			taken++
+		}
+		return taken
+	}
+	for hour := range 24 {
+		now := start.Add(time.Duration(hour) * time.Hour)
+		take("busy", 1000, now)
+		take("busy too", 1000, now)
+		if quiet := fmt.Sprint("quiet-", hour); take(quiet, 10, now) != 10 {
+			t.Errorf("hour %d: a quiet namespace gets nothing after %d judgments", hour, u.Judgments)
+		}
+	}
+	take("busy", limit, start.Add(day-time.Minute))
+	if u.Judgments < limit-10 {
+		t.Errorf("only %d judgments could be used", u.Judgments)
+	}
+	u = usage{Since: start.Add(day)}
+	if got := take("busy", limit, u.Since); got != limit/2 {
+		t.Errorf("%d judgments the next day", got)
+	}
+	for _, limit := range []int{1, 2, 3} {
+		if s := (&shares{}); !s.allows("a", u, 0, limit, u.Since) {
+			t.Errorf("with a limit of %d nothing is judged", limit)
+		}
 	}
 }
 

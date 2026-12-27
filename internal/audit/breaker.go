@@ -25,9 +25,15 @@ import (
 )
 
 const (
-	// maxFailures in a row stop an audit from asking the judges.
+	// maxFailures in one namespace, without an answer in between, pause that namespace.
 	maxFailures = 5
-	// minBackoff is the pause after that. It doubles until a judge answers again.
+	// maxFreshNamespaces with failures, without an answer in between, mean that a judge
+	// is down. Namespaces that had failures before the last pause aren't fresh: a few
+	// manifests that never get an answer would otherwise pause everything again and
+	// again. Without fresh ones, maxNamespaces are needed.
+	maxFreshNamespaces = 5
+	maxNamespaces      = 20
+	// minBackoff is the first pause. It doubles until a judge answers again.
 	minBackoff = time.Minute
 	// maxRetryDelay limits how long audit waits before it asks again about a
 	// manifest that may be the reason why there was no answer.
@@ -35,15 +41,58 @@ const (
 )
 
 // breaker stops asking judges that keep failing.
+//
+// A manifest can be why a judge fails, and one namespace can have many of those. Failures
+// in one namespace therefore pause only that namespace. A judge counts as down, which
+// pauses everything, when it fails in several namespaces without an answer in between.
 type breaker struct {
 	interval time.Duration // the longest pause
 
-	mu       sync.Mutex
-	failures map[judge.Component]int // in a row
-	tripped  judge.Component         // the judge that has to answer before it closes
-	trips    int                     // in a row
-	retryAt  time.Time
-	message  string
+	mu     sync.Mutex
+	judges map[judge.Component]*outage
+	pause
+}
+
+// pause is a time in which no judge is asked. It doubles until a judge answers.
+type pause struct {
+	trips   int // in a row
+	retryAt time.Time
+	message string
+}
+
+func (p *pause) begin(now time.Time, longest time.Duration, component judge.Component, failure judge.Failure) {
+	length := min(longest, minBackoff<<min(p.trips, 20))
+	p.trips++
+	p.retryAt = now.Add(length)
+	p.message = fmt.Sprintf("the judges are not asked before %s, because the %s keeps failing (%s: %s)",
+		p.retryAt.UTC().Format(time.RFC3339), component, failure.Reason, failure.Message)
+}
+
+// outage is what is known about the failures of one judge.
+type outage struct {
+	// namespaces have failures since the judge last answered about something in them.
+	namespaces map[string]*trouble
+	// down says that the judge paused everything and hasn't answered since.
+	down bool
+	// inRow are the namespaces with failures since the judge last answered at all, or
+	// since the last general pause. The value says whether they were fresh, that is
+	// without failures before that pause, and fresh counts those.
+	inRow map[string]bool
+	fresh int
+}
+
+// trouble is about one namespace.
+type trouble struct {
+	pause
+	failures int // since the last pause
+	// known says that the namespace was already part of a pause. Its failures then
+	// say little about whether the judge is down.
+	known bool
+	last  time.Time
+}
+
+func newBreaker(interval time.Duration) *breaker {
+	return &breaker{interval: interval, judges: map[judge.Component]*outage{}}
 }
 
 // open returns why no judge may be asked now, or an empty string.
@@ -56,8 +105,20 @@ func (b *breaker) open(now time.Time) string {
 	return ""
 }
 
+// openFor is open for one namespace, and says until when. It ignores a general pause.
+func (b *breaker) openFor(namespace string, now time.Time) (until time.Time, message string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, o := range b.judges {
+		if t := o.namespaces[namespace]; t != nil && now.Before(t.retryAt) && t.retryAt.After(until) {
+			until, message = t.retryAt, t.message
+		}
+	}
+	return until, message
+}
+
 // observe learns from the verdicts of a judgment.
-func (b *breaker) observe(verdicts []judge.Verdict, now time.Time) {
+func (b *breaker) observe(namespace string, verdicts []judge.Verdict, now time.Time) {
 	answered := map[judge.Component]bool{}
 	failed := map[judge.Component]judge.Failure{}
 	for _, v := range verdicts {
@@ -74,32 +135,88 @@ func (b *breaker) observe(verdicts []judge.Verdict, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for component := range answered {
-		b.failures[component] = 0
-		if b.tripped == component {
-			b.tripped, b.trips = "", 0
-		}
+		b.answered(component, namespace)
 	}
 	for component, failure := range failed {
-		if now.Before(b.retryAt) {
-			continue // it was asked before the pause began
-		}
-		// Also after a pause, one failure isn't enough: it could be the manifest's fault.
-		if b.failures[component]++; b.failures[component] < maxFailures {
-			continue
-		}
-		pause := min(b.interval, minBackoff<<min(b.trips, 20))
-		b.trips++
-		b.tripped, b.retryAt, b.failures[component] = component, now.Add(pause), 0
-		b.message = fmt.Sprintf("the judges are not asked before %s, because the %s keeps failing (%s: %s)",
-			b.retryAt.UTC().Format(time.RFC3339), component, failure.Reason, failure.Message)
+		b.failed(component, namespace, failure, now)
 	}
 }
 
-// pause returns how long no judge may be asked.
-func (b *breaker) pause(now time.Time) time.Duration {
+func (b *breaker) answered(component judge.Component, namespace string) {
+	o := b.judges[component]
+	if o == nil {
+		return
+	}
+	if o.down {
+		b.trips = 0
+		delete(b.judges, component) // what failed meanwhile says nothing about a namespace
+		return
+	}
+	delete(o.namespaces, namespace)
+	o.inRow, o.fresh = map[string]bool{}, 0
+}
+
+func (b *breaker) failed(component judge.Component, namespace string, failure judge.Failure, now time.Time) {
+	o := b.judges[component]
+	if o == nil {
+		o = &outage{namespaces: map[string]*trouble{}, inRow: map[string]bool{}}
+		b.judges[component] = o
+	}
+	t := o.namespaces[namespace]
+	if t == nil {
+		t = &trouble{}
+		o.namespaces[namespace] = t
+	}
+	if now.Before(b.retryAt) || now.Before(t.retryAt) {
+		return // it was asked before the pause began
+	}
+	t.last = now
+	if _, counted := o.inRow[namespace]; !counted {
+		o.inRow[namespace] = !t.known
+		if !t.known {
+			o.fresh++
+		}
+	}
+	if o.fresh >= maxFreshNamespaces || len(o.inRow) >= maxNamespaces {
+		b.begin(now, b.interval, component, failure)
+		o.down = true
+		for name := range o.inRow {
+			o.namespaces[name].known, o.namespaces[name].failures = true, 0
+		}
+		o.inRow, o.fresh = map[string]bool{}, 0
+		return
+	}
+	// One failure isn't enough, because it could be the manifest's fault. While the judge
+	// seems to be down, it is, or else a long outage would cost many requests.
+	if t.failures++; t.failures >= maxFailures || o.down {
+		t.begin(now, b.interval, component, failure)
+		t.known, t.failures = true, 0
+	}
+}
+
+// remaining returns how long no judge may be asked about anything.
+func (b *breaker) remaining(now time.Time) time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return max(0, b.retryAt.Sub(now))
+}
+
+// forget drops namespaces without failures for a long time, so that those that were
+// deleted don't stay in memory.
+func (b *breaker) forget(now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, o := range b.judges {
+		for name, t := range o.namespaces {
+			if now.Sub(t.last) > max(day, 2*b.interval) {
+				delete(o.namespaces, name)
+				if o.inRow[name] {
+					o.fresh--
+				}
+				delete(o.inRow, name)
+			}
+		}
+	}
 }
 
 // isModel is false for the engine and for CRD schemas. A pause wouldn't help them, and no

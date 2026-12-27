@@ -80,7 +80,7 @@ var everythingRequest = reconcile.Request{Name: "audit"}
 // or an exemption changed. While the
 // judges keep failing, there is no point in asking them again before the pause ends.
 func (a *Auditor) followUp() time.Duration {
-	return max(followUpTime, a.breaker.pause(a.now())+time.Second)
+	return max(followUpTime, a.breaker.remaining(a.now())+time.Second)
 }
 
 func admittedUnjudged(before, after client.Object) bool {

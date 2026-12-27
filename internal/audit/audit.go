@@ -123,6 +123,7 @@ type Auditor struct {
 	breaker   *breaker
 	limiter   *rate.Limiter
 	waiting   waiting
+	shares    shares
 	now       func() time.Time
 }
 
@@ -154,7 +155,7 @@ func New(o Options) (*Auditor, error) {
 	return &Auditor{
 		config: o.Config, client: o.Client, lister: l, rules: o.Rules, discovery: o.Discovery,
 		engine: o.Engine, noEngine: o.NoEngine, state: o.State,
-		breaker: &breaker{interval: o.Config.Interval, failures: map[judge.Component]int{}},
+		breaker: newBreaker(o.Config.Interval),
 		limiter: rate.NewLimiter(rate.Limit(o.Config.Rate), 1),
 		waiting: waiting{},
 		now:     time.Now,
@@ -179,6 +180,7 @@ func (a *Auditor) Run(ctx context.Context) (next time.Duration, err error) {
 		log.FromContext(ctx).Info("Can't audit: there are no judges", "reason", a.noEngine)
 		return a.config.Interval, a.refuse(ctx, rules, policyv1alpha1.ReasonJudgesNotConfigured, a.noEngine)
 	}
+	a.breaker.forget(started)
 	a.begin(ctx, rules, started)
 	next, result, err = a.audit(ctx, rules, started)
 	if ctx.Err() != nil {
@@ -242,7 +244,10 @@ func (a *Auditor) audit(ctx context.Context, rules []*policyv1alpha1.Rule, start
 		"pending", r.pendingObjects, "unreadableKinds", len(r.unreadable)+len(kinds.Failed), "stopped", r.stopMessage)
 	next = r.untilExpiry()
 	if r.stopReason == policyv1alpha1.ReasonJudgeFailing {
-		next = max(a.breaker.pause(a.now()), time.Second)
+		if next = a.breaker.remaining(a.now()); next == 0 { // only namespaces are paused
+			next = max(r.heldUntil.Sub(a.now()), followUpTime)
+		}
+		next = max(next, time.Second)
 	}
 	return min(a.config.Interval, next), metrics.AuditFinished, nil
 }
@@ -271,7 +276,7 @@ func (r *run) untilExpiry() time.Duration {
 			}
 		}
 	}
-	return max(next, minRetry)
+	return max(next, followUpTime) // whoever creates exemptions doesn't cause audits all the time
 }
 
 // listRules returns the rules sorted by name.
@@ -336,9 +341,14 @@ type run struct {
 	pendingObjects int
 
 	judgments   int
-	paid        int // of the daily limit, but not used yet
+	usage       usage // of the daily limit, including what is paid
+	paid        int   // of the daily limit, but not used yet
 	stopReason  string
 	stopMessage string
+	// What keeps only some namespaces from being judged, and until when it does at least.
+	heldReason  string
+	heldMessage string
+	heldUntil   time.Time
 }
 
 func (r *run) scanAndJudge(ctx context.Context) error {
@@ -395,6 +405,9 @@ func (r *run) scan(ctx context.Context) error {
 
 // judge asks the judges about the objects in the queue until a limit is reached.
 func (r *run) judge(ctx context.Context) error {
+	if len(r.queue.items) > 0 && !r.readUsage(ctx) {
+		return nil
+	}
 	defer r.giveBack(ctx)
 	slots := make(chan struct{}, r.config.Concurrency)
 	var judging sync.WaitGroup
@@ -429,6 +442,9 @@ func (r *run) judge(ctx context.Context) error {
 			return nil
 		}
 	}
+	if r.stopReason == "" && r.heldReason != "" {
+		r.stop(r.heldReason, r.heldMessage)
+	}
 	return nil
 }
 
@@ -437,6 +453,9 @@ func (r *run) judge(ctx context.Context) error {
 func (r *run) next(ctx context.Context, c candidate) (ask func(), next bool) {
 	if r.stopped() {
 		return nil, false
+	}
+	if r.held(c.namespace) {
+		return nil, true
 	}
 	if !r.reserve(ctx, r.reportsOf(c.namespace)) {
 		return nil, r.stopReason == ""
@@ -465,7 +484,11 @@ func (r *run) next(ctx context.Context, c candidate) (ask func(), next bool) {
 			return nil, false
 		}
 		// A judge may have failed while this one waited.
-		if r.stopped() || !r.pay(ctx) {
+		if r.held(c.namespace) {
+			s.postpone()
+			return nil, true
+		}
+		if r.stopped() || !r.pay(ctx, c.namespace) {
 			s.postpone()
 			return nil, false
 		}
@@ -476,7 +499,7 @@ func (r *run) next(ctx context.Context, c candidate) (ask func(), next bool) {
 			return // it has no answer because the manager stops
 		}
 		metrics.Judged(result.Verdicts)
-		r.breaker.observe(result.Verdicts, r.now())
+		r.breaker.observe(c.namespace, result.Verdicts, r.now())
 		s.judged(result)
 	}, true
 }
@@ -565,8 +588,46 @@ func (r *run) stopped() bool {
 // stop ends judging, not the audit.
 func (r *run) stop(reason, message string) { r.stopReason, r.stopMessage = reason, message }
 
+// held reports whether nothing in the namespace can be judged now, although the others
+// go on.
+func (r *run) held(namespace string) bool {
+	if until, message := r.breaker.openFor(namespace, r.now()); message != "" {
+		if r.heldReason != policyv1alpha1.ReasonJudgeFailing || until.Before(r.heldUntil) {
+			r.heldReason, r.heldUntil = policyv1alpha1.ReasonJudgeFailing, until
+			r.heldMessage = "in some namespaces, " + message
+		}
+		return true
+	}
+	if !r.shares.allows(namespace, r.usage, r.usage.Judgments-r.paid, r.config.MaxPerDay, r.now()) {
+		if r.heldReason == "" {
+			r.heldReason = policyv1alpha1.ReasonDailyLimitReached
+			r.heldMessage = fmt.Sprintf("what is left of the limit of %d judgments per day is kept for namespaces that have used little of it, "+
+				"and becomes free for the others until %s", r.config.MaxPerDay, r.usage.ends().UTC().Format(time.RFC3339))
+		}
+		return true
+	}
+	return false
+}
+
+// readUsage finds out how much of the daily limit was used, or stops judging.
+func (r *run) readUsage(ctx context.Context) bool {
+	used, err := r.state.giveBack(ctx, 0, r.now())
+	if err != nil {
+		r.stopUncounted(ctx, err)
+		return false
+	}
+	r.usage = used
+	return true
+}
+
+// stopUncounted stops judging, because without a count there would be no limit.
+func (r *run) stopUncounted(ctx context.Context, err error) {
+	log.FromContext(ctx).Error(err, "Could not count judgments, so nothing is judged")
+	r.stop(policyv1alpha1.ReasonAuditFailed, "judgments can't be counted: "+err.Error())
+}
+
 // pay counts a judgment, unless a limit is reached.
-func (r *run) pay(ctx context.Context) bool {
+func (r *run) pay(ctx context.Context, namespace string) bool {
 	left := r.config.MaxJudgments - r.judgments
 	if left <= 0 {
 		r.stop(policyv1alpha1.ReasonLimitReached,
@@ -576,11 +637,10 @@ func (r *run) pay(ctx context.Context) bool {
 	if r.paid == 0 {
 		granted, used, err := r.state.take(ctx, min(left, paidInAdvance), r.config.MaxPerDay, r.now())
 		if err != nil {
-			// Without a count there would be no limit.
-			log.FromContext(ctx).Error(err, "Could not count judgments, so nothing is judged")
-			r.stop(policyv1alpha1.ReasonAuditFailed, "judgments can't be counted: "+err.Error())
+			r.stopUncounted(ctx, err)
 			return false
 		}
+		r.usage = used
 		if metrics.DailyJudgments(used.Judgments, r.config.MaxPerDay); granted == 0 {
 			r.stop(policyv1alpha1.ReasonDailyLimitReached, fmt.Sprintf(
 				"the limit of %d judgments per day was reached, audits go on after %s", r.config.MaxPerDay, used.ends().UTC().Format(time.RFC3339)))
@@ -590,6 +650,7 @@ func (r *run) pay(ctx context.Context) bool {
 	}
 	r.paid--
 	r.judgments++
+	r.shares.count(namespace, r.usage)
 	return true
 }
 

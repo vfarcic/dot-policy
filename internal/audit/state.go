@@ -161,3 +161,40 @@ func writeUsage(entries map[string][]byte, u *usage, change int) bool {
 	entries[usageEntry] = data
 	return true
 }
+
+// shares limits what one namespace can take from the daily limit while others may still
+// need it. Half of the limit is a reserve. It becomes free bit by bit until the day
+// ends, so that nothing is lost, and until then only namespaces that have used little
+// can take from it.
+//
+// A restart forgets what the namespaces used. That gives each of them its small part
+// again, but not more judgments in total.
+type shares struct {
+	since time.Time      // the day that judged is about
+	used  map[string]int // judgments by namespace
+}
+
+// smallPart is what a namespace can always take: 1% of the limit.
+func smallPart(limit int) int { return max(1, limit/100) }
+
+// allows reports whether a namespace may have another judgment, after total on this day.
+func (s *shares) allows(namespace string, u usage, total, limit int, now time.Time) bool {
+	s.startDay(u)
+	if s.used[namespace] < smallPart(limit) {
+		return true
+	}
+	left := min(max(u.ends().Sub(now), 0), day)
+	reserve := int(float64(limit) / 2 * float64(left) / float64(day))
+	return total < limit-reserve
+}
+
+func (s *shares) count(namespace string, u usage) {
+	s.startDay(u)
+	s.used[namespace]++
+}
+
+func (s *shares) startDay(u usage) {
+	if s.used == nil || !s.since.Equal(u.Since) {
+		s.since, s.used = u.Since, map[string]int{}
+	}
+}
