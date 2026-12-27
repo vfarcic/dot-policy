@@ -374,6 +374,23 @@ func TestFirstReleaseIsOver(t *testing.T) {
 	r.fails("main can't be read", "plan")
 }
 
+// TestTagNamedMain: Git prefers a tag to a branch of the same name. One on an old commit,
+// which still has the file, must not allow another first release.
+func TestTagNamedMain(t *testing.T) {
+	t.Parallel()
+	r := start(t)
+	first := r.neverReleased()
+	r.publish("0.1.0", first, image, chart)
+	r.released()
+	r.git("tag", "main", first)
+	r.git("checkout", "--quiet", first)
+	r.first = true
+	r.registry.denied = []string{image, chart}
+	r.fails("a tag named main", "plan")
+	r.fails("a tag named main", "check", "image", "0.1.0")
+	r.fails("a tag named main", "check", "chart", "0.1.0")
+}
+
 func TestCheck(t *testing.T) {
 	t.Parallel()
 	r := start(t)
