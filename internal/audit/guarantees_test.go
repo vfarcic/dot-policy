@@ -570,12 +570,29 @@ func TestPodsThatDiffer(t *testing.T) {
 	if err := k8s.SubResource("ephemeralcontainers").Update(t.Context(), debugged); err != nil {
 		t.Fatal(err)
 	}
+	// These look like what Kubernetes adds.
+	pod("secret-as-token", func(s *corev1.PodSpec) {
+		s.Volumes = []corev1.Volume{{Name: "kube-api-access-x", Projected: &corev1.ProjectedVolumeSource{
+			Sources: []corev1.VolumeProjection{{Secret: &corev1.SecretProjection{Name: bad}}},
+		}}}
+		s.Containers[0].VolumeMounts = []corev1.VolumeMount{{
+			Name: "kube-api-access-x", MountPath: "/var/run/secrets/kubernetes.io/serviceaccount", ReadOnly: true,
+		}}
+	})
+	pod("secret-as-index", func(s *corev1.PodSpec) {
+		s.Containers[0].Env = []corev1.EnvVar{{Name: "JOB_COMPLETION_INDEX", ValueFrom: &corev1.EnvVarSource{
+			SecretKeyRef: &corev1.SecretKeySelector{Name: bad, Key: "k"},
+		}}}
+	})
+	pod("node-selector", func(s *corev1.PodSpec) { s.NodeSelector = map[string]string{"pool": bad} })
+	pod("toleration", func(s *corev1.PodSpec) { s.Tolerations = []corev1.Toleration{{Key: bad, Operator: corev1.TolerationOpExists}} })
+	pod("token", func(s *corev1.PodSpec) { s.AutomountServiceAccountToken = new(true) })
 	f.rule("r", "pods", "replicasets")
-	f.runAsking(4, "the owner and what differs from it")
-	f.expect("r", 4, 3, 0, 0, policyv1alpha1.ReasonComplete)
+	f.runAsking(9, "the owner and what differs from it")
+	f.expect("r", 9, 7, 0, 0, policyv1alpha1.ReasonComplete)
 	results := f.results(f.namespace)
-	for _, name := range []string{"other-container r", "updated r", "debugged r"} {
-		if results[name].Result != resultFail {
+	for _, name := range []string{"other-container", "updated", "debugged", "secret-as-token", "secret-as-index", "node-selector", "toleration"} {
+		if results[name+" r"].Result != resultFail {
 			t.Errorf("%s isn't reported", name)
 		}
 	}

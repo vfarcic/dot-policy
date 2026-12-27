@@ -118,16 +118,16 @@ func (o *owners) describes(ctx context.Context, owner schema.GroupResource, refe
 	spec, _ := object.Object["spec"].(map[string]any)
 	switch created.Resource {
 	case "pods":
-		got, err := match.PodFingerprint(object.GetName(), spec)
+		got, err := match.PodFingerprint(owner, object.GetName(), spec)
 		return err == nil && got == want
 	case "replicasets":
 		// Those of earlier versions of a Deployment differ from it, but have no Pods.
 		if replicas, ok, _ := unstructured.NestedInt64(spec, "replicas"); ok && replicas == 0 {
 			return true
 		}
-		return podsOf(spec) == want
+		return podsOf(owner, spec) == want
 	case "jobs":
-		return podsOf(spec) == want
+		return podsOf(owner, spec) == want
 	case "persistentvolumeclaims":
 		name := object.GetName()
 		if owner.Resource == "statefulsets" {
@@ -145,12 +145,12 @@ func (o *owners) describes(ctx context.Context, owner schema.GroupResource, refe
 
 // podsOf returns what the Pods of a template look like. It is never what an owner
 // describes if there is no template.
-func podsOf(spec map[string]any) podHash {
+func podsOf(owner schema.GroupResource, spec map[string]any) podHash {
 	template, ok, err := unstructured.NestedMap(spec, "template", "spec")
 	if !ok || err != nil {
 		return podHash{1}
 	}
-	hash, err := match.PodFingerprint("", template)
+	hash, err := match.PodFingerprint(owner, "", template)
 	if err != nil {
 		return podHash{1}
 	}
@@ -205,7 +205,7 @@ func (o *owners) list(ctx context.Context, r schema.GroupResource) map[ownerID]p
 			var spec map[string]any
 			err := utiljson.Unmarshal(template.Spec, &spec)
 			if err == nil {
-				hash, err = match.PodFingerprint("", spec)
+				hash, err = match.PodFingerprint(r, "", spec)
 			}
 			if err != nil {
 				return errors.New("an owner's template can't be read")
