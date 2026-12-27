@@ -72,7 +72,8 @@ type Config struct {
 	// decision model and, for low scores, one to the LLM. When judges fail, it can be
 	// two and four.
 	MaxJudgments int
-	// MaxPerDay limits the judgments of all audits within 24 hours, whatever starts them.
+	// MaxPerDay limits the judgments of all audits in a window of 24 hours that starts with
+	// the first judgment, whatever starts the audits.
 	MaxPerDay int
 	// Rate limits the judgments per second.
 	Rate float64
@@ -89,7 +90,7 @@ func (c *Config) Register(flags *flag.FlagSet) {
 	flags.IntVar(&c.MaxJudgments, "audit-max-judgments", 1000,
 		"limit on judgments per audit; what is left is judged by the next audits")
 	flags.IntVar(&c.MaxPerDay, "audit-max-judgments-per-day", 5000,
-		"limit on judgments of all audits within 24 hours; changes of rules and restarts don't reset it")
+		"limit on judgments of all audits in a window of 24 hours from the first one; changes of rules and restarts don't reset it")
 	flags.Float64Var(&c.Rate, "audit-rate", 5, "limit on judgments per second during an audit")
 	flags.IntVar(&c.Concurrency, "audit-concurrency", 4, "resources judged at the same time during an audit")
 }

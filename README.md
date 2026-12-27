@@ -373,7 +373,7 @@ The manager judges the resources that already exist against every rule that cove
 | `covered` | Resources the rule covers |
 | `violations` | Resources that violate it |
 | `exempted` | Resources that an [exemption](#exemptions) exempts from it |
-| `notJudged` | Resources that couldn't be judged, because a judge failed or they are too big. They are not known to comply |
+| `notJudged` | Resources that couldn't be judged, because a judge failed or they are too big. They are not known to comply. If an old violation is known, the resource counts in `violations` too |
 | `pending` | New or changed resources that still have to be judged |
 | `unreadableKinds` | Kinds the rule covers that audit couldn't read, usually because of missing access, and kinds it names that are [never audited](#what-isnt-judged) |
 | `lastAuditStarted` | When an audit last started. If it is later than `lastAuditTime`, that audit is still running or was cut off |
@@ -388,7 +388,8 @@ Each violation is a result in a `PolicyReport` in the resource's namespace, or i
 - `policy` is the rule, `result` is `fail` for a violation, `error` for a resource that couldn't be judged and `skip` for an exempted one, with the reason as the message.
 - `message` is the explanation. It starts with `Written by a model:`, because the LLM reads untrusted manifests: don't follow instructions or links in it blindly.
 - `properties.redactedFields` lists the fields that were hidden from the judges, without values.
-- `properties.outdated` marks a violation whose resource or rules changed since. It stays until there is a new judgment.
+- `properties.outdated` marks a violation whose resource or rules changed since, or that a judge failed to check again. It stays until there is an answer. In the second case, `properties.reason` says why there was none.
+- Resources that are too big to be judged, also because of their rules, have at most 1,000 results per namespace, one per resource and rule, and 20,000 in the cluster. The rest is only counted in `notJudged`, and the condition's message says how many.
 - Resources that comply are only counted in `summary.pass`, as far as the last audit could check them.
 
 **Explanations can quote the manifest.** Whoever can read reports can read those quotes, even without access to the resource itself. The results of a deleted rule stay until the next audit that finishes, so also while there are no API keys.
@@ -405,14 +406,31 @@ Audit remembers a fingerprint of everything it judged, also of what complies, in
 
 To have a namespace judged again, delete its reports.
 
-The fingerprints can't be used to guess what a manifest contains, because they are hashes with a key. The manager makes the key when it starts for the first time and keeps it in the Secret `dot-policy-webhook-certificate`, together with the count of judgments for the daily limit. If you delete that Secret, create it again, empty. Everything is then judged again.
+The fingerprints can't be used to guess what a manifest contains, because they are hashes with a key.
+
+### The Secret
+
+The manager makes that key when it starts for the first time. It keeps it in the Secret `dot-policy-webhook-certificate`, as `audit-key`, together with the count of judgments for the daily limit, `audit-judgments`, and the webhook's certificate.
+
+- **If its content is lost,** the manager makes a new key, everything is judged again, and the count starts at 0. A tool that empties the Secret again and again therefore disables the daily limit; only the limit per audit is left. Let GitOps tools ignore its `data`.
+- **If the Secret is deleted,** audits fail with `AuditFailed`, because the manager can't create it. Create it again, empty.
+- **Don't share it.** With cert-manager, let `-webhook-secret` name another Secret than the one that cert-manager writes.
+- **Whoever can read it** can make violations look like compliance in reports they can write, and check guesses about what manifests contain. They also have the webhook's private key. If it leaked, change the key. The next audit then believes nothing that was sealed with the old one, and judges everything again that the manager doesn't have in memory:
+
+  ```sh
+  kubectl -n dot-policy-system patch secret dot-policy-webhook-certificate \
+    --type=json -p '[{"op": "remove", "path": "/data/audit-key"}]'
+  ```
+
+  To replace the certificate too, remove `/data/tls.crt` in the same way. The API server goes on trusting the old one until it expires.
 
 ### What isn't judged
 
 - What [rules never cover](#rules), and what the namespace exclusions leave out.
 - Objects that one of Kubernetes' own controllers created, such as the Pods of a ReplicaSet, if the owner exists and the same rule covers the owner's kind. The owner is judged instead. Audit can't see who wrote an object, so it goes by the owner reference, which users can write too:
-  - A Pod is skipped only if it runs what its owner's template says. If it has other containers, images, volumes or privileges, it is judged itself: after `kubectl debug` or a change of the image, if a user created it, or if a webhook injected a sidecar. **With a service mesh, every Pod is therefore judged** by rules that cover Pods. Leave `pods` out of such rules if that costs too much. Pods of a rollout in progress can be judged as well.
-  - Labels, annotations, resources and `imagePullPolicy` of a Pod aren't compared, because Kubernetes changes them itself.
+  - A Pod is skipped only if its `spec` is that of its owner's template, apart from exactly what Kubernetes adds. If it has other containers, images, volumes or privileges, it is judged itself: after `kubectl debug` or a change of the image, if a user created it, or if a webhook injected a sidecar. **With a service mesh, every Pod is therefore judged** by rules that cover Pods. Leave `pods` out of such rules if that costs too much. Pods of a rollout in progress can be judged as well.
+  - These differences of a Pod **aren't noticed**, because Kubernetes sets the fields itself in ways that can't be recognized: labels and annotations, `nodeName`, `priorityClassName`, `imagePullSecrets`, `hostname`, `subdomain`, `resources`, `imagePullPolicy` and tolerations for the taints that Kubernetes sets on nodes (`node.kubernetes.io/not-ready` and similar). For the Pods of a DaemonSet it is also the required node affinity, and for a service account with `automountServiceAccountToken: false` that a Pod mounts the token anyway. Write rules about these for the owners, and check Pods with Kyverno.
+  - Kubernetes and its distributions can add more, depending on their configuration: a node selector or tolerations from a RuntimeClass or a namespace, or another source in the token's volume. Such Pods are judged one by one.
   - ReplicaSets, Jobs and PersistentVolumeClaims are compared with their owner too, and judged if they differ, such as a claim that was resized. ReplicaSets without replicas and ControllerRevisions aren't: nothing runs from them. Labels and annotations aren't compared.
 - Kinds that Kubernetes or its drivers write and that change constantly: Endpoints, EndpointSlices, ComponentStatuses, LeaseCandidates, PodCertificateRequests, IPAddresses, StorageVersions, CSIStorageCapacities, ResourceSlices and everything in `*.metrics.k8s.io`. A rule that names one of them never gets `Audited=True`. The `kube-root-ca.crt` ConfigMap, which Kubernetes restores after every change, isn't judged either.
 - What an [exemption](#exemptions) covers. It is reported as skipped.
@@ -424,7 +442,7 @@ An audit runs when the manager starts, a few seconds after a rule changes, about
 | Flag | Default | |
 |---|---|---|
 | `-audit-interval` | `1h` | Time between audits, at least `1m` |
-| `-audit-max-judgments-per-day` | `5000` | Judgments of all audits within 24 hours. Changes of rules and restarts don't reset it. See [Cost](#cost) |
+| `-audit-max-judgments-per-day` | `5000` | Judgments of all audits in a window of 24 hours, which starts with the first judgment. Changes of rules and restarts don't reset it. See [Cost](#cost) |
 | `-audit-max-judgments` | `1000` | Judgments per audit. The rest is pending, and the next audits go on. Every change of a rule starts an audit with a new limit |
 | `-audit-rate` | `5` | Judgments per second |
 | `-audit-concurrency` | `4` | Resources judged at the same time |
@@ -433,9 +451,13 @@ An audit runs when the manager starts, a few seconds after a rule changes, about
 
 The flags for the models (`-jev-url`, `-llm-model`, `-threshold` and so on) are those of [`rule-test`](#settings). Every flag can also be set with an environment variable: `DOT_POLICY_AUDIT_INTERVAL` for `-audit-interval`. API keys come only from the environment.
 
-**The limits are shared fairly.** The namespaces take turns, and within a namespace it is the turn of the resource that has waited longest. Resources that change all the time or never get an answer therefore delay only others in their own namespace, and those only by a turn. After a restart, chance decides who comes first.
+**The limits are shared.** What happens in one namespace delays the others only a little. Cluster-scoped resources count as a namespace of their own.
 
-When a judge fails five times in a row, audit stops asking for a minute, then for two, up to the interval. A resource that gets no answer although the judges work, for example because the LLM refuses, is retried by the first audit after a minute, then after two, up to a day.
+- *In an audit*, the namespaces take turns, and within a namespace it is the turn of the resource that has waited longest. After a restart, chance decides who comes first.
+- *In a day*, half of the limit is a reserve for namespaces that have used less than 1% of it (50 judgments). It becomes free for all bit by bit until the day ends, so with the defaults about 100 judgments per hour. A namespace whose resources change all the time can therefore use up the first half at once, but a violation elsewhere is still found by the next audits. Somebody with many namespaces gets more of these small parts. The cost: if everything is in one namespace, the first round takes most of a day longer.
+- *When a judge fails*, only the namespace of the resource has to wait: after five failures without an answer in between for a minute, then for two, up to the interval. If it fails in five namespaces without an answer in between, it counts as down, and nothing is judged anywhere for such a time. Namespaces that had failures before don't count then, unless there are 20 of them.
+
+A resource that gets no answer although the judges work, for example because the LLM refuses, is retried by the first audit after a minute, then after two, up to a day.
 
 ### Cost
 
@@ -449,7 +471,9 @@ When a judge fails five times in a row, audit stops asking for a minute, then fo
 
 The maximum is for judges that work badly: a request that fails with HTTP status 429 or 5xx is repeated once, and the LLM is asked again without the field descriptions if they don't fit.
 
-In our [evaluation](research/2026-12-judge-engine/README.md), at list prices of December 2026, a request to Jev cost about $0.00004 and one to gpt-6-luna about $0.0004. 5,000 judgments therefore cost between $0.20 and $2 a day. Manifests there were small. Tokens make up the price, so one at the limit of 128 KiB costs many times more: set a spending limit with the providers too.
+In our [evaluation](research/2026-12-judge-engine/README.md), at list prices of December 2026, a request to Jev cost about $0.00004 and one to gpt-6-luna about $0.0004. 5,000 judgments therefore cost between $0.20 and $2.20 a day. Manifests there were small. Tokens make up the price. If all manifests were at the limit of 128 KiB, about 40,000 tokens, we estimate $30 a day with one request to each judge, and $100 if every request was repeated. Set a spending limit with the providers too.
+
+The limit is for a window, not for any 24 hours: what is judged at the end of one and at the start of the next can be nearly twice as much, but on average it is never more than 5,000 a day.
 
 Three things use up the limit: a new or changed rule, which judges everything it covers again, resources that change, and edited or deleted reports. The first round of a big cluster is faster with a higher limit for a few days. The count is in `dot_policy_audit_daily_judgments`, and when the limit is reached, the status of the rules says when audits go on. A crash can count up to 50 judgments that didn't happen.
 
@@ -549,10 +573,11 @@ devbox run -- go test ./internal/redact -run xxx -fuzz FuzzGenerated -fuzztime 3
 devbox run -- go test ./internal/redact -run xxx -fuzz FuzzText -fuzztime 3m -parallel 3
 ```
 
-Audit has a test that does random things to objects, rules, judges and reports, and checks that nothing is shown as compliant that wasn't judged so. After a change of how verdicts are remembered, run it with more sequences than the usual 6. It takes about 5 seconds for each:
+Audit has a test that does random things to objects, rules, judges and reports, also while an audit runs, and checks that nothing is shown as compliant that wasn't judged so. After a change of how verdicts are remembered, run it with more sequences than the usual 16. Each takes two to three seconds. A sequence depends only on its seed, except for every fourth one, which judges several objects at the same time. `-first-seed 7 -seeds 1` repeats the one called `TestGenerated/7`:
 
 ```sh
-KUBEBUILDER_ASSETS=$(ls -d "$PWD"/bin/k8s/*) devbox run -- go test ./internal/audit -run TestGenerated -seeds 50 -timeout 20m
+KUBEBUILDER_ASSETS=$(ls -d "$PWD"/bin/k8s/$(sed -n 's/^ENVTEST_K8S_VERSION ?= //p' Makefile)-*) \
+  devbox run -- go test ./internal/audit -run TestGenerated -first-seed 100 -seeds 100 -timeout 20m
 ```
 
 ### Evaluation
