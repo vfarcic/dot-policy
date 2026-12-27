@@ -320,6 +320,19 @@ spec:
 
 Whoever can write exemptions decides what the rules don't apply to. No default role allows it. `config/rbac/` has ClusterRoles for it: bind `dot-policy-exemption-editor-role` with a RoleBinding, in the namespaces somebody is responsible for, and not to those who deploy there.
 
+Many exemptions in one namespace don't slow down the others. But the manager keeps all of them in memory, without their labels and annotations: one takes about 1 KB, and at most about 120 KB if it names 100 resources with the longest possible names. dot-policy doesn't limit how many there are. If you don't trust everybody who can write them that far, limit the number with a ResourceQuota in their namespace:
+
+```yaml
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: exemptions
+  namespace: prod
+spec:
+  hard:
+    count/exemptions.policy.devopstoolkit.ai: "100"
+```
+
 ### Limits per user
 
 Nobody can use up the judges for the others. The service accounts of a namespace share one limit, which is higher because Argo CD or Crossplane does everything from one namespace. What Kubernetes' controllers create counts for the namespace it is in. Answers from the [cache](#verdict-cache) and judgments that got no answer are free. Limits apply to each replica.
@@ -457,7 +470,9 @@ The manager makes that key when it starts for the first time. It keeps it in the
   - Kubernetes and its distributions can add more, depending on their configuration: a node selector or tolerations from a RuntimeClass or a namespace, or another source in the token's volume. Such Pods are judged one by one, and so are those of a template with more than about 40 containers.
   - A ReplicaSet is skipped only if its Pod template is exactly that of its Deployment, and a Job only if its whole `spec` is that of its CronJob's template, apart from the labels, the selector and the defaults that Kubernetes adds. PersistentVolumeClaims are compared by name and `spec`, so one that was resized is judged. Their own labels and annotations aren't compared, and neither is the number of replicas.
   - ResourceClaims are always judged, also those that Kubernetes creates from a template: their Pod only names them. Every Pod with a template for one therefore costs a judgment of its own. Leave `resourceclaims` out of a rule and name `resourceclaimtemplates` if that costs too much.
-  - ReplicaSets without replicas and ControllerRevisions aren't compared: nothing runs from them. Pods that point at a ReplicaSet without replicas are judged themselves, which can also happen to Pods that are being terminated after a rollout.
+  - ReplicaSets without replicas and ControllerRevisions aren't compared: nothing runs from them. Pods that point at a ReplicaSet without replicas are judged themselves, which can also happen to Pods that are being terminated after a rollout. A ReplicaSet that is scaled to 0 while an audit runs can be judged too.
+  - Owners are read once per audit. **If one changes while an audit runs, after its Pods were skipped and before it is judged itself, that audit doesn't show what the Pods violate.** The next one does.
+  - Audit remembers the owners of a namespace up to about 32 MiB, which is enough for well over 100,000 ordinary Jobs. What Kubernetes creates for the others is judged itself.
 - Kinds that Kubernetes or its drivers write and that change constantly: Endpoints, EndpointSlices, ComponentStatuses, LeaseCandidates, PodCertificateRequests, IPAddresses, StorageVersions, CSIStorageCapacities, ResourceSlices and everything in `*.metrics.k8s.io`. A rule that names one of them never gets `Audited=True`. The `kube-root-ca.crt` ConfigMap, which Kubernetes restores after every change, isn't judged either.
 - What an [exemption](#exemptions) covers. It is reported as skipped.
 - What an aggregated API server hides. Before audit judges a resource, it reads it again with a field selector for its name. If the server doesn't support that and returns an error or another resource, the resource stays pending. If it returns an empty list instead, or 404 for a kind that it says it serves, audit takes the resource or the kind for deleted, and nothing shows that it wasn't judged. Kubernetes' own kinds and those of CRDs aren't affected.
@@ -482,7 +497,7 @@ The flags for the models (`-jev-url`, `-llm-model`, `-threshold` and so on) are 
 
 - *In an audit*, the namespaces take turns, and within a namespace it is the turn of the resource that has waited longest. After a restart, chance decides who comes first.
 - *In a day*, half of the limit is a reserve for namespaces that have used less than 1% of it (50 judgments). It becomes free for all bit by bit until the day ends, so with the defaults about 100 judgments per hour. A namespace whose resources change all the time can therefore use up the first half at once, but a violation elsewhere is still found by the next audits. Somebody with many namespaces gets more of these small parts: 51 namespaces can use up the whole limit at once. The cost: if everything is in one namespace, the first round takes most of a day longer.
-- *When a judge fails*, only the namespace of the resource has to wait: after five failures without an answer in between for a minute, then for two, up to the interval. If it fails in five namespaces without an answer in between, it counts as down, and nothing is judged anywhere for such a time. Namespaces that were already part of such a pause, or were paused themselves, don't count again until they had no failure for a day, unless there are 20 of them. Five namespaces whose manifests make a judge fail can therefore delay the others by one pause, and 20 again and again. A restart forgets which ones they were.
+- *When a judge fails*, only the namespace of the resource has to wait: after five failures without an answer in between for a minute, then for two, up to the interval. If it fails in five namespaces without an answer in between, it counts as down, and nothing is judged anywhere for such a time. Namespaces that were already part of such a pause, or were paused themselves, don't count again until they had no failure for a day, unless there are 20 of them. Five namespaces whose manifests make a judge fail can therefore delay the others by one pause, and 20 again and again. A restart forgets which ones they were. An outage costs up to about 25 requests each time the judges are tried again, and up to about 100 each time if it is another one within a day. The daily limit applies to them too.
 
 A resource that gets no answer although the judges work, for example because the LLM refuses, is retried by the first audit after a minute, then after two, up to a day.
 
