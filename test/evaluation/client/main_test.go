@@ -232,7 +232,8 @@ func TestManyViolations(t *testing.T) {
 	s := newScorer(loadAll(t))
 	score := s.score([]record{
 		{Scenario: "x", Run: 1, ID: "w-deployment-careless",
-			Covered: []string{probes, "privileged", nodePort, "cron-frequency"}, Warned: []string{probes}, Unnamed: 1, Calls: []call{{Component: decisionModel,
+			Covered: []string{probes, "privileged", nodePort, "cron-frequency"}, Warned: []string{probes},
+			Unnamed: 1, Calls: []call{{Component: decisionModel,
 				Scores: map[string]float64{probes: 0.1, "privileged": 0.1, nodePort: 0.9, "cron-frequency": 0.9}}}},
 		// Nobody knows whether it was rejected for a rule that is meant for it.
 		{ID: goodWorkload, Covered: []string{nodePort, probes}, Rejected: []string{nodePort}, Unnamed: 1},
