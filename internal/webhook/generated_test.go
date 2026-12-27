@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -33,6 +34,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 
 	"github.com/vfarcic/dot-policy/internal/judge"
+	"github.com/vfarcic/dot-policy/internal/judge/jev"
 )
 
 var (
@@ -118,7 +120,7 @@ func (w *world) call(ctx context.Context, component judge.Component, manifest st
 		}
 	}
 	if !down && w.overQuota(component) {
-		time.Sleep(500 * time.Millisecond) // with the second attempt
+		time.Sleep(50 * time.Millisecond)
 		return &judge.Error{Reason: judge.ReasonRateLimited, Message: "HTTP status 429"}
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
@@ -301,6 +303,79 @@ func TestQuota(t *testing.T) {
 				}
 				if limited < 20 {
 					t.Errorf("%d were told about the limit", limited)
+				}
+			})
+		})
+	}
+}
+
+// provider is Jev with a limit of 600 requests per minute, which also counts what it refuses.
+type provider struct {
+	retryAfter string
+
+	mu     sync.Mutex
+	recent []time.Time
+}
+
+func (p *provider) RoundTrip(*http.Request) (*http.Response, error) {
+	time.Sleep(50 * time.Millisecond)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.recent = slices.DeleteFunc(p.recent, func(at time.Time) bool { return time.Since(at) >= time.Minute })
+	p.recent = append(p.recent, time.Now())
+	answer := httptest.NewRecorder()
+	if len(p.recent) > 600 {
+		if p.retryAfter != "" {
+			answer.Header().Set("Retry-After", p.retryAfter)
+		}
+		answer.WriteHeader(http.StatusTooManyRequests)
+	} else {
+		_, _ = answer.WriteString(`{"answers": {"R1": {"type": "noul", "noul": 0.9}}}`)
+	}
+	return answer.Result(), nil
+}
+
+// TestQuotaRecovers has a user who sends again at once, whatever the answer is. Their share has
+// to stop them, so that the others are served again although refused requests count too.
+func TestQuotaRecovers(t *testing.T) {
+	t.Setenv(jev.KeyEnv, "test-key-value")
+	for name, retryAfter := range map[string]string{"the provider doesn't say when": "", "it says when": "1"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				model, err := jev.New(jev.Config{Transport: &provider{retryAfter: retryAfter}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				h := handlerFor(t, judge.Config{DecisionModel: model, LLM: newWorld(), MaxConcurrent: 64}, Limits{4, 2, 500}, rule("r", nil, ""))
+				const lasts, recovered = 5 * time.Minute, 3 * time.Minute
+				begin := time.Now()
+				ask := func(username string, i int) bool {
+					return send(t, h, call{username: username, object: configMapJSON(fmt.Sprintf(`"note":"%s %d"`, username, i))}.request()).Allowed
+				}
+				var wg sync.WaitGroup
+				for user := range 8 {
+					wg.Go(func() {
+						for i := user; time.Since(begin) < lasts; i += 8 {
+							ask("mallory", i)
+							time.Sleep(200 * time.Millisecond)
+						}
+					})
+				}
+				before, after := 0, 0
+				for i := 0; time.Since(begin) < lasts; i++ {
+					at := time.Since(begin)
+					if !ask("jane", i) {
+						if at < recovered {
+							before++
+						} else {
+							after++
+						}
+					}
+					time.Sleep(3 * time.Second)
+				}
+				wg.Wait()
+				if before == 0 || after > 0 {
+					t.Errorf("%d manifests of somebody else were rejected at first, and %d after %s", before, after, recovered)
 				}
 			})
 		})

@@ -87,15 +87,18 @@ func TestRetry(t *testing.T) {
 		want       judge.Reason // empty means success
 		took       time.Duration
 	}{
-		"overloaded once":      {[]int{429, 200}, "", 0, 2, "", retryDelay},
+		"limited":              {[]int{429, 200}, "", 0, 1, judge.ReasonRateLimited, 0},
 		"failed once":          {[]int{503, 200}, "", 0, 2, "", retryDelay},
 		"failed twice":         {[]int{500, 502, 200}, "", 0, 2, judge.ReasonUnavailable, retryDelay},
 		"the server says when": {[]int{429, 200}, "3", 0, 2, "", 3 * time.Second},
 		"another failure":      {[]int{503, 401}, "", 0, 2, judge.ReasonRejected, retryDelay},
-		"odd header":           {[]int{429, 200}, "soon", 0, 2, "", retryDelay},
+		"right away":           {[]int{429, 200}, "0", 0, 2, "", retryDelay},
+		"odd header":           {[]int{429, 200}, "soon", 0, 1, judge.ReasonRateLimited, 0},
+		"failed, odd header":   {[]int{503, 200}, "soon", 0, 2, "", retryDelay},
+		"failed, says when":    {[]int{503, 200}, "3", 0, 2, "", 3 * time.Second},
 		"too late":             {[]int{429, 200}, "10", 0, 1, judge.ReasonRateLimited, 0},
-		"limited twice":        {[]int{429, 429, 200}, "", 0, 2, judge.ReasonRateLimited, retryDelay},
-		"limited, then down":   {[]int{429, 503}, "", 0, 2, judge.ReasonUnavailable, retryDelay},
+		"limited twice":        {[]int{429, 429, 200}, "1", 0, 2, judge.ReasonRateLimited, time.Second},
+		"limited, then down":   {[]int{429, 503}, "1", 0, 2, judge.ReasonUnavailable, time.Second},
 		"no time":              {[]int{503, 200}, "", 6 * time.Second, 1, judge.ReasonUnavailable, 6 * time.Second},
 		"not worth it":         {[]int{400, 200}, "", 0, 1, judge.ReasonRejected, 0},
 	}
@@ -246,7 +249,7 @@ func TestPost(t *testing.T) {
 				_, _ = w.Write([]byte(tt.body))
 			})
 			want := 1
-			if tt.want == judge.ReasonRateLimited || tt.want == judge.ReasonUnavailable && tt.status != http.StatusTooManyRequests {
+			if tt.want == judge.ReasonUnavailable && tt.status != http.StatusTooManyRequests {
 				want = 2 // see TestRetry
 			}
 			if requests != want {

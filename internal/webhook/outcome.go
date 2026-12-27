@@ -65,10 +65,12 @@ type circumstances struct {
 	judgesAreDown bool
 }
 
-// isUnanswered reports whether a judgment shouldn't count against its author's share.
+// isUnanswered reports whether a judgment shouldn't count against its author's share. One that
+// ends in a rate limit counts: providers may count what they refuse, so whoever sends again at
+// once, without any limit of their own, would keep the quota used up for everybody.
 func isUnanswered(v judge.Verdict) bool {
 	kind := kindOf(v, circumstances{})
-	return kind == outage || kind == busy || kind == limited
+	return kind == outage || kind == busy
 }
 
 func kindOf(v judge.Verdict, c circumstances) verdictKind {

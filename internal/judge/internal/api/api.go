@@ -116,8 +116,9 @@ func (c *Client) RemoveKey(text string) string {
 const retryDelay = 500 * time.Millisecond
 
 // Post sends request as JSON and decodes the answer into response. It returns
-// judge.ErrTooLarge or a *judge.Error. A server that is overloaded or fails (HTTP
-// status 429 or 5xx) is asked once more, if there is time for it.
+// judge.ErrTooLarge or a *judge.Error. A server that fails (HTTP status 5xx) is asked once
+// more, if there is time for it. One whose rate limit is reached (429) only if it says when:
+// limits are per minute, so a second attempt at once would rarely help, and it may count too.
 func (c *Client) Post(ctx context.Context, request, response any) error {
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -174,11 +175,9 @@ func (c *Client) try(ctx context.Context, body []byte, response any) (retryAfter
 		return 0, c.transportError(err)
 	}
 	status := httpResponse.StatusCode
-	if status == http.StatusTooManyRequests || status >= 500 {
-		retryAfter = retryDelay
-		if seconds, err := strconv.ParseUint(httpResponse.Header.Get("Retry-After"), 10, 16); err == nil {
-			retryAfter = max(retryAfter, time.Duration(seconds)*time.Second)
-		}
+	seconds, noTime := strconv.ParseUint(httpResponse.Header.Get("Retry-After"), 10, 16)
+	if status == http.StatusTooManyRequests && noTime == nil || status >= 500 {
+		retryAfter = max(retryDelay, time.Duration(seconds)*time.Second)
 	}
 	if status != http.StatusOK {
 		err := c.statusError(status, data)
