@@ -32,48 +32,74 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	policyv1alpha1 "github.com/vfarcic/dot-policy/api/v1alpha1"
 	"github.com/vfarcic/dot-policy/internal/judge"
 	"github.com/vfarcic/dot-policy/internal/match"
+	"github.com/vfarcic/dot-policy/internal/served"
 )
 
 // moody are judges whose verdict depends on the manifest and on all rules together, as
 // that of real ones does. They remember every answer they gave.
+//
+// What they say depends only on the seed, not on the names of the namespaces or on the
+// order of the questions, so that a sequence can be repeated.
 type moody struct {
+	seed  uint64
+	names *strings.Replacer // of namespaces
+
 	mu       sync.Mutex
-	failing  float64 // the share of requests without an answer
-	random   *rand.Rand
+	step     int
+	failing  float64         // the share of requests without an answer
 	answered map[string]bool // questions with scores, so a pass is a verdict
+	during   func()          // called once, while an object is judged
 }
 
 func (m *moody) ID() string { return "moody" }
 
-func questionText(manifest string, rules []judge.RuleText) string {
+func questionText(names *strings.Replacer, manifest string, rules []judge.RuleText) string {
 	texts := make([]string, 0, len(rules)+1)
 	for _, rule := range rules {
 		texts = append(texts, rule.Text)
 	}
-	return strings.Join(append(texts, manifest), "\n")
+	return strings.Join(append(texts, names.Replace(manifest)), "\n")
 }
 
-func violates(question, rule string) bool {
+func hashOf(values ...any) uint32 {
 	h := fnv.New32a()
-	_, _ = h.Write([]byte(question + rule))
-	return h.Sum32()%3 == 0
+	_, _ = fmt.Fprintln(h, values...)
+	return h.Sum32()
+}
+
+func violates(question, rule string) bool { return hashOf(question, rule)%3 == 0 }
+
+// fails reports whether there is no answer to a question. The caller holds mu.
+func (m *moody) fails(judge, question string) bool {
+	return float64(hashOf(m.seed, m.step, judge, question)%1000) < m.failing*1000
 }
 
 func (m *moody) Score(_ context.Context, r judge.ScoreRequest) (judge.ScoreResponse, error) {
 	m.mu.Lock()
+	during := m.during
+	m.during = nil
+	m.mu.Unlock()
+	if during != nil {
+		during()
+	}
+	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.random.Float64() < m.failing {
+	question := questionText(m.names, r.Manifest, r.Rules)
+	if m.fails("model", question) {
 		return judge.ScoreResponse{}, &judge.Error{Reason: judge.ReasonUnavailable, Message: "down"}
 	}
-	question := questionText(r.Manifest, r.Rules)
 	m.answered[question] = true
 	response := judge.ScoreResponse{Scores: map[string]float64{}}
 	for _, rule := range r.Rules {
@@ -88,8 +114,12 @@ func (m *moody) Score(_ context.Context, r judge.ScoreRequest) (judge.ScoreRespo
 func (m *moody) Review(_ context.Context, r judge.ReviewRequest) (judge.ReviewResponse, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.random.Float64() < m.failing {
-		return judge.ReviewResponse{}, &judge.Error{Reason: judge.ReasonRefused, Message: "no"}
+	if question := questionText(m.names, r.Manifest, r.Rules); m.fails("LLM", question) {
+		reason := judge.ReasonRefused
+		if hashOf(question)%2 == 0 {
+			reason = judge.ReasonTimeout
+		}
+		return judge.ReviewResponse{}, &judge.Error{Reason: reason, Message: "no"}
 	}
 	var response judge.ReviewResponse
 	for _, rule := range r.Rules {
@@ -99,25 +129,98 @@ func (m *moody) Review(_ context.Context, r judge.ReviewRequest) (judge.ReviewRe
 }
 
 // asks records what would be asked, without remembering an answer.
-type asks struct{ question string }
+type asks struct {
+	names    *strings.Replacer
+	question string
+}
 
 func (a *asks) ID() string { return "moody" }
 func (a *asks) Score(_ context.Context, r judge.ScoreRequest) (judge.ScoreResponse, error) {
-	a.question = questionText(r.Manifest, r.Rules)
+	a.question = questionText(a.names, r.Manifest, r.Rules)
 	return judge.ScoreResponse{}, errors.New("only asking")
 }
 func (a *asks) Review(context.Context, judge.ReviewRequest) (judge.ReviewResponse, error) {
 	return judge.ReviewResponse{}, errors.New("not reached")
 }
 
+// fullNamespaces is a client that can't write the reports of some namespaces, as if a
+// quota was used up.
+type fullNamespaces struct {
+	client.Client
+	full map[string]bool
+}
+
+func (c *fullNamespaces) check(object client.Object) error {
+	if object.GetObjectKind().GroupVersionKind().Group == reportVersion.Group && c.full[object.GetNamespace()] {
+		return apierrors.NewForbidden(schema.GroupResource{Group: reportVersion.Group, Resource: namespacedReports}, object.GetName(), errors.New("exceeded quota"))
+	}
+	return nil
+}
+
+func (c *fullNamespaces) Create(ctx context.Context, object client.Object, options ...client.CreateOption) error {
+	if err := c.check(object); err != nil {
+		return err
+	}
+	return c.Client.Create(ctx, object, options...)
+}
+
+func (c *fullNamespaces) Update(ctx context.Context, object client.Object, options ...client.UpdateOption) error {
+	if err := c.check(object); err != nil {
+		return err
+	}
+	return c.Client.Update(ctx, object, options...)
+}
+
+// thing is an object that a generated test changes. Whatever its kind, it has one value.
+type thing struct {
+	resource  schema.GroupResource
+	namespace string
+	name      string
+}
+
+var (
+	roles          = schema.GroupResource{Group: rbacv1.GroupName, Resource: "roles"}
+	storageClasses = schema.GroupResource{Group: storagev1.GroupName, Resource: "storageclasses"}
+	generatedKinds = []served.Kind{
+		configMapKind,
+		{GVK: rbacv1.SchemeGroupVersion.WithKind("Role"), Resource: roles, Namespaced: true},
+		{GVK: storagev1.SchemeGroupVersion.WithKind("StorageClass"), Resource: storageClasses},
+	}
+	thingNames = map[schema.GroupResource][]string{
+		configMaps: {"cm-0", "cm-1", "cm-2", "cm-3"},
+		// The second and the third look for the first one in a field selector.
+		roles:          {"role", "role,metadata.name=role", "x,metadata.name!=x", "a:b\\, c"},
+		storageClasses: {"class-0", "class-1"},
+	}
+)
+
+func (o thing) object(value string) client.Object {
+	switch o.resource {
+	case roles:
+		return &rbacv1.Role{Name: o.name, Namespace: o.namespace, Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{value}},
+		}}
+	case storageClasses:
+		return &storagev1.StorageClass{Name: o.name, Labels: map[string]string{"v": value}, Provisioner: "example.com/x"}
+	}
+	return &corev1.ConfigMap{Name: o.name, Namespace: o.namespace, Data: map[string]string{"v": value}}
+}
+
 // world is what a generated test changes.
 type world struct {
 	*fixture
+	seed       uint64
 	random     *rand.Rand
 	moody      *moody
+	client     *fullNamespaces
 	namespaces []string
 	old        []*policyReport // to be restored
 	log        []string
+	// moved are objects that changed during the last audit. What it says about them may
+	// be about what they were before.
+	moved map[thing]bool
+	// before is what the last check saw, unless the reports were edited since.
+	before map[string]reportResult
 }
 
 func (w *world) restartMoody() {
@@ -126,89 +229,193 @@ func (w *world) restartMoody() {
 		w.Fatal(err)
 	}
 	w.auditor, err = New(Options{
-		Config: w.config, Client: k8s, API: config, Rules: k8s, Discovery: w.auditor.discovery, State: w.state, Engine: engine,
+		Config: w.config, Client: w.client, API: config, Rules: k8s, Discovery: w.auditor.discovery, State: w.state, Engine: engine,
 	})
 	if err != nil {
 		w.Fatal(err)
 	}
 	w.auditor.now = func() time.Time { return time.Now().Add(w.offset) }
+	w.auditor.random = rand.New(rand.NewPCG(w.seed, uint64(len(w.log)))).Uint32
 }
 
 func pick[T any](w *world, items []T) T { return items[w.random.IntN(len(items))] }
 
+func (w *world) thing() thing {
+	kind := pick(w, generatedKinds)
+	o := thing{resource: kind.Resource, name: pick(w, thingNames[kind.Resource])}
+	if kind.Namespaced {
+		o.namespace = pick(w, w.namespaces)
+	}
+	return o
+}
+
+// violation returns the rule and the namespace of one that the last check saw, if there
+// was any. It prefers objects with several results: when only one of them goes, the
+// others stay.
+func (w *world) violation() (rule, namespace string, ok bool) {
+	object := func(r reportResult) string {
+		return w.moody.names.Replace(fmt.Sprint(r.Resources[0].Namespace, " ", r.Properties[propertyResource], " ", r.Resources[0].Name))
+	}
+	results := map[string]int{}
+	for _, result := range w.before {
+		results[object(result)]++
+	}
+	var found []reportResult
+	most := 0
+	for _, result := range w.before {
+		if result.Result != resultFail || result.Resources[0].Namespace == "" || results[object(result)] < most {
+			continue
+		}
+		if count := results[object(result)]; count > most {
+			most, found = count, nil
+		}
+		found = append(found, result)
+	}
+	if len(found) == 0 {
+		return "", "", false
+	}
+	slices.SortFunc(found, func(a, b reportResult) int { // the same order every time
+		return strings.Compare(object(a)+" "+a.Policy, object(b)+" "+b.Policy)
+	})
+	result := pick(w, found)
+	return result.Policy, result.Resources[0].Namespace, true
+}
+
+func (w *world) must(err error) {
+	w.Helper()
+	if client.IgnoreNotFound(err) != nil && !apierrors.IsAlreadyExists(err) {
+		w.Error(err) // also called while an object is judged
+	}
+}
+
+func (w *world) put(o thing, value string) {
+	if err := k8s.Create(w.Context(), o.object(value)); err != nil {
+		w.must(k8s.Update(w.Context(), o.object(value)))
+	}
+}
+
 func (w *world) reports() (reports []*policyReport) {
-	for _, item := range listReports(w.T, namespacedReport) {
+	for _, item := range slices.Concat(listReports(w.T, namespacedReport), listReports(w.T, clusterReport)) {
 		report := &policyReport{}
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(item.Object, report); err != nil {
 			w.Fatal(err)
 		}
 		reports = append(reports, report)
 	}
+	slices.SortFunc(reports, func(a, b *policyReport) int {
+		return strings.Compare(w.moody.names.Replace(a.Metadata.Namespace+"/"+a.Metadata.Name), w.moody.names.Replace(b.Metadata.Namespace+"/"+b.Metadata.Name))
+	})
 	return reports
+}
+
+func (w *world) audit() {
+	w.Helper()
+	w.moody.mu.Lock()
+	w.moody.step++
+	w.moody.mu.Unlock()
+	w.log = append(w.log, "audit")
+	w.run()
+	w.moody.mu.Lock()
+	w.moody.during = nil
+	w.moody.mu.Unlock()
 }
 
 // change does one random thing that users, judges or a restart can do.
 func (w *world) change() {
 	w.Helper()
 	ctx := w.Context()
-	name, namespace := fmt.Sprintf("cm-%d", w.random.IntN(6)), pick(w, w.namespaces)
+	o, namespace, value := w.thing(), pick(w, w.namespaces), fmt.Sprint(w.random.IntN(4))
 	ruleName := fmt.Sprintf("rule-%d", w.random.IntN(3))
-	action := w.random.IntN(16)
-	w.log = append(w.log, fmt.Sprintf("%d %s/%s %s", action, namespace, name, ruleName))
-	must := func(err error) {
-		if client.IgnoreNotFound(err) != nil && !strings.Contains(err.Error(), "already exists") {
-			w.Fatal(err)
-		}
-	}
+	action := w.random.IntN(28)
+	w.log = append(w.log, w.moody.names.Replace(fmt.Sprintf("%d %v=%s %s %s", action, o, value, namespace, ruleName)))
+	rule := &policyv1alpha1.Rule{}
+	getRule := func() bool { return k8s.Get(ctx, client.ObjectKey{Name: ruleName}, rule) == nil }
 	switch action {
-	case 0, 1, 2:
-		cm := &corev1.ConfigMap{Name: name, Namespace: namespace, Data: map[string]string{"v": fmt.Sprint(w.random.IntN(4))}}
-		if err := k8s.Create(ctx, cm); err != nil {
-			must(k8s.Update(ctx, cm))
-		}
-	case 3:
-		must(k8s.Delete(ctx, &corev1.ConfigMap{Name: name, Namespace: namespace}))
-	case 4, 5:
-		rule := &policyv1alpha1.Rule{}
+	case 0, 1, 2, 3:
+		w.put(o, value)
+	case 4:
+		w.must(k8s.Delete(ctx, o.object(value)))
+	case 5, 6:
 		text := fmt.Sprintf("Text %d.", w.random.IntN(2))
 		var exclude []string
 		if w.random.IntN(2) == 0 {
 			exclude = []string{namespace}
 		}
-		if k8s.Get(ctx, client.ObjectKey{Name: ruleName}, rule) != nil {
-			rule = w.rule(ruleName, "configmaps")
+		if !getRule() {
+			rule = w.rule(ruleName, "configmaps", "roles", "storageclasses")
+		}
+		if w.random.IntN(3) == 0 {
+			rule.Spec.Match.Resources = []string{pick(w, generatedKinds).Resource.Resource}
 		}
 		rule.Spec.Rule, rule.Spec.Match.Namespaces.Exclude = ruleName+": "+text, exclude
-		must(k8s.Update(ctx, rule))
-	case 6:
-		must(k8s.Delete(ctx, &policyv1alpha1.Rule{Name: ruleName}))
+		w.must(k8s.Update(ctx, rule))
 	case 7:
+		w.must(k8s.Delete(ctx, &policyv1alpha1.Rule{Name: ruleName}))
+	case 8, 9:
 		w.moody.failing = pick(w, []float64{0, 0.3, 1})
-	case 8:
-		w.config.MaxJudgments, w.config.MaxPerDay = 1+w.random.IntN(6), pick(w, []int{3, 1000})
-		w.restartMoody()
-	case 9:
-		w.offset += time.Duration(w.random.IntN(26)) * time.Hour
 	case 10:
-		exemption := &policyv1alpha1.Exemption{Name: "e", Namespace: namespace, Spec: policyv1alpha1.ExemptionSpec{
-			Rules: []string{ruleName}, Resources: []policyv1alpha1.ExemptedResource{{Resource: configMapResource, Name: name}}, Reason: "r",
+		w.config.MaxJudgments, w.config.MaxPerDay = 1+w.random.IntN(10), pick(w, []int{5, 1000})
+		w.restartMoody()
+	case 11, 12:
+		w.offset += time.Duration(w.random.IntN(26)) * time.Hour
+	case 13:
+		if o.namespace == "" {
+			return
+		}
+		exemption := &policyv1alpha1.Exemption{Name: "e", Namespace: o.namespace, Spec: policyv1alpha1.ExemptionSpec{
+			Rules: []string{ruleName}, Resources: []policyv1alpha1.ExemptedResource{{APIGroup: o.resource.Group, Resource: o.resource.Resource, Name: o.name}}, Reason: "r",
 		}}
 		if err := k8s.Create(ctx, exemption); err != nil {
-			must(k8s.Delete(ctx, exemption))
+			w.must(k8s.Delete(ctx, exemption))
 		}
-	case 11: // a rule is narrowed while the judges aren't asked, and then restored
-		rule := &policyv1alpha1.Rule{}
-		if k8s.Get(ctx, client.ObjectKey{Name: ruleName}, rule) != nil {
+	case 14, 15: // a rule is narrowed while the judges aren't asked, and then restored
+		if rule, in, ok := w.violation(); ok { // so that there is something to lose
+			ruleName, namespace = rule, in
+		}
+		if !getRule() {
 			return
 		}
 		exclude := rule.Spec.Match.Namespaces.Exclude
 		w.pause()
 		w.update(rule, func() { rule.Spec.Match.Namespaces.Exclude = []string{namespace} })
-		w.run()
+		w.audit()
 		w.check()
 		w.update(rule, func() { rule.Spec.Match.Namespaces.Exclude = exclude })
 		w.restartMoody()
+	case 16, 17: // an object changes or disappears while others are judged
+		remove := w.random.IntN(3) == 0
+		w.moody.during = func() {
+			w.moved[o] = true
+			if remove {
+				w.must(k8s.Delete(ctx, o.object(value)))
+			} else {
+				w.put(o, value)
+			}
+		}
+	case 18: // a rule changes while objects are judged, which interrupts the audit
+		if !getRule() {
+			return
+		}
+		w.moody.during = func() {
+			if getRule() { // its status has changed
+				rule.Spec.Rule = ruleName + ": Text " + value + "."
+				w.must(k8s.Update(ctx, rule))
+			}
+		}
+		w.audit()
+	case 19: // the reports of a namespace can't be written for some time
+		if w.random.IntN(3) == 0 {
+			namespace = "" // cluster-scoped objects
+		}
+		w.client.full[namespace] = !w.client.full[namespace]
+	case 20: // the Secret is lost
+		if w.random.IntN(3) == 0 {
+			w.state = NewState(nil, client.ObjectKey{})
+			w.restartMoody()
+			w.before = nil
+		}
 	default:
+		w.before = nil
 		w.tamper()
 	}
 }
@@ -229,7 +436,7 @@ func (w *world) tamper() {
 		return
 	case 1: // an old one
 		for _, old := range w.old {
-			if old.Metadata.Namespace == report.Metadata.Namespace && old.Metadata.Name == report.Metadata.Name {
+			if old.Kind == report.Kind && old.Metadata.Namespace == report.Metadata.Namespace && old.Metadata.Name == report.Metadata.Name {
 				report = old
 			}
 		}
@@ -251,7 +458,7 @@ func (w *world) tamper() {
 				}
 			}
 		}
-		annotation := fmt.Sprintf(`{"seal":"00112233445566778899aabbccddeeff","marks":{"configmaps":%q}}`,
+		annotation := fmt.Sprintf(`{"seal":"00112233445566778899aabbccddeeff","marks":{"configmaps":%[1]q,"roles.rbac.authorization.k8s.io":%[1]q}}`,
 			base64.StdEncoding.EncodeToString(data))
 		report.Metadata.Annotations, report.Results = map[string]string{compliantAnnotation: annotation}, nil
 	case 5:
@@ -282,10 +489,11 @@ func (w *world) shown() (passes map[string]int64, results map[string]reportResul
 	w.Helper()
 	passes, results = map[string]int64{}, map[string]reportResult{}
 	for _, report := range w.reports() {
-		passes[report.Metadata.Namespace] += report.Summary.Pass
+		namespace := report.Metadata.Namespace
+		passes[namespace] += report.Summary.Pass
 		for _, result := range report.Results {
-			key := report.Metadata.Namespace + " " + result.Resources[0].Name + " " + result.Policy
-			if _, ok := results[key]; ok {
+			key := resultKey(thing{schema.ParseGroupResource(result.Properties[propertyResource]), namespace, result.Resources[0].Name}, result.Policy)
+			if _, ok := results[key]; ok && !w.client.full[namespace] {
 				w.Fatalf("%s is reported twice", key)
 			}
 			results[key] = result
@@ -294,13 +502,11 @@ func (w *world) shown() (passes map[string]int64, results map[string]reportResul
 	return passes, results
 }
 
+func resultKey(o thing, rule string) string { return fmt.Sprintf("%v %s", o, rule) }
+
 // check compares what audit shows with the answers that the judges really gave.
 func (w *world) check() {
 	w.Helper()
-	var objects corev1.ConfigMapList
-	if err := k8s.List(w.Context(), &objects); err != nil {
-		w.Fatal(err)
-	}
 	rules, err := w.auditor.listRules(w.Context())
 	if err != nil {
 		w.Fatal(err)
@@ -309,113 +515,159 @@ func (w *world) check() {
 	if err != nil {
 		w.Fatal(err)
 	}
-	asked := &asks{}
+	asked := &asks{names: w.moody.names}
 	asker, err := judge.New(judge.Config{DecisionModel: asked, LLM: asked, CacheSize: -1})
 	if err != nil {
 		w.Fatal(err)
 	}
 	complies := map[string]int64{} // by namespace
 	passes, results := w.shown()
-	covered, unknown, wrong := map[string]int32{}, map[string]int32{}, []string{}
-	for _, cm := range objects.Items {
-		resource := match.Resource{Resource: configMapResource, Namespaced: true, Namespace: cm.Namespace}
-		if match.IsRestored(configMaps, cm.Name) {
-			continue
+	covered, loose, wrong := map[string]int32{}, map[string]int32{}, []string{}
+	unknown, unwritten := map[string]int32{}, map[string]int32{}
+	covers := func(rule *policyv1alpha1.Rule, k served.Kind, namespace string) bool {
+		return match.Covers(rule.Spec.Match, k.In(namespace), w.config.ExcludedNamespaces)
+	}
+	kindOf := func(r schema.GroupResource) served.Kind {
+		return generatedKinds[slices.IndexFunc(generatedKinds, func(k served.Kind) bool { return k.Resource == r })]
+	}
+	for o := range w.moved {
+		for _, rule := range rules {
+			if covers(rule, kindOf(o.resource), o.namespace) {
+				loose[rule.Name]++
+				complies[o.namespace]++
+			}
 		}
-		content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&cm)
-		if err != nil {
+	}
+	for _, k := range generatedKinds {
+		list := &unstructured.UnstructuredList{}
+		list.SetGroupVersionKind(k.GVK.GroupVersion().WithKind(k.GVK.Kind + "List"))
+		if err := k8s.List(w.Context(), list); err != nil {
 			w.Fatal(err)
 		}
-		u := &unstructured.Unstructured{Object: content}
-		u.SetGroupVersionKind(configMapKind.GVK)
-		input := judge.Input{Object: u.Object}
-		for _, rule := range rules {
-			if !match.Covers(rule.Spec.Match, resource, w.config.ExcludedNamespaces) {
+		for i := range list.Items {
+			object := &list.Items[i]
+			o := thing{k.Resource, object.GetNamespace(), object.GetName()}
+			input := judge.Input{Object: object.Object}
+			for _, rule := range rules {
+				if !covers(rule, k, o.namespace) {
+					continue
+				}
+				covered[rule.Name]++
+				if match.Exemption(exemptions[o.namespace], rule.Name, k.In(o.namespace), o.name, w.auditor.now()) == nil {
+					input.Rules = append(input.Rules, judge.RuleFrom(rule))
+				}
+			}
+			if len(input.Rules) == 0 || w.moved[o] {
 				continue
 			}
-			covered[rule.Name]++
-			if match.Exemption(exemptions[cm.Namespace], rule.Name, resource, cm.Name, w.auditor.now()) == nil {
-				input.Rules = append(input.Rules, judge.RuleFrom(rule))
+			if _, err := asker.Judge(w.Context(), input); err != nil {
+				w.Fatal(err)
 			}
-		}
-		if len(input.Rules) == 0 {
-			continue
-		}
-		if _, err := asker.Judge(w.Context(), input); err != nil {
-			w.Fatal(err)
-		}
-		for _, rule := range input.Rules {
-			result, reported := results[cm.Namespace+" "+cm.Name+" "+rule.Name]
-			judged := w.moody.answered[asked.question]
-			violated := violates(asked.question, rule.Text)
-			switch {
-			case judged && !violated:
-				complies[cm.Namespace]++
-				if reported && result.Result == resultFail && result.Properties[propertyOutdated] == "" {
-					wrong = append(wrong, "a violation that is none: "+cm.Name+" "+rule.Name)
+			for _, rule := range input.Rules {
+				key := resultKey(o, rule.Name)
+				result, reported := results[key]
+				judged := w.moody.answered[asked.question]
+				violated := violates(asked.question, rule.Text)
+				full := w.client.full[o.namespace] // then the reports are old
+				switch {
+				case judged && !violated:
+					complies[o.namespace]++
+					if reported && !full && result.Result == resultFail && result.Properties[propertyOutdated] == "" {
+						wrong = append(wrong, "a violation that is none: "+key)
+					}
+				case full && reported && result.Result == resultFail: // written before
+				case full:
+					unwritten[rule.Name]++ // so the status may not say that all is well
+				case !reported:
+					unknown[rule.Name]++ // so it has to be pending
 				}
-			case !reported:
-				unknown[rule.Name]++ // so it has to be pending
+				if before := w.before[key]; before.Result == resultFail && !full &&
+					reported && result.Properties[propertyOutcome] == string(judge.CouldNotJudge) {
+					wrong = append(wrong, "a failure replaced a violation: "+key)
+				}
 			}
 		}
 	}
 	for _, rule := range rules {
 		status := rule.Status
-		if *status.Covered != covered[rule.Name] || *status.Pending < unknown[rule.Name] ||
-			unknown[rule.Name] > 0 && status.Conditions[0].Status != metav1.ConditionFalse {
-			wrong = append(wrong, fmt.Sprintf("%s covers %d objects, %d are neither judged to comply nor reported, but the status is %s",
-				rule.Name, covered[rule.Name], unknown[rule.Name], status.Conditions[0].Message))
+		off := *status.Covered - covered[rule.Name]
+		if off > loose[rule.Name] || -off > loose[rule.Name] || *status.Pending < unknown[rule.Name] ||
+			unknown[rule.Name]+unwritten[rule.Name] > 0 && status.Conditions[0].Status != metav1.ConditionFalse {
+			wrong = append(wrong, fmt.Sprintf("%s covers %d objects, %d are neither judged to comply nor reported, %d more can't be, but the status is %s: %s",
+				rule.Name, covered[rule.Name], unknown[rule.Name], unwritten[rule.Name], status.Conditions[0].Reason, status.Conditions[0].Message))
 		}
 	}
 	for namespace, pass := range passes {
-		if pass > complies[namespace] {
-			wrong = append(wrong, fmt.Sprintf("the reports in %s count %d passes, but only %d were judged", namespace, pass, complies[namespace]))
+		if pass > complies[namespace] && !w.client.full[namespace] {
+			wrong = append(wrong, fmt.Sprintf("the reports in %q count %d passes, but only %d were judged", namespace, pass, complies[namespace]))
 		}
 	}
 	if len(wrong) > 0 {
 		w.Fatalf("%s\nafter:\n%s", strings.Join(wrong, "\n"), strings.Join(w.log, "\n"))
 	}
+	w.before = results
+	clear(w.moved)
 }
 
-var seeds = flag.Uint64("seeds", 6, "random sequences in TestGenerated")
+var (
+	seeds     = flag.Uint64("seeds", 16, "random sequences in TestGenerated")
+	firstSeed = flag.Uint64("first-seed", 0, "seed of the first sequence in TestGenerated")
+)
 
 // TestGenerated does random things and checks after every audit that whatever is shown
 // as compliant was judged so. After a change of how audit remembers verdicts, run it
 // with more sequences, as the README explains.
 func TestGenerated(t *testing.T) {
-	for seed := range *seeds {
+	for seed := *firstSeed; seed < *firstSeed+*seeds; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			f := newFixture(t)
-			w := &world{fixture: f, random: rand.New(rand.NewPCG(seed, 1))}
-			w.moody = &moody{random: rand.New(rand.NewPCG(seed, 2)), answered: map[string]bool{}}
-			w.namespaces = []string{f.namespace, f.otherNamespace("generated")}
+			w := &world{
+				fixture: f, seed: seed, random: rand.New(rand.NewPCG(seed, 1)), moved: map[thing]bool{},
+				client: &fullNamespaces{k8s, map[string]bool{}}, namespaces: []string{f.namespace, f.otherNamespace("generated")},
+			}
+			w.moody = &moody{seed: seed, answered: map[string]bool{}, names: strings.NewReplacer(w.namespaces[0], "ns-0", w.namespaces[1], "ns-1")}
+			if seed%4 != 3 { // with more, the order of the answers differs each time
+				w.config.Concurrency = 1
+			}
 			t.Cleanup(func() {
+				ctx := context.Background()
+				errs := []error{k8s.DeleteAllOf(ctx, &storagev1.StorageClass{})}
 				for _, namespace := range w.namespaces {
-					if err := errors.Join(k8s.DeleteAllOf(context.Background(), &corev1.ConfigMap{}, client.InNamespace(namespace)),
-						k8s.DeleteAllOf(context.Background(), &policyv1alpha1.Exemption{}, client.InNamespace(namespace))); err != nil {
-						t.Error(err)
+					for _, kind := range []client.Object{&corev1.ConfigMap{}, &rbacv1.Role{}, &policyv1alpha1.Exemption{}} {
+						errs = append(errs, k8s.DeleteAllOf(ctx, kind, client.InNamespace(namespace)))
 					}
+				}
+				if err := errors.Join(errs...); err != nil {
+					t.Error(err)
 				}
 			})
 			w.restartMoody()
 			for i := range 3 {
-				w.rule(fmt.Sprintf("rule-%d", i), "configmaps")
+				w.rule(fmt.Sprintf("rule-%d", i), "configmaps", "roles", "storageclasses")
+			}
+			for range 8 {
+				w.put(w.thing(), "0")
 			}
 			for range 30 {
 				for range 1 + w.random.IntN(4) {
 					w.change()
 				}
-				w.log = append(w.log, "audit")
-				w.run()
+				w.audit()
+				// It may have been interrupted, and then says nothing about the new rules.
+				if rules, err := w.auditor.listRules(t.Context()); err != nil {
+					t.Fatal(err)
+				} else if slices.ContainsFunc(rules, func(rule *policyv1alpha1.Rule) bool { return rule.Status.ObservedGeneration != rule.Generation }) {
+					w.audit()
+				}
 				w.check()
 			}
 			// Without trouble, everything is judged in the end.
 			w.moody.failing = 0
+			clear(w.client.full)
 			w.config.MaxJudgments, w.config.MaxPerDay = 1000, 1000
 			w.restartMoody()
 			w.offset += 2 * day
-			w.log = append(w.log, "audits without trouble")
-			w.run()
+			w.audit()
 			w.check()
 			rules, err := w.auditor.listRules(t.Context())
 			if err != nil {

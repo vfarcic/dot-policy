@@ -76,6 +76,8 @@ func runTests(m *testing.M) (code int) {
 		},
 		ErrorIfCRDPathMissing: true,
 	}
+	// With the cache, every list after a write waits up to 0.1 s for the cache to be current.
+	env.ControlPlane.GetAPIServer().Configure().Set("watch-cache", "false")
 	defer func() {
 		if err := env.Stop(); err != nil {
 			fmt.Fprintln(os.Stderr, "stopping envtest:", err)

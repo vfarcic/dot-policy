@@ -524,7 +524,7 @@ func TestFairQueue(t *testing.T) {
 	random := rand.New(rand.NewPCG(3, 4))
 	for range 200 {
 		limit := 1 + random.IntN(10)
-		bounded, all := queue{limit: limit}, queue{limit: 1 << 20}
+		bounded, all := queue{limit: limit, random: random.Uint32}, queue{limit: 1 << 20, random: random.Uint32}
 		for i, since := range random.Perm(random.IntN(300)) {
 			c := candidate{
 				namespace: fmt.Sprint(random.IntN(1 + random.IntN(20))), name: fmt.Sprint(i), id: uint64(i), since: int64(since),
@@ -542,7 +542,7 @@ func TestFairQueue(t *testing.T) {
 			t.Fatalf("limit %d: turns %q, want %q", limit, got, want)
 		}
 	}
-	q := queue{limit: 100}
+	q := queue{limit: 100, random: random.Uint32}
 	for i := range 50 {
 		q.add(candidate{namespace: "busy", name: fmt.Sprint(i), since: int64(i)})
 	}

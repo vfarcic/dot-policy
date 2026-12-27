@@ -19,7 +19,6 @@ package audit
 import (
 	"cmp"
 	"hash/maphash"
-	"math/rand/v2"
 	"slices"
 	"time"
 
@@ -44,14 +43,15 @@ type candidate struct {
 type queue struct {
 	// limit is the number of candidates that can be judged. Some more are kept, because
 	// some turn out not to need it.
-	limit int
-	items []candidate
+	limit  int
+	random func() uint32
+	items  []candidate
 }
 
 const spareCandidates = 4 // times the limit
 
 func (q *queue) add(c candidate) {
-	c.tie = rand.Uint32()
+	c.tie = q.random()
 	q.items = append(q.items, c)
 	// Nobody who is dropped here would have had a turn: whatever comes later can only
 	// push them further back.
