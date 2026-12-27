@@ -20,14 +20,18 @@ import (
 	"encoding/json"
 	"math/rand/v2"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"sigs.k8s.io/yaml"
 )
 
 func TestCompare(t *testing.T) {
 	const deleting = `metadata: {deletionTimestamp: "2026-12-27T00:00:00Z", finalizers: [a, b]}`
+	const deletingThree = `metadata: {deletionTimestamp: "2026-12-27T00:00:00Z", finalizers: [a, b, c]}`
 	const spec = "spec: {a: 1}"
 	tests := map[string]struct {
 		before, after string
@@ -48,7 +52,11 @@ func TestCompare(t *testing.T) {
 		"status that users write":  {before: `status: {a: 1}`, after: `status: {a: 2}`, noStatus: true, want: Changed},
 		"finalizer removed":        {before: deleting, after: `metadata: {deletionTimestamp: "2026-12-27T00:00:00Z", finalizers: [b]}`, want: FinalizersRemoved},
 		"all finalizers removed":   {before: deleting, after: `metadata: {deletionTimestamp: "2026-12-27T00:00:00Z"}`, want: FinalizersRemoved},
-		"finalizer added":          {before: deleting, after: `metadata: {deletionTimestamp: "2026-12-27T00:00:00Z", finalizers: [a, b, c]}`, want: Changed},
+		"finalizer added":          {before: deleting, after: deletingThree, want: Changed},
+		"finalizers reordered":     {before: deleting, after: `metadata: {deletionTimestamp: "2026-12-27T00:00:00Z", finalizers: [b, a]}`, want: Changed},
+		"finalizer repeated":       {before: deletingThree, after: `metadata: {deletionTimestamp: "2026-12-27T00:00:00Z", finalizers: [a, a]}`, want: Changed},
+		"removed and reordered":    {before: deletingThree, after: `metadata: {deletionTimestamp: "2026-12-27T00:00:00Z", finalizers: [c, a]}`, want: FinalizersRemoved},
+		"field named finalizers":   {before: `finalizers: [a, b]`, after: `finalizers: [a]`, want: Changed},
 		"finalizer and spec":       {before: deleting, after: "metadata: {deletionTimestamp: \"2026-12-27T00:00:00Z\"}\nspec: {a: 1}", want: Changed},
 		"finalizer, not deleted":   {before: `metadata: {finalizers: [a]}`, after: `{}`, want: Changed},
 		"deletion only in the new": {before: `metadata: {finalizers: [a]}`, after: `metadata: {deletionTimestamp: "2026-12-27T00:00:00Z"}`, want: Changed},
@@ -70,6 +78,44 @@ func TestCompare(t *testing.T) {
 				t.Errorf("same hash: %v", same)
 			}
 		})
+	}
+}
+
+// TestCompareManyFinalizers: users decide how many there are, and other requests wait for
+// the memory meanwhile.
+func TestCompareManyFinalizers(t *testing.T) {
+	object := func(finalizers ...string) *Object {
+		return readObject(t, `{"metadata":{"deletionTimestamp":"2026-01-01T00:00:00Z","finalizers":["`+strings.Join(finalizers, `","`)+`"]}}`, true, 1000)
+	}
+	many := make([]string, 100_000)
+	for i := range many {
+		many[i] = "example.com/" + strconv.Itoa(i)
+	}
+	few := many[:8000]
+	repeated := slices.Concat(few, slices.Repeat(few[7999:], 180_000))
+	for name, tt := range map[string]struct {
+		before, after *Object
+		want          Change
+	}{
+		"one of many is repeated": {object(few...), object(repeated...), Changed},
+		"one is removed":          {object(few...), object(few[1:]...), FinalizersRemoved},
+		"all are removed":         {object(many...), readObject(t, `{"metadata":{"deletionTimestamp":"x"}}`, true, 0), FinalizersRemoved},
+		"too many to tell":        {object(many...), object(many[1:]...), Changed},
+		"too many, the same":      {object(many...), object(many...), Unchanged},
+	} {
+		started := time.Now()
+		if got := Compare(tt.before, tt.after); got != tt.want {
+			t.Errorf("%s: %v, want %v", name, got, tt.want)
+		}
+		if took := time.Since(started); took > 100*time.Millisecond { // it took seconds
+			t.Errorf("%s: it takes %s", name, took)
+		}
+		if n := len(tt.before.finalizers); n > maxFinalizers {
+			t.Errorf("%s: %d are kept", name, n)
+		}
+	}
+	if content := object("a", "b").Content; !reflect.DeepEqual(content["metadata"].(map[string]any)["finalizers"], []any{"a", "b"}) {
+		t.Errorf("content = %v", content)
 	}
 }
 

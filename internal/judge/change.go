@@ -16,11 +16,6 @@ limitations under the License.
 
 package judge
 
-import (
-	"maps"
-	"slices"
-)
-
 // Change says how an update changes an object.
 type Change int
 
@@ -44,20 +39,38 @@ const (
 // to be read with the same setting for the status. Unlike the judges it sees the
 // last-applied annotation.
 func Compare(before, after *Object) Change {
-	if before == nil || after == nil ||
-		!maps.Equal(before.fields, after.fields) || !maps.Equal(before.metadata, after.metadata) {
+	if before == nil || after == nil || before.fields != after.fields || before.metadata != after.metadata {
 		return Changed
 	}
-	if slices.Equal(before.finalizers, after.finalizers) {
+	if before.allFinalizers == after.allFinalizers {
 		return Unchanged
 	}
-	if !before.deleted {
+	if !before.deleted || !onlyRemoved(before, after) {
 		return Changed
 	}
+	return FinalizersRemoved
+}
+
+// onlyRemoved reports whether after has some of the finalizers of before, in any order,
+// and no others. Users decide how many there are, so it must not take more than one look
+// at each.
+func onlyRemoved(before, after *Object) bool {
+	switch {
+	case after.finalizerCount >= before.finalizerCount:
+		return false
+	case after.finalizerCount == 0:
+		return true
+	case before.finalizerCount > maxFinalizers: // not all of them are known
+		return false
+	}
+	left := make(map[string]int, len(before.finalizers))
+	for _, finalizer := range before.finalizers {
+		left[finalizer]++
+	}
 	for _, finalizer := range after.finalizers {
-		if !slices.Contains(before.finalizers, finalizer) {
-			return Changed
+		if left[finalizer]--; left[finalizer] < 0 {
+			return false
 		}
 	}
-	return FinalizersRemoved
+	return true
 }

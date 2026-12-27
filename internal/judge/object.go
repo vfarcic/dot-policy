@@ -34,6 +34,9 @@ const (
 	maxDepth = 1000
 	// maxNumber is above the length of any number the API server writes.
 	maxNumber = 64
+	// maxFinalizers is how many are kept to tell whether some were removed. An object can
+	// have hundreds of thousands, but not for a reason.
+	maxFinalizers = 10_000
 )
 
 // ErrNotObject is returned for JSON that isn't an object. The error doesn't quote it.
@@ -57,11 +60,12 @@ type Object struct {
 	Owners any
 
 	// Hashes of the fields, without what Kubernetes maintains. The API server writes the
-	// old and the new object of a request the same way, so that equal fields have equal
-	// hashes.
-	fields, metadata map[string]digest
-	finalizers       []string
-	deleted          bool
+	// old and the new object of a request the same way and in the same order, so that equal
+	// ones have equal hashes. They take the same memory however many fields there are.
+	fields, metadata, allFinalizers digest
+	finalizerCount                  int
+	finalizers                      []string // the first maxFinalizers
+	deleted                         bool
 }
 
 // ReadObject reads one object, or null, for which it returns nil. If keep isn't 0,
@@ -81,9 +85,9 @@ func ReadObject(decoder *json.Decoder, hasStatusSubresource bool, keep int) (*Ob
 	if token != json.Delim('{') {
 		return nil, ErrNotObject
 	}
-	o := &Object{fields: map[string]digest{}, metadata: map[string]digest{}}
+	o := &Object{metadata: sha256.Sum256(nil)} // no metadata is the same as an empty one
 	r.object = o
-	content := map[string]any{}
+	content, fields := map[string]any{}, sha256.New()
 	err = r.eachField(func(field string) error {
 		if field == metadataField {
 			value, err := r.readMetadata()
@@ -97,14 +101,17 @@ func ReadObject(decoder *json.Decoder, hasStatusSubresource bool, keep int) (*Ob
 		if err != nil || maintained {
 			return err
 		}
-		o.fields[field] = sum
-		content[field] = value
+		r.addField(fields, field, sum)
+		if r.keeps() {
+			content[field] = value
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, ErrNotObject // the reason could quote it
 	}
-	if keep > 0 && !o.TooBig && !o.TooDeep {
+	fields.Sum(o.fields[:0])
+	if r.keeps() {
 		o.Content = content
 	}
 	return o, nil
@@ -115,25 +122,15 @@ func (o *Object) Hash() [sha256.Size]byte {
 	if o == nil {
 		return digest{}
 	}
-	h := sha256.New()
-	for _, fields := range []map[string]digest{o.fields, o.metadata} {
-		names := make([]string, 0, len(fields))
-		for name := range fields {
-			names = append(names, name)
-		}
-		slices.Sort(names)
-		_ = binary.Write(h, binary.LittleEndian, uint64(len(names))) // a hash has no errors
-		for _, name := range names {
-			sum, value := sha256.Sum256([]byte(name)), fields[name]
-			h.Write(sum[:])
-			h.Write(value[:])
-		}
-	}
-	for _, finalizer := range o.finalizers {
-		sum := sha256.Sum256([]byte(finalizer))
-		h.Write(sum[:])
-	}
-	return digest(h.Sum(nil))
+	return sha256.Sum256(slices.Concat(o.fields[:], o.metadata[:], o.allFinalizers[:]))
+}
+
+// addField adds a field to the hash of an object. There can be hundreds of thousands, so it
+// uses the same memory every time.
+func (r *objectReader) addField(h hash.Hash, name string, value digest) {
+	r.field = binary.LittleEndian.AppendUint64(r.field[:0], uint64(len(name)))
+	r.field = append(append(r.field, name...), value[:]...)
+	h.Write(r.field) // a hash has no errors
 }
 
 type objectReader struct {
@@ -144,7 +141,13 @@ type objectReader struct {
 	text    string // the last string that was a value
 	hash    hash.Hash
 	out     *bufio.Writer // to hash
+	field   []byte        // for addField
+	// finalizers says that the value being read is the list of finalizers.
+	finalizers bool
 }
+
+// keeps reports whether the content is still wanted.
+func (r *objectReader) keeps() bool { return r.limit > 0 && !r.object.TooBig && !r.object.TooDeep }
 
 func (r *objectReader) eachField(use func(string) error) error {
 	for {
@@ -178,7 +181,7 @@ func (r *objectReader) readMetadata() (map[string]any, error) {
 		return nil, ErrNotObject
 	}
 	r.add(len(metadataField) + 1)
-	metadata := map[string]any{}
+	metadata, fields := map[string]any{}, sha256.New()
 	err = r.eachField(func(field string) error {
 		maintained := slices.Contains(maintainedMetadata, field)
 		skip := ""
@@ -189,7 +192,9 @@ func (r *objectReader) readMetadata() (map[string]any, error) {
 		if field == "ownerReferences" {
 			r.size, r.object.TooBig, r.object.TooDeep = 0, false, false
 		}
+		r.finalizers = field == finalizersField
 		value, sum, empty, err := r.value(field, !maintained, skip)
+		r.finalizers = false
 		if err != nil {
 			return err
 		}
@@ -206,24 +211,19 @@ func (r *objectReader) readMetadata() (map[string]any, error) {
 		if maintained {
 			return nil
 		}
-		if field == finalizersField {
-			var ok bool
-			if r.object.finalizers, ok = value.([]string); !ok && !empty {
-				return ErrNotObject
-			}
-			list := make([]any, len(r.object.finalizers))
-			for i, finalizer := range r.object.finalizers {
-				list[i] = finalizer
-			}
-			metadata[field] = list
-			return nil
+		switch {
+		case empty: // the same as absent
+		case field == finalizersField:
+			r.object.allFinalizers = sum
+		default:
+			r.addField(fields, field, sum)
 		}
-		if !empty { // the same as absent
-			r.object.metadata[field] = sum
+		if r.keeps() {
+			metadata[field] = value
 		}
-		metadata[field] = value
 		return nil
 	})
+	fields.Sum(r.object.metadata[:0])
 	return metadata, err
 }
 
@@ -322,7 +322,7 @@ func (b *builder) token(token json.Token) {
 
 // value reads the value of a field. sum is its hash, and empty says that it is null, "",
 // {} or []. The value is nil if it isn't kept. The key skip of an object is left out of
-// it, but not of the hash. The value of the finalizers is always kept, as []string.
+// it, but not of the hash.
 func (r *objectReader) value(field string, keep bool, skip string) (value any, sum digest, empty bool, err error) {
 	r.hash.Reset()
 	r.out.Reset(r.hash)
@@ -334,7 +334,6 @@ func (r *objectReader) value(field string, keep bool, skip string) (value any, s
 		r.add(len(field) + 1)
 	}
 	keep = keep && r.limit > 0
-	finalizers := []string{}
 	b := builder{objectReader: r, skip: skip}
 	depth := 0
 	for tokens := 0; ; tokens++ {
@@ -351,8 +350,10 @@ func (r *objectReader) value(field string, keep bool, skip string) (value any, s
 				r.object.TooDeep = true
 			}
 		case string:
-			if r.text = t; field == finalizersField && depth == 1 {
-				finalizers = append(finalizers, t)
+			if r.text = t; r.finalizers && depth == 1 {
+				if r.object.finalizerCount++; r.object.finalizerCount <= maxFinalizers {
+					r.object.finalizers = append(r.object.finalizers, t)
+				}
 			}
 		}
 		if keep = keep && !r.object.TooBig && !r.object.TooDeep; keep {
@@ -364,8 +365,8 @@ func (r *objectReader) value(field string, keep bool, skip string) (value any, s
 			continue
 		}
 		empty = tokens == 1 || token == nil || token == ""
-		if _, isDelim := token.(json.Delim); isDelim && !empty && field == finalizersField {
-			return finalizers, sum, false, nil
+		if _, isDelim := token.(json.Delim); r.finalizers && !isDelim && !empty {
+			return nil, sum, false, ErrNotObject
 		}
 		return b.done, sum, empty, nil
 	}
