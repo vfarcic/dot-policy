@@ -105,7 +105,7 @@ func TestDefaults(t *testing.T) {
 		APIGroups: []string{"apps"},
 		Resources: []string{"*"},
 		Scope:     v1alpha1.AllScopes,
-	}, Severity: v1alpha1.SeverityMedium, Mode: v1alpha1.AuditMode}
+	}, Severity: v1alpha1.SeverityMedium, Mode: v1alpha1.AuditMode, OnJudgeFailure: v1alpha1.AdmitOnJudgeFailure}
 	if !reflect.DeepEqual(rule.Spec, want) {
 		t.Errorf("spec = %+v, want %+v", rule.Spec, want)
 	}
@@ -180,6 +180,17 @@ func TestValidation(t *testing.T) {
 		"mode: unknown": {with(`mode: Warn`), false},
 		"mode: case":    {with(`mode: enforce`), false},
 		"mode: empty":   {with(`mode: ""`), false},
+
+		"threshold: lowest":   {with(`thresholdPercent: 1`), true},
+		"threshold: highest":  {with(`thresholdPercent: 100`), true},
+		"threshold: zero":     {with(`thresholdPercent: 0`), false},
+		"threshold: too high": {with(`thresholdPercent: 101`), false},
+		"threshold: fraction": {with(`thresholdPercent: 0.7`), false},
+
+		"onJudgeFailure: Admit":   {with(`onJudgeFailure: Admit`), true},
+		"onJudgeFailure: Block":   {with(`onJudgeFailure: Block`), true},
+		"onJudgeFailure: unknown": {with(`onJudgeFailure: Ignore`), false},
+		"onJudgeFailure: empty":   {with(`onJudgeFailure: ""`), false},
 
 		"exclude: wildcard":      {match(`apiGroups: ["*"], namespaces: {exclude: ["sandbox-*", "*-dev"]}`), true},
 		"exclude: empty":         {match(`apiGroups: ["*"], namespaces: {exclude: [""]}`), false},

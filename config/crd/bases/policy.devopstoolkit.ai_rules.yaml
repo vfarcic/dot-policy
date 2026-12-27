@@ -151,6 +151,17 @@ spec:
                 - Audit
                 - Enforce
                 type: string
+              onJudgeFailure:
+                default: Admit
+                description: |-
+                  onJudgeFailure is what happens at admission when the decision model or the
+                  LLM can't answer, because it is down for example. Admit lets the manifest
+                  through with a warning. Block rejects it until it can be judged. It has no
+                  effect in Audit mode, which never blocks.
+                enum:
+                - Admit
+                - Block
+                type: string
               rule:
                 description: |-
                   rule is the policy in plain English, for example
@@ -171,6 +182,17 @@ spec:
                 - medium
                 - high
                 type: string
+              thresholdPercent:
+                description: |-
+                  thresholdPercent overrides, for this rule, the score a manifest needs from
+                  the decision model to be admitted without asking the LLM: 85 means 0.85.
+                  Raising it sends more manifests to the LLM. By default the threshold set
+                  with the decision model applies. Scores of different models aren't
+                  comparable, so review it when the model changes.
+                format: int32
+                maximum: 100
+                minimum: 1
+                type: integer
             required:
             - match
             - rule

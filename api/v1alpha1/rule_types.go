@@ -58,6 +58,17 @@ const (
 	EnforceMode RuleMode = "Enforce"
 )
 
+// JudgeFailureAction says what happens to a manifest that couldn't be judged.
+// +kubebuilder:validation:Enum=Admit;Block
+type JudgeFailureAction string
+
+const (
+	// AdmitOnJudgeFailure admits the manifest, visibly. It is the default.
+	AdmitOnJudgeFailure JudgeFailureAction = "Admit"
+	// BlockOnJudgeFailure rejects the manifest until it can be judged.
+	BlockOnJudgeFailure JudgeFailureAction = "Block"
+)
+
 // RuleSpec is a policy written in plain English and the resources it covers.
 type RuleSpec struct {
 	// rule is the policy in plain English, for example
@@ -91,6 +102,24 @@ type RuleSpec struct {
 	// +optional
 	// +kubebuilder:default=Audit
 	Mode RuleMode `json:"mode,omitempty"`
+
+	// thresholdPercent overrides, for this rule, the score a manifest needs from
+	// the decision model to be admitted without asking the LLM: 85 means 0.85.
+	// Raising it sends more manifests to the LLM. By default the threshold set
+	// with the decision model applies. Scores of different models aren't
+	// comparable, so review it when the model changes.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	ThresholdPercent *int32 `json:"thresholdPercent,omitempty"`
+
+	// onJudgeFailure is what happens at admission when the decision model or the
+	// LLM can't answer, because it is down for example. Admit lets the manifest
+	// through with a warning. Block rejects it until it can be judged. It has no
+	// effect in Audit mode, which never blocks.
+	// +optional
+	// +kubebuilder:default=Admit
+	OnJudgeFailure JudgeFailureAction `json:"onJudgeFailure,omitempty"`
 }
 
 // RuleMatch selects resources. A resource has to satisfy every field.
