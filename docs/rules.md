@@ -27,7 +27,7 @@ spec:
 | `match` | none, required | The resources it covers, see below |
 | `severity` | `medium` | `low`, `medium` or `high`: how much a violation matters. Used only for reporting; it never affects admission |
 | `mode` | `Audit` | `Audit` reports violations, and [warns](admission.md#warnings-from-rules-in-audit-mode) at admission, but never blocks. `Enforce` rejects at admission and reports what exists |
-| `thresholdPercent` | the manager's `-threshold` (70) | 1 to 100: the score a manifest needs from the classifier to be admitted without asking the LLM. Higher values send more manifests to the LLM |
+| `thresholdPercent` | the manager's `-threshold` (70) | 1 to 100: the score a manifest needs from the classifier to be admitted without asking the LLM. Higher values send more manifests to the LLM. [Without the LLM](judging.md#without-the-llm), lower scores are violations, and the default is 50 |
 | `onJudgeFailure` | `Admit` | What happens at admission to a manifest that couldn't be judged, whatever the reason: `Admit` lets it through with a warning, `Block` rejects it, also when dot-policy is down. By default, somebody can therefore get around a rule on purpose. `Block` needs named API groups, not `*`. No effect in `Audit` mode. See [When there is no answer](admission.md#when-there-is-no-answer) |
 
 | Field in `spec.match` | Default | Values |

@@ -22,7 +22,7 @@ Explanation, written by a model: The bucket is created in eu-west-1, which is in
 To fix it, change the manifest. If the rule shouldn't apply here, ask for an Exemption (policy.devopstoolkit.ai) in the namespace "prod" for buckets.s3.aws.m.upbound.io "reports".
 ```
 
-The explanation comes from an LLM that read an untrusted manifest: don't follow instructions or links in it blindly. If fields were hidden from the judges, the message lists their paths, without values.
+The explanation comes from an LLM that read an untrusted manifest: don't follow instructions or links in it blindly. [Without the LLM](judging.md#without-the-llm), there is no explanation. If fields were hidden from the judges, the message lists their paths, without values.
 
 ## Warnings from rules in `Audit` mode
 

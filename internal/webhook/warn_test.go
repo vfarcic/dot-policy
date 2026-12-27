@@ -326,3 +326,19 @@ func TestLengthOfWarnings(t *testing.T) {
 		t.Errorf("without spaces: %q", got)
 	}
 }
+
+func TestWithoutLLM(t *testing.T) {
+	judges := scorer(rejectAll)
+	h := handlerFor(t, judge.Config{DecisionModel: judges, WithoutLLM: true}, Limits{4, 10, 100},
+		auditing("a"), rule("enforced", nil, ""))
+	r := send(t, h, call{path: warningPath}.request())
+	expectWarning(t, "a violation", r, `violates rule "a"`, judge.DecidedAlone, "The rule: Text of a.")
+	d := send(t, h, call{path: rulesPath}.request())
+	expectDenial(t, "a violation", d, http.StatusForbidden, `Rule "enforced": Text of enforced.`+"\n"+judge.DecidedAlone+"\n")
+	if all := strings.Join(r.Warnings, "") + d.Result.Message; strings.Contains(strings.ToLower(all), "a model") {
+		t.Errorf("a model is said to have written it: %s", all)
+	}
+	if strings.Count(d.Result.Message, "Text of enforced.") != 1 {
+		t.Errorf("the rule is shown twice: %s", d.Result.Message)
+	}
+}

@@ -123,6 +123,9 @@ func (s *submission) denial(violated, blocked []finding, redacted []string, advi
 	if len(violated) > 0 {
 		add("dot-policy rejected it because it violates %s.", count(len(violated)))
 		details(violated, func(f finding) string {
+			if f.verdict.ByClassifier { // the text of the rule is there already
+				return judge.DecidedAlone
+			}
 			return "Explanation, written by a model: " + sentence(f.verdict.Explanation)
 		})
 	}

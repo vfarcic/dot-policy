@@ -256,6 +256,48 @@ func TestInvalidConfig(t *testing.T) {
 	}
 }
 
+// TestWithoutLLM: the classifier decides alone, and nothing reaches an LLM, not even one that
+// is configured.
+func TestWithoutLLM(t *testing.T) {
+	list := rules("Low.", "Between.", "High.", "Own threshold.")
+	strict := 0.8
+	list[3].Threshold = &strict
+	model := scores(map[string]float64{"Low.": 0.49, "Between.": 0.5, "High.": 0.9, "Own threshold.": 0.79})
+	llm := reviews("Low.", "Own threshold.")
+	e := newEngine(t, model, llm, func(c *judge.Config) {
+		c.WithoutLLM = true
+	})
+	result := mustJudge(t, e, "{apiVersion: v1, kind: ConfigMap}", list)
+	want := []judge.Outcome{judge.Violated, judge.Passed, judge.Passed, judge.Violated}
+	if got := outcomes(result); !slices.Equal(got, want) {
+		t.Errorf("outcomes = %v, want %v", got, want)
+	}
+	for i, v := range result.Verdicts {
+		if v.ByClassifier != (want[i] == judge.Violated) {
+			t.Errorf("%s: ByClassifier = %v", v.Rule, v.ByClassifier)
+		}
+	}
+	if got := result.Verdicts[0].Explanation; got != judge.DecidedAlone+" The rule: Low." {
+		t.Errorf("explanation = %q", got)
+	}
+	if llm.calls.Load() != 0 {
+		t.Errorf("%d requests to the LLM", llm.calls.Load())
+	}
+	if got := mustJudge(t, newEngine(t, model, llm, nil), "{apiVersion: v1, kind: ConfigMap}", list[:1]); got.Verdicts[0].ByClassifier {
+		t.Error("ByClassifier is set with an LLM")
+	}
+
+	if _, err := judge.New(judge.Config{DecisionModel: model, WithoutLLM: true}); err != nil {
+		t.Errorf("no LLM is needed: %v", err)
+	}
+	failing := newEngine(t, &fakeModel{score: func(context.Context, judge.ScoreRequest) (judge.ScoreResponse, error) {
+		return judge.ScoreResponse{}, errors.New("down")
+	}}, llm, func(c *judge.Config) { c.WithoutLLM = true })
+	if got := outcomes(mustJudge(t, failing, "{apiVersion: v1, kind: ConfigMap}", list[:1])); got[0] != judge.CouldNotJudge {
+		t.Errorf("without an answer = %v", got)
+	}
+}
+
 // TestFailures checks that no way for a judge to fail turns into a pass, that the
 // rest is still reported, and that a failure is judged again the next time.
 func TestFailures(t *testing.T) {
@@ -1131,6 +1173,10 @@ func TestFingerprint(t *testing.T) {
 		return f
 	}
 	want := fingerprint(variant{})
+	// Every cluster pays for all judgments again when this value changes.
+	if got := fmt.Sprintf("%x", want); got != "71048af42cdce6feda84584e4f121eed1e7fc45c2831eefff00642cf3ce3b266" {
+		t.Errorf("fingerprints differ from those that clusters have stored: %s", got)
+	}
 	reversed := rules("A.", "B.")
 	slices.Reverse(reversed)
 	for name, v := range map[string]variant{
@@ -1145,10 +1191,13 @@ func TestFingerprint(t *testing.T) {
 	}
 	half := 0.5
 	for name, v := range map[string]variant{
-		"a value":          {manifest: strings.Replace(manifest, "k: v", "k: w", 1)},
-		"a rule less":      {rules: rules("A.")},
-		"a threshold":      {rules: []judge.Rule{{Name: reversed[1].Name, Text: "A.", Threshold: &half}, reversed[0]}},
-		"the model":        {modelID: "other"},
+		"a value":     {manifest: strings.Replace(manifest, "k: v", "k: w", 1)},
+		"a rule less": {rules: rules("A.")},
+		"a threshold": {rules: []judge.Rule{{Name: reversed[1].Name, Text: "A.", Threshold: &half}, reversed[0]}},
+		"the model":   {modelID: "other"},
+		"no LLM": {change: func(c *judge.Config) {
+			c.WithoutLLM, c.Threshold = true, judge.DefaultThreshold
+		}},
 		"a redaction path": {change: func(c *judge.Config) { c.RedactPaths = []string{"data.k"} }},
 		"field descriptions": {change: func(c *judge.Config) {
 			c.Schemas = schemaFunc(func(schema.GroupVersionKind) (*apiextensionsv1.JSONSchemaProps, error) {

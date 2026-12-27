@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/vfarcic/dot-policy/internal/crd"
+	"github.com/vfarcic/dot-policy/internal/judge"
 	"github.com/vfarcic/dot-policy/internal/judge/jev"
 	"github.com/vfarcic/dot-policy/internal/judge/openai"
 	"github.com/vfarcic/dot-policy/internal/judgeflags"
@@ -220,6 +221,30 @@ func TestPassed(t *testing.T) {
 	}
 	if strings.Contains(stdout, "hunter22") {
 		t.Errorf("a secret is in\n%s", stdout)
+	}
+}
+
+func TestWithoutLLM(t *testing.T) {
+	j := newJudges(t)
+	t.Setenv(openai.KeyEnv, "")
+	j.down = "/chat/completions"
+	content := with(files{"examples/admit/two.yaml": configMap + "data: {note: OVERTURN}\n"})
+	code, stdout, stderr := execute(t, content, "-without-llm", ruleA)
+	if code != exitFailed || len(j.bodies) != 3 {
+		t.Errorf("exit code %d, %d requests\n%s", code, len(j.bodies), stderr)
+	}
+	for _, want := range []string{
+		"  expected: reject by a\n  actual: reject by a\n" +
+			"    a: Violated (score 0.000, threshold 0.50)\n      " + judge.DecidedAlone + "\n",
+		"  expected: admit\n  actual: reject by a\n", // nobody overturns it
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("no %q in\n%s", want, stdout)
+		}
+	}
+	_, stdout, _ = execute(t, content, "-without-llm", jsonFlag, ruleA)
+	if strings.Count(stdout, `"byClassifier": true`) != 2 {
+		t.Errorf("JSON = %s", stdout)
 	}
 }
 

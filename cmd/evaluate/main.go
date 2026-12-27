@@ -164,24 +164,26 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	var mu sync.Mutex
 	calls := map[judge.Component][]judge.Call{}
-	engine, err := judge.New(judge.Config{
-		DecisionModel: judges.DecisionModel, LLM: judges.LLM, Schemas: schemas, Threshold: o.judges.Threshold,
-		CacheSize:     -1, // every repeat has to be judged
-		MaxConcurrent: o.workers,
-		Timeout:       o.judges.Timeout(),
-		Hooks: judge.Hooks{Called: func(c judge.Call) {
-			mu.Lock()
-			defer mu.Unlock()
-			calls[c.Component] = append(calls[c.Component], c)
-		}},
-	})
+	config := judges.Config()
+	config.Schemas = schemas
+	config.CacheSize = -1 // every repeat has to be judged
+	config.MaxConcurrent = o.workers
+	config.Hooks = judge.Hooks{Called: func(c judge.Call) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls[c.Component] = append(calls[c.Component], c)
+	}}
+	engine, err := judge.New(config)
 	if err != nil {
 		return err
 	}
 
 	summary := Summary{
-		Date: time.Now().UTC().Format(time.DateOnly), DecisionModel: judges.DecisionModel.ID(), LLM: judges.LLM.ID(),
-		Threshold: o.judges.Threshold, Manifests: len(cases),
+		Date: time.Now().UTC().Format(time.DateOnly), DecisionModel: config.DecisionModel.ID(), LLM: "none",
+		Threshold: engine.Threshold(), Manifests: len(cases),
+	}
+	if !config.WithoutLLM {
+		summary.LLM = config.LLM.ID()
 	}
 	var records []record
 	var latencies []time.Duration
@@ -191,7 +193,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		records, latencies = append(records, batch...), append(latencies, times...)
-		summary.Runs = append(summary.Runs, scoreRun(cases, batch, o.judges.Threshold))
+		summary.Runs = append(summary.Runs, scoreRun(cases, batch, engine.Threshold()))
 	}
 	summary.Latency = percentiles(latencies)
 	summary.Calls = map[judge.Component]CallSummary{

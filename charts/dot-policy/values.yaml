@@ -20,8 +20,12 @@ judges:
   # OPENAI_API_KEY. Without it the manager runs but judges nothing. Restart the manager
   # after a change. Keys can't be set as values, because Helm would store them.
   existingSecret: dot-policy-judges
-  # From this score a manifest passes without asking the LLM.
+  # From this score a manifest passes without asking the LLM. The default is 0.5 with
+  # withoutLLM.
   # threshold: 0.7
+  # Never ask an LLM: every score below the threshold is a violation, without an
+  # explanation. Faster and cheaper, but wrong more often. OPENAI_API_KEY isn't needed.
+  # withoutLLM: false
   # Accept http URLs although API keys are set. Only for models inside the cluster.
   # allowHTTP: false
   decisionModel: {}

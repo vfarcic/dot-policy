@@ -310,7 +310,7 @@ func (s *subject) judged(result judge.Result) {
 		f := finding{
 			rule: v.Rule, outcome: v.Outcome, reason: string(v.Failure.Reason), message: v.Explanation, seconds: now,
 		}
-		if v.Outcome == judge.Violated {
+		if v.Outcome == judge.Violated && !v.ByClassifier {
 			f.message = modelPrefix + f.message
 		}
 		if previous != nil {

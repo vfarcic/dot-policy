@@ -1,6 +1,6 @@
 # How manifests are judged
 
-[Admission](admission.md), [audit](audit.md) and [`rule-test`](testing-rules.md) all judge in the same way. There are two judges: a classifier, also called decision model, and an LLM.
+[Admission](admission.md), [audit](audit.md) and [`rule-test`](testing-rules.md) all judge in the same way. There are two judges: a classifier, also called decision model, and an LLM, which [can be left out](#without-the-llm).
 
 1. The classifier scores the manifest against all rules that cover it, in one request. Scores at or above the threshold (0.7 by default) pass.
 2. The LLM gets the rules with lower scores, together with the descriptions of the manifest's fields from its CRD. It confirms or overturns each one, with an explanation. Every overturn is logged, without the explanation, because that may quote the manifest. If the descriptions don't fit the LLM, it is asked again without them.
@@ -13,12 +13,33 @@ How often they are wrong is in the [README](../README.md#how-often-it-is-wrong).
 |---|---|
 | `Passed` | The score reached the threshold |
 | `Overturned` | The score was too low, but the LLM found no violation |
-| `Violated` | The LLM confirmed the violation |
+| `Violated` | The LLM confirmed the violation, or the score was too low and there is [no LLM](#without-the-llm) |
 | `CouldNotJudge` | A judge failed. The verdict says which one and why; refusals (`Refused`) and answers that reached the token limit (`CutOff`) have their own reasons, because the manifest may have caused them. It never counts as a pass |
 | `ManifestTooBig` | The manifest is too big to judge: over 128 KiB as YAML by default, before or after redaction, more than a model accepts, or built so that finding the secrets in it takes far too much work |
 | `RulesTooBig` | The rules that cover the manifest are together [too big](rules.md#fields) for one request |
 
 CRD authors are trusted: the LLM relies on the defaults that field descriptions document, so a false one ("always private") can get a violation overturned.
+
+## Without the LLM
+
+With `-without-llm`, or `judges.withoutLLM: true` in the chart, the classifier decides alone: every score below the threshold is a violation. Nothing is sent to an LLM, and no `OPENAI_API_KEY` is needed. The option is off by default, and a missing key doesn't switch it on.
+
+You get faster and cheaper judgments, about 0.2 seconds and $0.00004 each in our evaluation. In exchange:
+
+- **More manifests are rejected by mistake,** because nothing overturns a low score. These are the results for the same 56 manifests with a violation and 47 clean ones as in the [README](../README.md#how-often-it-is-wrong), in each of three runs:
+
+  | | Violations let through | Clean manifests rejected |
+  |---|---|---|
+  | Classifier alone, threshold 0.7 | 0 of 56 | 9 of 47 |
+  | Classifier alone, threshold 0.5 | 0 of 56 | 2 to 4 of 47 |
+  | Classifier and LLM, threshold 0.7 | 1 to 2 of 56 | up to 1 of 47 |
+
+- **Nobody explains why.** Rejections, warnings and reports name the rule and say that the classifier decided without an explanation.
+- **The classifier sees no field descriptions from CRDs,** so it doesn't know defaults that only they document.
+
+Therefore the default threshold is 0.5 instead of 0.7 then. A `-threshold` that you set still counts, and so does a rule's `thresholdPercent`: review both, because they now decide what is rejected and not what the LLM gets. **We chose 0.5 with the same manifests that we measured it on, so expect worse, and [test your rules](testing-rules.md) with `-without-llm`.**
+
+Switching the option on or off judges everything again, also in [audits](audit.md#cost).
 
 ## Other models
 
@@ -29,7 +50,7 @@ So hosting both models yourself needs a classifier that offers Jev's API.
 
 We tested only `jev-1.16.0` and `gpt-6-luna`. Scores of different models aren't comparable, so set the threshold for the one you use, and [test your rules](testing-rules.md) again.
 
-API keys come only from the environment: `TYPESAFE_API_KEY` and `OPENAI_API_KEY`. The first is always needed, the second only for OpenAI's own URL. With a key set, an `http` URL is refused unless it is explicitly allowed (`-allow-http`), which is meant for models inside the cluster. Without a key, `http` is accepted, and manifests are then sent unencrypted. The manager warns at startup about judges reached over `http`.
+API keys come only from the environment: `TYPESAFE_API_KEY` and `OPENAI_API_KEY`. The first is always needed, the second only for OpenAI's own URL, and not [without the LLM](#without-the-llm). With a key set, an `http` URL is refused unless it is explicitly allowed (`-allow-http`), which is meant for models inside the cluster. Without a key, `http` is accepted, and manifests are then sent unencrypted. The manager warns at startup about judges reached over `http`.
 
 ## Time limits
 
@@ -37,7 +58,7 @@ The manager judges at most 64 manifests at the same time; the others wait. A jud
 
 ## What is sent to the judges
 
-Manifests leave the cluster unless both models are self-hosted. So does the text of the rules that cover them, which goes to both judges, and the LLM also gets field descriptions from the manifest's CRD. Neither is redacted, so don't put anything confidential there. A `Secret` is never sent. From other manifests, these are removed first:
+Manifests leave the cluster unless both models are self-hosted. [Without the LLM](#without-the-llm), only the classifier gets anything. The text of the rules that cover a manifest is sent too, to both judges, and the LLM also gets field descriptions from the manifest's CRD. Neither is redacted, so don't put anything confidential there. A `Secret` is never sent. From other manifests, these are removed first:
 
 - what Kubernetes maintains (`managedFields`, `uid` and similar, and `status` where it is a subresource) and the last-applied annotation
 - values that look like secrets, replaced with `<redacted>`:

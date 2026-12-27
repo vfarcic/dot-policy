@@ -11,7 +11,7 @@ Policy engines like Kyverno match specific fields of specific kinds. A rule like
 dot-policy judges what a manifest means:
 
 1. A fast, cheap classifier ([Jev](https://typesafe.ai)) scores each manifest against the rules that cover it. A high score passes.
-2. A low score goes to an LLM, which confirms the violation and explains it, or overturns it as a false positive.
+2. A low score goes to an LLM, which confirms the violation and explains it, or overturns it as a false positive. You can [leave out the LLM](docs/judging.md#without-the-llm): that is faster and cheaper, but wrong more often, and without explanations.
 
 It does that in two places. **Audit** reports violations of resources that already exist and blocks nothing. **Admission** judges changes: it warns about new violations, and rejects those of rules that you switch to `mode: Enforce`.
 
@@ -207,7 +207,7 @@ Manifests that a rule covers are sent to the classifier, and to the LLM if the s
 
 ## Cost
 
-A manifest costs one request to the classifier, and one to the LLM if the score is low. In our evaluation, at list prices of December 2026, that was about $0.00004 and $0.0004.
+A manifest costs one request to the classifier, and one to the LLM if the score is low. In our evaluation, at list prices of December 2026, that was about $0.00004 and $0.0004. [Without the LLM](docs/judging.md#without-the-llm), only the first is left.
 
 - **Audit** judges at most 5,000 resources a day by default, for $0.20 to $2.20 a day with small manifests. In a cluster with 20,000 covered resources, the first round takes four days. Results are remembered, but changing the text of a rule judges everything it covers again.
 - **Admission** has limits per user, but no total. By our estimate, somebody who uses up theirs all day can cost you about $150 with small manifests and $2,000 with the largest, and more [through service accounts](docs/admission.md#what-it-can-cost). Rules in `Audit` mode cost something there too, because they [warn](docs/admission.md#warnings-from-rules-in-audit-mode).

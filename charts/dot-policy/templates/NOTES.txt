@@ -4,7 +4,7 @@ dot-policy {{ .Chart.AppVersion }} is installed in the namespace {{ $namespace }
 
 Next steps:
 {{ if not (and $hasAccess (lookup "v1" "Secret" $namespace .Values.judges.existingSecret)) }}
-* Create the Secret with the API keys, and restart the manager. Until then nothing is judged. judges.env is a file with the lines TYPESAFE_API_KEY=... and OPENAI_API_KEY=...:
+* Create the Secret with the API keys, and restart the manager. Until then nothing is judged. judges.env is a file with {{ if .Values.judges.withoutLLM }}the line TYPESAFE_API_KEY=...{{ else }}the lines TYPESAFE_API_KEY=... and OPENAI_API_KEY=...{{ end }}:
 
     kubectl -n {{ $namespace }} create secret generic {{ .Values.judges.existingSecret }} \
       --from-env-file=judges.env

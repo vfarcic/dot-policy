@@ -287,15 +287,15 @@ func newEngine(o policyOptions, schemas judge.SchemaSource) (engine *judge.Engin
 	if err != nil {
 		return nil, "", err
 	}
-	engine, err = judge.New(judge.Config{
-		DecisionModel: judges.DecisionModel, LLM: judges.LLM, Schemas: schemas,
-		Threshold: o.judges.Threshold, Timeout: o.judges.Timeout(),
-		RedactPaths: splitList(o.redactPaths), MaxConcurrent: maxConcurrent,
-		Logger: ctrl.Log.WithName("judge"),
-		Hooks:  metrics.Hooks(),
-	})
-	if err != nil {
+	config := judges.Config()
+	config.Schemas, config.RedactPaths, config.MaxConcurrent = schemas, splitList(o.redactPaths), maxConcurrent
+	config.Logger, config.Hooks = ctrl.Log.WithName("judge"), metrics.Hooks()
+	if engine, err = judge.New(config); err != nil {
 		return nil, "", err
+	}
+	if config.WithoutLLM {
+		setupLog.Info("Judging without an LLM: every score below the threshold is a violation",
+			"threshold", engine.Threshold())
 	}
 	for _, component := range engine.Unencrypted() {
 		setupLog.Info("WARNING: manifests are sent unencrypted, because the URL of this judge uses http", "judge", component)

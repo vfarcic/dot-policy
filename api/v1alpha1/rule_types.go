@@ -107,8 +107,9 @@ type RuleSpec struct {
 
 	// thresholdPercent overrides, for this rule, the score a manifest needs from
 	// the decision model to be admitted without asking the LLM: 85 means 0.85.
-	// Raising it sends more manifests to the LLM. By default the threshold set
-	// with the decision model applies. Scores of different models aren't
+	// Raising it sends more manifests to the LLM. If the manager judges without an
+	// LLM, every lower score is a violation. By default the threshold set with the
+	// decision model applies. Scores of different models aren't
 	// comparable, so review it when the model changes.
 	// +optional
 	// +kubebuilder:validation:Minimum=1

@@ -64,7 +64,9 @@ spec:
           args:
             {{- include "dot-policy.args" . | nindent 12 }}
           env:
-            {{- range list "TYPESAFE_API_KEY" "OPENAI_API_KEY" }}
+            {{- $keys := list "TYPESAFE_API_KEY" }}
+            {{- if not .Values.judges.withoutLLM }}{{ $keys = append $keys "OPENAI_API_KEY" }}{{ end }}
+            {{- range $keys }}
             - name: {{ . }}
               valueFrom:
                 secretKeyRef:

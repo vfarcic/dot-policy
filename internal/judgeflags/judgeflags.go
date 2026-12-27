@@ -27,6 +27,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -38,10 +39,12 @@ import (
 
 // Config is what the flags set.
 type Config struct {
-	Jev       jev.Config
-	LLM       openai.Config
-	AllowHTTP bool
-	Threshold float64
+	Jev        jev.Config
+	LLM        openai.Config
+	WithoutLLM bool
+	AllowHTTP  bool
+	// Threshold is nil if it isn't set: the default depends on WithoutLLM.
+	Threshold *float64
 	MaxCalls  int64
 }
 
@@ -92,8 +95,17 @@ func (c *Config) Register(flags *flag.FlagSet, maxCalls int64) {
 // and limits its judgments itself.
 func (c *Config) RegisterJudges(flags *flag.FlagSet) {
 	c.MaxCalls = math.MaxInt64
-	flags.Float64Var(&c.Threshold, "threshold", judge.DefaultThreshold,
-		"score above 0 and up to 1 from which a manifest passes without asking the LLM")
+	flags.Func("threshold", fmt.Sprintf("score above 0 and up to 1 from which a manifest passes without asking the LLM "+
+		"(default %v, or %v with -without-llm)", judge.DefaultThreshold, judge.DefaultThresholdWithoutLLM), func(value string) error {
+		threshold, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			return errors.New("not a number")
+		}
+		c.Threshold = &threshold
+		return nil
+	})
+	flags.BoolVar(&c.WithoutLLM, "without-llm", false,
+		"never ask an LLM: every score below the threshold is a violation, without an explanation; needs no OPENAI_API_KEY")
 	flags.StringVar(&c.Jev.URL, "jev-url", jev.DefaultURL, "URL of the decision model, without /systemone")
 	flags.StringVar(&c.Jev.Model, "jev-model", jev.DefaultModel, "decision model")
 	flags.DurationVar(&c.Jev.Timeout, "jev-timeout", jev.DefaultTimeout, "limit for a request to the decision model")
@@ -108,23 +120,32 @@ func (c *Config) RegisterJudges(flags *flag.FlagSet) {
 // Timeout limits a judgment as a whole. The engine's default would cut off requests
 // that the flags give more time.
 func (c Config) Timeout() time.Duration {
+	if c.WithoutLLM {
+		return max(judge.DefaultTimeout, c.Jev.Timeout)
+	}
 	return max(judge.DefaultTimeout, c.Jev.Timeout+c.LLM.Timeout)
 }
 
 // Judges are configured judges that share the limit on requests.
 type Judges struct {
-	DecisionModel *jev.Model
-	LLM           *openai.Model
-	transport     *limitedTransport
+	config    judge.Config
+	transport *limitedTransport
 }
+
+// Config returns the settings of an engine that come from the flags.
+func (j *Judges) Config() judge.Config { return j.config }
 
 // Judges returns the judges. API keys come from the environment.
 func (c Config) Judges() (*Judges, error) {
 	if c.MaxCalls < 1 {
 		return nil, errors.New("-max-calls must be at least 1")
 	}
-	if !(c.Threshold > 0 && c.Threshold <= 1) { // also true for NaN
-		return nil, errors.New("-threshold must be above 0 and at most 1")
+	config := judge.Config{WithoutLLM: c.WithoutLLM, Timeout: c.Timeout()}
+	if c.Threshold != nil {
+		if !(*c.Threshold > 0 && *c.Threshold <= 1) { // also true for NaN
+			return nil, errors.New("-threshold must be above 0 and at most 1")
+		}
+		config.Threshold = *c.Threshold
 	}
 	transport := &limitedTransport{limit: c.MaxCalls, next: http.DefaultTransport}
 	c.Jev.Transport, c.LLM.Transport = transport, transport
@@ -133,11 +154,15 @@ func (c Config) Judges() (*Judges, error) {
 	if err != nil {
 		return nil, err
 	}
-	llm, err := openai.New(c.LLM)
-	if err != nil {
-		return nil, err
+	config.DecisionModel = decisionModel
+	if !c.WithoutLLM {
+		llm, err := openai.New(c.LLM)
+		if err != nil {
+			return nil, err
+		}
+		config.LLM = llm
 	}
-	return &Judges{decisionModel, llm, transport}, nil
+	return &Judges{config, transport}, nil
 }
 
 // Requests returns how many requests were sent.

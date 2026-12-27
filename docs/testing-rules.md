@@ -81,7 +81,8 @@ Flags go before the rule files. Each can also be set with an environment variabl
 | `-fail-on-warnings` | `false` | Treat [warnings](#writing-examples) like mistakes in files |
 | `-repeats` | `1` | How often to judge each example. About 2% of answers vary between runs; an example that gets the expected answer only sometimes is reported as unstable and fails the test |
 | `-max-calls` | `100` | Hard limit on requests to both judges together |
-| `-threshold` | `0.7` | For rules without `thresholdPercent`. Use what the cluster will use |
+| `-without-llm` | `false` | Test without the LLM, if the cluster [judges without it](judging.md#without-the-llm). Needs no `OPENAI_API_KEY` |
+| `-threshold` | `0.7`, or `0.5` with `-without-llm` | For rules without `thresholdPercent`. Use what the cluster will use |
 | `-jev-url`, `-jev-model`, `-llm-url`, `-llm-model` | Jev and OpenAI | Which models to use |
 | `-jev-timeout`, `-llm-timeout` | `5s`, `18s` | Limits for one request. Raise them for slow self-hosted models; the limit for a whole judgment grows with them |
 

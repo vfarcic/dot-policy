@@ -90,6 +90,7 @@ On 2026-12-27. These aren't open any more, and they replace the earlier principl
 |---|---|
 | **By default, only a judged violation is rejected.** Whatever couldn't be judged is admitted with a warning, whatever the reason. `onJudgeFailure: Block` rejects it instead | [When something can't be judged](#when-something-cant-be-judged) |
 | **Rules in `Audit` mode warn at admission,** with the rule's name and the LLM's explanation. They never reject | [Webhook](#webhook) |
+| **An option judges without the LLM** (`-without-llm`, `judges.withoutLLM`). It is off by default. A score below the threshold is then a violation, and the default threshold is 0.5 | [Judges](#judges) |
 | Audit's limits, 5,000 judgments a day and 1,000 per audit, stay on by default | [Audit](#audit) |
 
 ## Problem
@@ -200,6 +201,11 @@ spec:
 - **Decision model:** returns a score between 0 and 1 per rule. First adapter: Jev.
 - **LLM:** confirms or overturns a rejection and explains it. First adapter: OpenAI-compatible, with configurable URL and model.
 - **Threshold:** scores at or above it are admitted, lower ones go to the LLM. The default is 0.7. Scores of different models aren't comparable, so it is set with the decision model, with an optional override per rule (`spec.thresholdPercent`, 1 to 100). Expect to adjust it as we learn.
+- **Without the LLM** (decided by the user, off by default): the classifier decides alone, which is cheaper and faster and needs no OpenAI key.
+  - Only the option turns the LLM off. A missing key still means that nothing is judged, because a mistake in the installation must not change what is rejected.
+  - The default threshold is 0.5 then, because nobody overturns a low score. In the recorded runs, Jev alone missed none of the 56 violations at 0.7 or at 0.5, and rejected 9 or 2 to 4 of the 47 clean manifests. 0.5 was picked on these same manifests, so the documentation asks users to test their rules.
+  - Denials, warnings and reports say that the classifier decided without an explanation, with the text of the rule. They aren't marked as written by a model.
+  - The option is part of the fingerprint, so switching it judges everything again. Without it, fingerprints are what they were, which a test checks against a stored one.
 
 ### When something can't be judged
 

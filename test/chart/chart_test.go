@@ -679,3 +679,22 @@ func TestReportsOfOthers(t *testing.T) {
 	helm(t, "uninstall", release)
 	unchanged("uninstalling")
 }
+
+// TestWithoutLLM: the Pod gets no key that it doesn't need.
+func TestWithoutLLM(t *testing.T) {
+	for without, keys := range map[string][]any{
+		"false": {"TYPESAFE_API_KEY", "OPENAI_API_KEY"}, "true": {"TYPESAFE_API_KEY"},
+	} {
+		c := container(t, render(t, "--set=judges.withoutLLM="+without))
+		var names []any
+		for _, variable := range c["env"].([]any) {
+			if name := variable.(map[string]any)["name"]; strings.HasSuffix(name.(string), "_API_KEY") {
+				names = append(names, name)
+			}
+		}
+		arguments := c["args"].([]any)
+		if !slices.Equal(names, keys) || !slices.Contains(arguments, any("--without-llm="+without)) {
+			t.Errorf("withoutLLM=%s: keys %v, arguments %v", without, names, arguments)
+		}
+	}
+}

@@ -130,6 +130,24 @@ func TestManager(t *testing.T) {
 			t.Errorf("output:\n%s", output)
 		}
 	})
+	t.Run("without the LLM", func(t *testing.T) {
+		judges := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/systemone" {
+				t.Errorf("a request to %s", r.URL.Path)
+			}
+			_, _ = w.Write([]byte(`{"answers": {"R1": {"type": "noul", "noul": 0.4}}}`))
+		}))
+		defer judges.Close()
+		m := startManager(t, binary, kubeconfig, "TYPESAFE_API_KEY=k", "DOT_POLICY_WITHOUT_LLM=true",
+			"DOT_POLICY_ALLOW_HTTP=true", "DOT_POLICY_JEV_URL="+judges.URL, "DOT_POLICY_LLM_URL="+judges.URL,
+			"DOT_POLICY_NAMESPACE=default", "DOT_POLICY_WEBHOOK_SECRET="+name)
+		m.wait("violations", func() bool {
+			return reason() == policyv1alpha1.ReasonComplete && rule.Status.Violations != nil && *rule.Status.Violations >= 4
+		})
+		if output := m.stop(); !strings.Contains(output, "Judging without an LLM") {
+			t.Errorf("output:\n%s", output)
+		}
+	})
 	t.Run("with the webhook", func(t *testing.T) {
 		configuration := &admissionregistrationv1.ValidatingWebhookConfiguration{Name: name}
 		if err := k8s.Create(t.Context(), configuration); err != nil {

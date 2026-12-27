@@ -60,7 +60,7 @@ func TestCallLimit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		engine, err := judge.New(judge.Config{DecisionModel: judges.DecisionModel, LLM: judges.LLM, CacheSize: -1})
+		engine, err := judge.New(judges.Config())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -88,6 +88,36 @@ func TestJudgesRejects(t *testing.T) {
 	}
 	if _, err := parse(t).Judges(); err != nil {
 		t.Errorf("the defaults: %v", err)
+	}
+}
+
+// TestWithoutLLM: only the option turns the LLM off. A missing key doesn't.
+func TestWithoutLLM(t *testing.T) {
+	t.Setenv(jev.KeyEnv, "k")
+	t.Setenv(openai.KeyEnv, "")
+	if _, err := parse(t).Judges(); !errors.Is(err, judge.ErrNoKey) {
+		t.Errorf("without a key: %v", err)
+	}
+	t.Setenv(jev.KeyEnv, "")
+	if _, err := parse(t, "-without-llm").Judges(); !errors.Is(err, judge.ErrNoKey) || !strings.Contains(err.Error(), jev.KeyEnv) {
+		t.Errorf("without the classifier's key: %v", err)
+	}
+	t.Setenv(jev.KeyEnv, "k")
+	for arg, want := range map[string]float64{
+		"-llm-timeout=60s": judge.DefaultThresholdWithoutLLM, "-threshold=0.7": 0.7, "-threshold=0.3": 0.3,
+	} {
+		c := parse(t, "-without-llm", arg)
+		judges, err := c.Judges()
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine, err := judge.New(judges.Config())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if engine.Threshold() != want || judges.Config().LLM != nil || c.Timeout() != judge.DefaultTimeout {
+			t.Errorf("%s: threshold %v, LLM %v, timeout %s", arg, engine.Threshold(), judges.Config().LLM, c.Timeout())
+		}
 	}
 }
 

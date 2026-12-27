@@ -25,6 +25,7 @@ All values, with comments, are in [`values.yaml`](../charts/dot-policy/values.ya
 |---|---|---|
 | `replicas` | `2` | With one, manifests are admitted unjudged while its node is drained, or rejected by rules with `Block`. Each replica has its own cache and [limits per user](admission.md#limits-per-user) |
 | `priorityClassName`, `spreadOverNodes`, `podDisruptionBudget.enabled` | none, `ScheduleAnyway`, `true` | See [What `Block` needs](admission.md#what-block-needs) |
+| `judges.withoutLLM` (`-without-llm`) | `false` | Let the classifier [decide alone](judging.md#without-the-llm) |
 | `judges` | Jev and OpenAI | URLs, [models](judging.md#other-models), timeouts and the threshold |
 | `audit` | [Limits](audit.md#limits) | Interval and limits of audits |
 | `audit.customResources` | none | API groups of custom resources that audit may read |

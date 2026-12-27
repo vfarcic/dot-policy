@@ -178,8 +178,11 @@ func violationWarnings(violated []finding) []string {
 			return append(warnings, fmt.Sprintf("dot-policy: violates %d more rules (not enforced)", len(violated)-i))
 		}
 		name := limit(f.rule.Name, maxNameShown)
-		warnings = append(warnings, split(sentence(judge.OneLine(f.verdict.Explanation)),
-			fmt.Sprintf("dot-policy: violates rule %q (not enforced). A model explains: ", name),
+		first := fmt.Sprintf("dot-policy: violates rule %q (not enforced). ", name)
+		if !f.verdict.ByClassifier {
+			first += "A model explains: "
+		}
+		warnings = append(warnings, split(sentence(judge.OneLine(f.verdict.Explanation)), first,
 			fmt.Sprintf("dot-policy: rule %q, continued: ", name))...)
 	}
 	return warnings

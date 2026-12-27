@@ -178,6 +178,8 @@ type fixture struct {
 	auditor   *Auditor
 	offset    time.Duration // of the clock
 	state     *State
+	// withoutLLM counts from the next restart.
+	withoutLLM bool
 }
 
 // newFixture returns an auditor and a namespace. Everything the test creates through
@@ -215,7 +217,7 @@ func newFixture(t *testing.T) *fixture {
 func (f *fixture) restart(c client.Client, config *rest.Config) {
 	f.Helper()
 	engine, err := judge.New(judge.Config{
-		DecisionModel: f.judges, LLM: f.judges, Schemas: crd.NewCluster(c, c.RESTMapper()),
+		DecisionModel: f.judges, LLM: f.judges, WithoutLLM: f.withoutLLM, Schemas: crd.NewCluster(c, c.RESTMapper()),
 	})
 	if err != nil {
 		f.Fatal(err)
@@ -430,6 +432,30 @@ func TestLifecycle(t *testing.T) {
 	f.run()
 	if reports := listReports(t, namespacedReport); len(reports) != 0 {
 		t.Errorf("%d reports are left without rules", len(reports))
+	}
+}
+
+// TestWithoutLLM: turning the option on or off judges everything again, and reports say who
+// decided.
+func TestWithoutLLM(t *testing.T) {
+	f := newFixture(t)
+	f.rule("eu", "configmaps")
+	f.configMap(harmless, "fine")
+	f.configMap("bad", bad)
+	f.runAsking(2, "with the LLM")
+	for _, without := range []bool{true, false} {
+		f.withoutLLM = without
+		f.restart(k8s, config)
+		f.runAsking(2, fmt.Sprintf("without the LLM: %v", without))
+		f.expect("eu", 2, 1, 0, 0, policyv1alpha1.ReasonComplete)
+		result := f.results(f.namespace)["bad eu"]
+		_, byModel := result.Properties[propertyWrittenBy]
+		if result.Result != resultFail || byModel == without || strings.HasPrefix(result.Message, modelPrefix) == without ||
+			strings.HasPrefix(result.Message, judge.DecidedAlone+" The rule: ") != without {
+			t.Errorf("without the LLM: %v: %+v", without, result)
+		}
+		f.restart(k8s, config)
+		f.runAsking(0, "after a restart")
 	}
 }
 

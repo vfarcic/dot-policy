@@ -101,6 +101,8 @@ type verdictResult struct {
 	Score       *float64      `json:"score,omitempty"`
 	Threshold   float64       `json:"threshold"`
 	Explanation string        `json:"explanation,omitempty"`
+	// ByClassifier says that no LLM was asked.
+	ByClassifier bool `json:"byClassifier,omitempty"`
 }
 
 type summary struct {
@@ -146,7 +148,8 @@ func (e *exampleResult) add(judged judge.Result, err error) {
 	}
 	judgedAll := err == nil && len(judged.Verdicts) > 0
 	for _, v := range judged.Verdicts {
-		verdict := verdictResult{Rule: v.Rule, Outcome: v.Outcome, Threshold: v.Threshold, Explanation: v.Explanation}
+		verdict := verdictResult{Rule: v.Rule, Outcome: v.Outcome, Threshold: v.Threshold, Explanation: v.Explanation,
+			ByClassifier: v.ByClassifier}
 		if v.Scored {
 			verdict.Score = &v.Score
 		}
@@ -305,6 +308,8 @@ func (e *exampleResult) text(line func(string, ...any)) {
 			line("    %s: %s (%s)", v.Rule, v.Outcome, score)
 			switch {
 			case v.Explanation == "":
+			case v.ByClassifier:
+				line("      %s", judge.DecidedAlone)
 			case v.Outcome == judge.Violated || v.Outcome == judge.Overturned:
 				line("      LLM: %s", v.Explanation)
 			default:

@@ -46,6 +46,7 @@ app.kubernetes.io/name: dot-policy
 {{- end -}}
 {{- range list
   (list "threshold" $v.judges.threshold)
+  (list "without-llm" $v.judges.withoutLLM)
   (list "allow-http" $v.judges.allowHTTP)
   (list "jev-url" $v.judges.decisionModel.url)
   (list "jev-model" $v.judges.decisionModel.model)

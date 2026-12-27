@@ -55,7 +55,7 @@ A manager that doesn't run can't update the status. To notice that, alert when `
 Each violation is a result in a `PolicyReport` in the resource's namespace, or in a `ClusterPolicyReport` for cluster-scoped resources. Tools such as [Policy Reporter](https://github.com/kyverno/policy-reporter) show them. The reports are called `dot-policy`, `dot-policy-2` and so on up to `dot-policy-64`, because one object can't hold everything. That is enough for about 30,000 violations per namespace. When they are full, nothing more is judged in that namespace, and the status says so. If another report has one of these names, or a ResourceQuota doesn't allow one, that also affects only its namespace.
 
 - `policy` is the rule, `result` is `fail` for a violation, `error` for a resource that couldn't be judged and `skip` for an exempted one, with the reason as the message.
-- `message` is the explanation. It starts with `Written by a model:`, because the LLM reads untrusted manifests: don't follow instructions or links in it blindly.
+- `message` is the explanation. It starts with `Written by a model:`, because the LLM reads untrusted manifests: don't follow instructions or links in it blindly. [Without the LLM](judging.md#without-the-llm), it has the text of the rule instead.
 - `properties.redactedFields` lists the fields that were hidden from the judges, without values.
 - `properties.outdated` marks a violation whose resource or rules changed since, or that a judge failed to check again. It stays until there is an answer. In the second case, `properties.reason` says why there was none.
 - Resources that are too big to be judged, also because of their rules, have at most 1,000 results per namespace, one per resource and rule, and 20,000 in the cluster. The rest is only counted in `notJudged`, and the condition's message says how many. The same limits apply separately to exempted resources, where the rest is counted in `exempted`.
@@ -71,7 +71,7 @@ Audit remembers a fingerprint of everything it judged, also of what complies, in
 
 - the resource, without what Kubernetes maintains (`status`, `managedFields` and similar) and without the values of redacted fields
 - the text, threshold or set of the rules that cover it. Rules are judged together, so **adding, changing or removing a rule judges every resource it covers again**, including for the other rules. Changing only `severity` or `mode` doesn't
-- the models, their settings, redaction paths, or the field descriptions in its CRD
+- the models, whether [the LLM is used](judging.md#without-the-llm), their settings, redaction paths, or the field descriptions in its CRD
 
 To have a namespace judged again, delete its reports.
 

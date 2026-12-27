@@ -97,9 +97,12 @@ type Verdict struct {
 	Scored    bool
 	Threshold float64
 	// Explanation is for the person who submitted the manifest. It is written by
-	// the LLM, which reads untrusted input, unless a judge didn't answer. It may
-	// quote the manifest, so don't log it.
+	// the LLM, which reads untrusted input, unless a judge didn't answer or
+	// ByClassifier is set. It may quote the manifest, so don't log it.
 	Explanation string
+	// ByClassifier says that a violation wasn't confirmed by an LLM, because the engine
+	// judges without one.
+	ByClassifier bool
 	// Failure is set for CouldNotJudge, ManifestTooBig and RulesTooBig.
 	Failure Failure
 }

@@ -64,6 +64,9 @@
           "exclusiveMinimum": 0,
           "maximum": 1
         },
+        "withoutLLM": {
+          "type": "boolean"
+        },
         "allowHTTP": {
           "type": "boolean"
         },

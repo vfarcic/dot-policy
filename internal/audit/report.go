@@ -364,7 +364,7 @@ func (c *contents) results(key objectKey, r *record) []reportResult {
 		}
 		if f.isError() {
 			result.Result = resultError
-		} else {
+		} else if strings.HasPrefix(f.message, modelPrefix) { // not if the engine judges without an LLM
 			properties[propertyWrittenBy] = writtenByModel
 		}
 		if f.unanswered() {

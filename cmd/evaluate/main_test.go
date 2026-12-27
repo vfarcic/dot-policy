@@ -112,6 +112,16 @@ func TestTotals(t *testing.T) {
 	}
 }
 
+func TestWithoutLLM(t *testing.T) {
+	summary, requests := evaluate(t, "-without-llm", "-threshold", "0.7", "-max-calls", "115")
+	if engine := summary.Runs[0].Engine; engine.CleanBlocked.Count != 47 || engine.Unjudged != 0 {
+		t.Errorf("engine = %+v", engine)
+	}
+	if requests.Load() != 115 || summary.LLM != "none" || summary.Calls[judge.ComponentLLM].Calls != 0 {
+		t.Errorf("%d requests, summary = %+v", requests.Load(), summary)
+	}
+}
+
 func TestCallLimit(t *testing.T) {
 	summary, requests := evaluate(t, "-max-calls", "3", "-limit", "10", "-repeats", "2")
 	if requests.Load() != 3 || summary.HTTPRequests != 3 {

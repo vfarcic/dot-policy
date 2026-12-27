@@ -168,12 +168,9 @@ func test(ctx context.Context, o options) *report {
 		r.problem("", 0, err.Error())
 		return r
 	}
-	config := judge.Config{
-		DecisionModel: judges.DecisionModel, LLM: judges.LLM, Threshold: o.judges.Threshold,
-		CacheSize:     -1, // every repeat has to be judged
-		MaxConcurrent: o.concurrency,
-		Timeout:       o.judges.Timeout(),
-	}
+	config := judges.Config()
+	config.CacheSize = -1 // every repeat has to be judged
+	config.MaxConcurrent = o.concurrency
 	if definitions != nil { // a nil *crd.Files in the interface wouldn't be nil
 		config.Schemas = definitions
 	}

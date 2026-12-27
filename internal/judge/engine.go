@@ -41,14 +41,17 @@ import (
 
 // Defaults for Config.
 const (
-	DefaultThreshold        = 0.7
-	DefaultMaxManifestBytes = 128 * 1024
-	DefaultMaxRuleTokens    = 12_000
-	DefaultMaxFieldBytes    = 24 * 1024
-	DefaultCacheSize        = 10_000
-	DefaultCacheBytes       = 16 << 20
-	DefaultMaxConcurrent    = 16
-	DefaultTimeout          = 25 * time.Second
+	DefaultThreshold = 0.7
+	// DefaultThresholdWithoutLLM is lower because nobody corrects a low score then. See
+	// "Without the LLM" in docs/judging.md for the numbers.
+	DefaultThresholdWithoutLLM = 0.5
+	DefaultMaxManifestBytes    = 128 * 1024
+	DefaultMaxRuleTokens       = 12_000
+	DefaultMaxFieldBytes       = 24 * 1024
+	DefaultCacheSize           = 10_000
+	DefaultCacheBytes          = 16 << 20
+	DefaultMaxConcurrent       = 16
+	DefaultTimeout             = 25 * time.Second
 
 	// ruleOverheadTokens is what a rule costs besides its text: its question.
 	ruleOverheadTokens = 100
@@ -61,6 +64,13 @@ const (
 	// noExplanation is for a violation that the LLM confirmed without saying why. It
 	// still counts: the manifest can ask for an empty explanation.
 	noExplanation = "The model found a violation, but gave no explanation."
+
+	// noLLM takes the place of the LLM's ID in a question. No LLM has this ID.
+	noLLM = "none, the decision model decides"
+
+	// DecidedAlone starts the explanation of a verdict that is ByClassifier. The text of the
+	// rule follows.
+	DecidedAlone = "The classifier decided this, without an explanation."
 )
 
 var (
@@ -74,12 +84,15 @@ var (
 // default.
 type Config struct {
 	DecisionModel DecisionModel // required
-	LLM           LLM           // required
-	Schemas       SchemaSource  // optional; without it the LLM gets no field descriptions
+	LLM           LLM           // required, unless WithoutLLM is set
+	// WithoutLLM makes every score below the threshold a violation. It has to be asked for,
+	// so that a missing LLM is never taken for it.
+	WithoutLLM bool
+	Schemas    SchemaSource // optional; without it the LLM gets no field descriptions
 
 	// Threshold is the score from which a manifest is admitted without asking the
 	// LLM. Scores of different models aren't comparable, so set it together with
-	// DecisionModel.
+	// DecisionModel. The default depends on WithoutLLM.
 	Threshold float64
 	// MaxManifestBytes limits the manifest as YAML, before and after redaction,
 	// without what is never judged. A smaller one can still turn out too big for a
@@ -127,10 +140,15 @@ type Engine struct {
 
 // New returns an Engine.
 func New(config Config) (*Engine, error) {
-	if config.DecisionModel == nil || config.LLM == nil {
+	switch {
+	case config.DecisionModel == nil || config.LLM == nil && !config.WithoutLLM:
 		return nil, errors.New("a decision model and an LLM are required")
+	case config.WithoutLLM:
+		config.LLM = nil
+		setDefault(&config.Threshold, DefaultThresholdWithoutLLM)
+	default:
+		setDefault(&config.Threshold, DefaultThreshold)
 	}
-	setDefault(&config.Threshold, DefaultThreshold)
 	setDefault(&config.MaxManifestBytes, DefaultMaxManifestBytes)
 	setDefault(&config.MaxRuleTokens, DefaultMaxRuleTokens)
 	setDefault(&config.MaxFieldBytes, DefaultMaxFieldBytes)
@@ -173,6 +191,9 @@ func setDefault[T comparable](value *T, def T) {
 }
 
 func validScore(score float64) bool { return score >= 0 && score <= 1 } // false for NaN
+
+// Threshold returns the score that rules without one of their own need.
+func (e *Engine) Threshold() float64 { return e.config.Threshold }
 
 // Timeout returns the limit for a judgment as a whole.
 func (e *Engine) Timeout() time.Duration { return e.config.Timeout }
@@ -458,7 +479,9 @@ func (e *Engine) prepare(ctx context.Context, object map[string]any, rules []ord
 			"the %d rules that cover this manifest are together too big to judge it: about %d tokens, and the limit is %d; "+
 				"the manifest isn't the cause", len(rules), tokens, limit))
 	}
-	j.fields = crd.Describe(ctx, object, schema, e.config.MaxFieldBytes)
+	if !e.config.WithoutLLM { // nobody else reads them
+		j.fields = crd.Describe(ctx, object, schema, e.config.MaxFieldBytes)
+	}
 	if ctx.Err() != nil {
 		return j, e.failAll(j, waitFailure(ctx.Err(), interrupted))
 	}
@@ -529,7 +552,10 @@ type questionRule struct {
 func (e *Engine) question(j judgment) question {
 	q := question{
 		Manifest: j.manifest, Fields: j.fields,
-		DecisionModel: e.config.DecisionModel.ID(), LLM: e.config.LLM.ID(),
+		DecisionModel: e.config.DecisionModel.ID(), LLM: noLLM,
+	}
+	if !e.config.WithoutLLM {
+		q.LLM = e.config.LLM.ID()
 	}
 	for _, r := range j.rules {
 		q.Rules = append(q.Rules, questionRule{r.name, r.Text, r.threshold})
@@ -595,9 +621,13 @@ func (e *Engine) ask(ctx context.Context, j judgment) (verdicts []Verdict) {
 	for i, rule := range j.rules {
 		score := scores.Scores[rule.ID]
 		verdicts[i] = Verdict{Rule: rule.name, Score: score, Scored: true, Threshold: rule.threshold}
-		if score >= rule.threshold {
+		switch {
+		case score >= rule.threshold:
 			verdicts[i].Outcome = Passed
-		} else {
+		case e.config.WithoutLLM:
+			verdicts[i].Outcome, verdicts[i].ByClassifier = Violated, true
+			verdicts[i].Explanation = plain(DecidedAlone + " The rule: " + rule.Text)
+		default:
 			low = append(low, rule.RuleText)
 		}
 	}
