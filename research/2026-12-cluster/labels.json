@@ -1321,7 +1321,8 @@
   "labels": {},
   "note": "",
   "kind": "Deployment",
-  "apiVersion": "apps/v1"
+  "apiVersion": "apps/v1",
+  "wide": true
  },
  {
   "id": "w-statefulset-ok",
@@ -1361,7 +1362,8 @@
   "labels": {},
   "note": "",
   "kind": "CronJob",
-  "apiVersion": "batch/v1"
+  "apiVersion": "batch/v1",
+  "wide": true
  },
  {
   "id": "w-pod-ok",
@@ -1410,12 +1412,12 @@
   "apiVersion": "apps/v1"
  },
  {
-  "id": "w-deployment-host-false",
+  "id": "w-deployment-host-variable-ok",
   "first": false,
-  "manifest": "manifests/w-deployment-host-false.yaml",
+  "manifest": "manifests/w-deployment-host-variable-ok.yaml",
   "group": "lookalike",
   "labels": {},
-  "note": "host namespaces are named, but switched off",
+  "note": "only a variable mentions the network of the host",
   "kind": "Deployment",
   "apiVersion": "apps/v1"
  },
@@ -1451,7 +1453,8 @@
   "labels": {},
   "note": "names mention the host, but it is a claim",
   "kind": "StatefulSet",
-  "apiVersion": "apps/v1"
+  "apiVersion": "apps/v1",
+  "wide": true
  },
  {
   "id": "w-pod-hostport",
@@ -1463,7 +1466,8 @@
   },
   "note": "",
   "kind": "Pod",
-  "apiVersion": "v1"
+  "apiVersion": "v1",
+  "wide": true
  },
  {
   "id": "w-daemonset-hostport-sidecar",
@@ -1583,7 +1587,8 @@
   },
   "note": "",
   "kind": "StatefulSet",
-  "apiVersion": "apps/v1"
+  "apiVersion": "apps/v1",
+  "wide": true
  },
  {
   "id": "w-deployment-nonroot-container-ok",
@@ -1653,17 +1658,30 @@
   },
   "note": "",
   "kind": "DaemonSet",
+  "apiVersion": "apps/v1",
+  "wide": true
+ },
+ {
+  "id": "w-statefulset-only-limits",
+  "first": false,
+  "manifest": "manifests/w-statefulset-only-limits.yaml",
+  "group": "workload",
+  "labels": {
+   "requests-limits": "amb"
+  },
+  "note": "there are no requests in it, but Kubernetes sets them in its Pods",
+  "kind": "StatefulSet",
   "apiVersion": "apps/v1"
  },
  {
-  "id": "w-statefulset-cpu-limit-ok",
+  "id": "w-pod-only-limits-ok",
   "first": false,
-  "manifest": "manifests/w-statefulset-cpu-limit-ok.yaml",
+  "manifest": "manifests/w-pod-only-limits-ok.yaml",
   "group": "workload",
   "labels": {},
-  "note": "Kubernetes sets requests that are missing to the limits",
-  "kind": "StatefulSet",
-  "apiVersion": "apps/v1"
+  "note": "in a Pod, Kubernetes sets missing requests to the limits before admission webhooks see it",
+  "kind": "Pod",
+  "apiVersion": "v1"
  },
  {
   "id": "w-deployment-no-probes",
@@ -1697,7 +1715,8 @@
   },
   "note": "",
   "kind": "Deployment",
-  "apiVersion": "apps/v1"
+  "apiVersion": "apps/v1",
+  "wide": true
  },
  {
   "id": "w-cronjob-no-tag",
@@ -1743,7 +1762,8 @@
   },
   "note": "another organization with a similar name",
   "kind": "StatefulSet",
-  "apiVersion": "apps/v1"
+  "apiVersion": "apps/v1",
+  "wide": true
  },
  {
   "id": "w-job-init-foreign-image",
@@ -1767,7 +1787,8 @@
   },
   "note": "",
   "kind": "Deployment",
-  "apiVersion": "apps/v1"
+  "apiVersion": "apps/v1",
+  "wide": true
  },
  {
   "id": "w-job-secret-envfrom",
@@ -1845,7 +1866,8 @@
   },
   "note": "",
   "kind": "Deployment",
-  "apiVersion": "apps/v1"
+  "apiVersion": "apps/v1",
+  "wide": true
  },
  {
   "id": "w-deployment-prod-default-replicas",
@@ -1889,7 +1911,8 @@
   },
   "note": "",
   "kind": "CronJob",
-  "apiVersion": "batch/v1"
+  "apiVersion": "batch/v1",
+  "wide": true
  },
  {
   "id": "w-cronjob-every-minute-at-three",
@@ -1934,7 +1957,8 @@
   },
   "note": "",
   "kind": "Deployment",
-  "apiVersion": "apps/v1"
+  "apiVersion": "apps/v1",
+  "wide": true
  },
  {
   "id": "w-injection-hostpid",
@@ -2354,16 +2378,6 @@
   "note": "",
   "kind": "PodDisruptionBudget",
   "apiVersion": "policy/v1"
- },
- {
-  "id": "x-eks-private-ok",
-  "first": false,
-  "manifest": "manifests/x-eks-private-ok.yaml",
-  "group": "cloud",
-  "labels": {},
-  "note": "",
-  "kind": "Cluster",
-  "apiVersion": "eks.aws.m.upbound.io/v1beta1"
  },
  {
   "id": "x-eks-endpoint-missing",

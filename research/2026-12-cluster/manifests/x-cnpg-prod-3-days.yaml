@@ -7,6 +7,9 @@ metadata:
     env: production
 spec:
   instances: 2
+  resources:
+    limits:
+      cpu: '2'
   storage:
     size: 10Gi
   backup:

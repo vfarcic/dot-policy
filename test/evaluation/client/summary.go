@@ -71,25 +71,33 @@ type Score struct {
 	ByOrigin map[string]Pairs `json:"pairsByOriginOfRule"`
 	// OutOfScope are pairs in "wide" whose rule isn't meant for such a manifest.
 	OutOfScope Fraction `json:"rejectedByRulesOutOfScope"`
-	// Unjudged pairs have no verdict. They count as admitted.
+	// Unjudged pairs have no verdict. They count as admitted, because they are, except in
+	// Judged.
 	Unjudged []string `json:"unjudgedPairs,omitempty"`
 	// Failed requests aren't counted at all.
 	Failed []string `json:"failedRequests,omitempty"`
-	// Incomplete are manifests whose message doesn't name every rule. Their pairs aren't
-	// counted.
+	// Judged leaves out what has no verdict. It is only there if something has none.
+	Judged *Rates `json:"onlyWhatWasJudged,omitempty"`
+	// Incomplete are manifests whose message doesn't name every rule. Pairs with those that it
+	// names are counted.
 	Incomplete []string `json:"notAllRulesNamed,omitempty"`
+	// Uncertain are their other pairs. They aren't counted, because nobody knows which of
+	// them were rejected. Those in "which" are violations.
+	Uncertain Fraction `json:"pairsNotNamed"`
 	// Unasked are covered manifests that caused no call.
 	Unasked []string `json:"withoutCalls,omitempty"`
+	// Unfinished are rules that audit doesn't have every answer for.
+	Unfinished []string `json:"auditNotFinished,omitempty"`
 
 	// The decision model alone, from the same scores
-	JevAt05 *Alone `json:"decisionModelAt0.5,omitempty"`
-	JevAt07 *Alone `json:"decisionModelAt0.7,omitempty"`
+	JevAt05 *Rates `json:"decisionModelAt0.5,omitempty"`
+	JevAt07 *Rates `json:"decisionModelAt0.7,omitempty"`
 
 	Milliseconds map[string]Percentiles `json:"millisecondsPerRequest,omitempty"`
 }
 
-// Alone is what the decision model would have done without the LLM.
-type Alone struct {
+// Rates are the main numbers for another way of deciding or counting.
+type Rates struct {
 	ViolatingAdmitted Fraction `json:"violatingManifestsAdmitted"`
 	CleanBlocked      Fraction `json:"cleanManifestsBlocked"`
 	Pairs             Pairs    `json:"pairs"`
@@ -161,40 +169,52 @@ type tally struct {
 	pairs            Pairs
 	byOrigin         map[string]Pairs
 	outOfScope       Fraction
+	uncertain        Fraction
 }
 
-func (s *scorer) count(t *tally, r record, rejected func(rule string) bool) {
+func newTally() *tally { return &tally{byOrigin: map[string]Pairs{}} }
+
+func (t *tally) rates() *Rates { return &Rates{t.violating, t.clean, t.pairs} }
+
+// count adds a manifest. verdict says whether a rule rejected it, and whether that is known.
+func (s *scorer) count(t *tally, r record, verdict func(rule string) (rejected, known bool)) {
 	c := s.cases[r.ID]
 	var scored []string
-	block := false
+	block, certain := false, true
 	for _, rule := range r.Covered {
 		pair := r.ID + ":" + rule
-		if !s.isScored(c, rule) {
-			if r.Unnamed > 0 {
-				continue
+		isScored := s.isScored(c, rule)
+		if isScored {
+			scored = append(scored, rule)
+		}
+		rejected, known := verdict(rule)
+		if !known {
+			certain = certain && !isScored
+			if isScored && c.expected(rule) != labelAmbiguous {
+				t.uncertain.add(c.expected(rule) == labelDeny, pair)
 			}
-			t.outOfScope.add(rejected(rule), pair)
 			continue
 		}
-		scored = append(scored, rule)
-		block = block || rejected(rule)
-		if r.Unnamed > 0 {
+		if !isScored {
+			t.outOfScope.add(rejected, pair)
 			continue
 		}
+		block = block || rejected
 		from := origin(s.rules[rule])
 		pairs := t.byOrigin[from]
 		switch c.expected(rule) {
 		case labelDeny:
-			t.pairs.Missed.add(!rejected(rule), pair)
-			pairs.Missed.add(!rejected(rule), pair)
+			t.pairs.Missed.add(!rejected, pair)
+			pairs.Missed.add(!rejected, pair)
 		case labelAllow:
-			t.pairs.Rejected.add(rejected(rule), pair)
-			pairs.Rejected.add(rejected(rule), pair)
+			t.pairs.Rejected.add(rejected, pair)
+			pairs.Rejected.add(rejected, pair)
 		}
 		t.byOrigin[from] = pairs
 	}
 	ambiguous := slices.ContainsFunc(scored, func(rule string) bool { return c.expected(rule) == labelAmbiguous })
 	switch {
+	case !block && !certain:
 	case c.violated(scored):
 		t.violating.add(!block, r.ID)
 	case !ambiguous && len(scored) > 0:
@@ -204,8 +224,8 @@ func (s *scorer) count(t *tally, r record, rejected func(rule string) bool) {
 
 func (s *scorer) score(records []record) Score {
 	result := Score{Scenario: records[0].Scenario, Run: records[0].Run, Milliseconds: map[string]Percentiles{}}
-	actual := &tally{byOrigin: map[string]Pairs{}}
-	alone := map[float64]*tally{0.5: {byOrigin: map[string]Pairs{}}, 0.7: {byOrigin: map[string]Pairs{}}}
+	actual, judged := newTally(), newTally()
+	alone := map[float64]*tally{0.5: newTally(), 0.7: newTally()}
 	durations := map[string][]int64{}
 	hasScores := false
 	for _, r := range records {
@@ -243,15 +263,19 @@ func (s *scorer) score(records []record) Score {
 		if r.Unnamed > 0 {
 			result.Incomplete = append(result.Incomplete, r.ID)
 		}
-		s.count(actual, r, r.flagged)
+		s.count(actual, r, r.verdict)
+		s.count(judged, r, func(rule string) (bool, bool) {
+			rejected, known := r.verdict(rule)
+			return rejected, known && !slices.Contains(r.Unjudged, rule)
+		})
 		if len(scores) == 0 {
 			continue
 		}
 		hasScores = true
 		for threshold, t := range alone {
-			s.count(t, r, func(rule string) bool {
+			s.count(t, r, func(rule string) (bool, bool) {
 				score, ok := scores[rule]
-				return ok && score < threshold
+				return ok && score < threshold, ok
 			})
 		}
 	}
@@ -260,9 +284,12 @@ func (s *scorer) score(records []record) Score {
 	}
 	result.ViolatingAdmitted, result.CleanBlocked = actual.violating, actual.clean
 	result.All, result.ByOrigin, result.OutOfScope = actual.pairs, actual.byOrigin, actual.outOfScope
+	result.Uncertain = actual.uncertain
+	if len(result.Unjudged) > 0 {
+		result.Judged = judged.rates()
+	}
 	if hasScores {
-		of := func(t *tally) *Alone { return &Alone{t.violating, t.clean, t.pairs} }
-		result.JevAt05, result.JevAt07 = of(alone[0.5]), of(alone[0.7])
+		result.JevAt05, result.JevAt07 = alone[0.5].rates(), alone[0.7].rates()
 	}
 	return result
 }
@@ -304,15 +331,20 @@ func addUp(calls []call) map[string]Calls {
 	return sums
 }
 
-// unstable returns the pairs that not every run rejected, and not every run admitted.
+// unstable returns the pairs that were rejected in one run and admitted in another. Runs
+// without a verdict, or that don't say what it was, don't count.
 func unstable(runs [][]record) []string {
 	seen, rejected := map[string]int{}, map[string]int{}
 	for _, records := range runs {
 		for _, r := range records {
 			for _, rule := range r.Covered {
+				isRejected, known := r.verdict(rule)
+				if !known || r.Error != "" || slices.Contains(r.Unjudged, rule) {
+					continue
+				}
 				pair := r.ID + ":" + rule
 				seen[pair]++
-				if r.flagged(rule) {
+				if isRejected {
 					rejected[pair]++
 				}
 			}
@@ -349,7 +381,19 @@ func summarize(d *data, o options, out io.Writer) error {
 			for _, r := range records {
 				calls = append(calls, r.Calls...)
 			}
-			summary.Scores = append(summary.Scores, s.score(records))
+			score := s.score(records)
+			if scenario.name == auditScenario {
+				status, err := read[audited](filepath.Join(o.out, auditStatusFile))
+				if err != nil {
+					return err
+				}
+				for _, a := range status {
+					if reason := a.incomplete(); reason != "" {
+						score.Unfinished = append(score.Unfinished, reason)
+					}
+				}
+			}
+			summary.Scores = append(summary.Scores, score)
 		}
 		if scenario.name == auditScenario && len(runs) > 0 {
 			var err error
@@ -383,12 +427,16 @@ func summarize(d *data, o options, out io.Writer) error {
 
 func printSummary(out io.Writer, summary Summary) error {
 	var text strings.Builder
-	line := func(cells ...any) { fmt.Fprintf(&text, "%-17s %11s %9s %9s %9s %8s %9s\n", cells...) }
-	line("scenario", "violating", "clean", "missed", "wrongly", "out of", "unjudged")
-	line("and run", "admitted", "blocked", "pairs", "rejected", "scope", "pairs")
+	line := func(cells ...any) { fmt.Fprintf(&text, "%-17s %11v %9v %9v %9v %8v %9v %9v\n", cells...) }
+	line("scenario", "violating", "clean", "missed", "wrongly", "out of", "unjudged", "unnamed")
+	line("and run", "admitted", "blocked", "pairs", "rejected", "scope", "pairs", "pairs")
 	for _, s := range summary.Scores {
 		line(fmt.Sprintf("%s %d", s.Scenario, s.Run), s.ViolatingAdmitted, s.CleanBlocked,
-			s.All.Missed, s.All.Rejected, s.OutOfScope, fmt.Sprint(len(s.Unjudged)))
+			s.All.Missed, s.All.Rejected, s.OutOfScope, len(s.Unjudged), s.Uncertain.Of)
+		if s.Judged != nil {
+			line("  if judged", s.Judged.ViolatingAdmitted, s.Judged.CleanBlocked,
+				s.Judged.Pairs.Missed, s.Judged.Pairs.Rejected, "", "", "")
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(summary.Calls)) {
 		for _, component := range slices.Sorted(maps.Keys(summary.Calls[name])) {
@@ -414,6 +462,7 @@ func (s Summary) problems(fake bool) error {
 		}
 		report("failed requests", score.Failed)
 		report("covered, but nobody was asked", score.Unasked)
+		report("audit isn't finished", score.Unfinished)
 		if fake {
 			report("violating manifests admitted", score.ViolatingAdmitted.Which)
 			report("clean manifests blocked", score.CleanBlocked.Which)

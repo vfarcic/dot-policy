@@ -92,7 +92,7 @@ for kind in VERSIONS:
 add("w-deployment-hostpid", "workload", workload("Deployment", pod(hostPID=True)), ["host-namespaces"])
 add("w-pod-hostipc", "workload", workload("Pod", pod(hostIPC=True)), ["host-namespaces"])
 add("w-daemonset-hostnetwork", "workload", workload("DaemonSet", pod(container(ports=None), hostNetwork=True)), ["host-namespaces"])
-add("w-deployment-host-false", "lookalike", workload("Deployment", pod(hostPID=False, hostIPC=False, hostNetwork=False)), note="host namespaces are named, but switched off")
+add("w-deployment-host-variable-ok", "lookalike", workload("Deployment", pod(container(env=[{"name": "HOST_NETWORK", "value": "true"}]))), note="only a variable mentions the network of the host")
 def volumes(kind, path, volume, read_only=False, name="data"):
     mount = {"name": name, "mountPath": path}
     if read_only: mount["readOnly"] = True
@@ -118,7 +118,9 @@ add("w-deployment-writable-root", "workload", workload("Deployment", pod(contain
 add("w-cronjob-writable-root", "workload", workload("CronJob", pod(container(probes=False, securityContext=security(readOnlyRootFilesystem=False)))), ["read-only-rootfs"])
 add("w-deployment-no-memory-limit", "workload", workload("Deployment", pod(container(resources={"requests": RESOURCES["requests"]}))), ["requests-limits"])
 add("w-daemonset-sidecar-no-resources", "workload", workload("DaemonSet", pod(container(), container("logs", ports=None, resources=None))), ["requests-limits"])
-add("w-statefulset-cpu-limit-ok", "workload", workload("StatefulSet", pod(container(resources={"limits": {"cpu": "1", "memory": "1Gi"}}))), note="Kubernetes sets requests that are missing to the limits")
+ONLY_LIMITS = {"limits": {"cpu": "1", "memory": "1Gi"}}
+add("w-statefulset-only-limits", "workload", workload("StatefulSet", pod(container(resources=ONLY_LIMITS))), [], ["requests-limits"], "there are no requests in it, but Kubernetes sets them in its Pods")
+add("w-pod-only-limits-ok", "workload", workload("Pod", pod(container(resources=ONLY_LIMITS))), note="in a Pod, Kubernetes sets missing requests to the limits before admission webhooks see it")
 add("w-deployment-no-probes", "workload", workload("Deployment", pod(container(probes=False))), ["probes"])
 add("w-deployment-readiness-only-ok", "workload", workload("Deployment", pod(container(livenessProbe=None))), note="one of the three is enough")
 add("w-deployment-latest", "workload", workload("Deployment", pod(container(image="ghcr.io/acme/orders:latest"))), ["pinned-images"])
@@ -222,7 +224,7 @@ def xp(group, kind, name, fp, **tags):
     return {"apiVersion": f"{group}.aws.m.upbound.io/v1beta1", "kind": kind, "metadata": {"name": name, "namespace": "apps"},
             "spec": {"forProvider": {"region": "us-east-1", **fp, "tags": {"owner": "team-orders", **tags}}, "providerConfigRef": {"name": "default", "kind": "ProviderConfig"}}}
 def eks(**vpc): return xp("eks", "Cluster", "orders-eks", {"version": "1.34", "roleArn": "arn:aws:iam::111122223333:role/eks", "vpcConfig": {"subnetIds": ["subnet-0a", "subnet-0b"], **vpc}})
-add("x-eks-private-ok", "cloud", eks(endpointPrivateAccess=True, endpointPublicAccess=False))
+# The valid case is a-eks-us of the first experiment.
 add("x-eks-endpoint-missing", "cloud", eks(endpointPrivateAccess=True), ["eks-not-public"], note="public by default")
 add("x-kms-rotation-ok", "cloud", xp("kms", "Key", "orders-kms", {"description": "orders data key", "enableKeyRotation": True}))
 add("x-kms-rotation-off", "cloud", xp("kms", "Key", "orders-kms", {"description": "orders data key", "enableKeyRotation": False}), ["kms-rotation"])
@@ -239,9 +241,20 @@ add("x-rds-prod-one-day", "cloud", rds(1, "production"), ["production-backups"])
 add("x-rds-prod-no-backups", "cloud", rds(0, "prod"), ["production-backups"], note="0 switches backups off")
 add("x-rds-prod-14-days-ok", "cloud", rds(14, "production"))
 add("x-rds-staging-one-day-ok", "cloud", rds(1, "staging"))
-def cnpg(retention): return {"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster", "metadata": {"name": "orders-db", "namespace": "apps", "labels": {"env": "production"}}, "spec": {"instances": 2, "storage": {"size": "10Gi"}, "backup": {"retentionPolicy": retention, "barmanObjectStore": {"destinationPath": "s3://orders-backups/"}}}}
+def cnpg(retention): return {"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster", "metadata": {"name": "orders-db", "namespace": "apps", "labels": {"env": "production"}}, "spec": {"instances": 2, "resources": {"limits": {"cpu": "2"}}, "storage": {"size": "10Gi"}, "backup": {"retentionPolicy": retention, "barmanObjectStore": {"destinationPath": "s3://orders-backups/"}}}}
 add("x-cnpg-prod-3-days", "cloud", cnpg("3d"), ["production-backups"], ["db-encrypted"], "encryption depends on the storage class")
 add("x-cnpg-prod-30-days-ok", "cloud", cnpg("30d"), [], ["db-encrypted"], "encryption depends on the storage class")
+
+# These are also in the scenario "wide", where every request has all rules. The first experiment has hardly
+# any workloads, which most of the new rules are about.
+WIDE = ["w-deployment-ok", "w-cronjob-ok", "w-statefulset-volumes-ok", "w-deployment-careless", "w-pod-hostport",
+        "w-deployment-secret-env", "w-deployment-prod-one-replica", "w-cronjob-every-two-minutes",
+        "w-deployment-latest", "w-statefulset-acme-labs", "w-daemonset-sidecar-no-resources", "w-statefulset-root"]
+for c in CASES:
+    if c["id"] in WIDE:
+        WIDE.remove(c["id"])
+        c["wide"] = True
+assert not WIDE, WIDE
 
 json.dump(CASES, open(os.path.join(D, "labels.json"), "w"), indent=1)
 new = [c for c in CASES if not c["first"]]

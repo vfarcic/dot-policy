@@ -38,6 +38,13 @@ func (a answer) flagged(rule string) bool {
 	return slices.Contains(a.Rejected, rule) || slices.Contains(a.Warned, rule)
 }
 
+// verdict reports whether the rule is violated, and whether the answer says so. A message
+// names only some of the rules if there are many.
+func (a answer) verdict(rule string) (rejected, known bool) {
+	rejected = a.flagged(rule)
+	return rejected, rejected || a.Unnamed == 0 || slices.Contains(a.Unjudged, rule)
+}
+
 const (
 	deniedBy  = `admission webhook "`
 	rejection = "denied the request: dot-policy rejected it because it violates "

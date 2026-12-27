@@ -51,7 +51,9 @@ const (
 type testCase struct {
 	ID string `json:"id"`
 	// First says that it is from the first experiment.
-	First    bool              `json:"first"`
+	First bool `json:"first"`
+	// Wide adds it to the scenario "wide".
+	Wide     bool              `json:"wide"`
 	Manifest string            `json:"manifest"`
 	Group    string            `json:"group"`
 	Labels   map[string]string `json:"labels"`
@@ -175,8 +177,9 @@ func (d *data) customGroups() []string {
 // scenario is a set of rules and manifests.
 type scenario struct {
 	name string
-	// onlyFirst leaves out the manifests that the first experiment doesn't have.
-	onlyFirst bool
+	// onlyFirst leaves out the manifests that the first experiment doesn't have, except for
+	// those that are wide.
+	onlyFirst, wide bool
 	// firstRules leaves out the other rules.
 	firstRules bool
 	// everywhere lets every rule cover everything.
@@ -189,8 +192,8 @@ const auditScenario = "audit"
 var scenarios = []scenario{
 	// Like the evaluation without a cluster
 	{name: "six", onlyFirst: true, firstRules: true, everywhere: true, mode: policyv1alpha1.EnforceMode},
-	// The same, with all rules in each request
-	{name: "wide", onlyFirst: true, everywhere: true, mode: policyv1alpha1.EnforceMode},
+	// The same with all rules in each request, and with some manifests made for the new rules
+	{name: "wide", onlyFirst: true, wide: true, everywhere: true, mode: policyv1alpha1.EnforceMode},
 	// As it is meant to be used
 	{name: "scoped", mode: policyv1alpha1.EnforceMode},
 	// The script changes the manager for these.
@@ -250,7 +253,7 @@ func (d *data) rulesOf(s scenario) []policyv1alpha1.Rule {
 func (d *data) casesOf(s scenario) []*testCase {
 	var cases []*testCase
 	for _, c := range d.cases {
-		if c.First || !s.onlyFirst {
+		if c.First || !s.onlyFirst || s.wide && c.Wide {
 			cases = append(cases, c)
 		}
 	}

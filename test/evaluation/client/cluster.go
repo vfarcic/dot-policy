@@ -115,6 +115,8 @@ func connect(kubeconfig string) (*cluster, error) {
 	return c, err
 }
 
+var errTooLong = errors.New("it took too long")
+
 // eventually calls the function until it returns an empty reason to wait.
 func eventually(ctx context.Context, limit time.Duration, try func() (string, error)) error {
 	deadline := time.Now().Add(limit)
@@ -124,7 +126,7 @@ func eventually(ctx context.Context, limit time.Duration, try func() (string, er
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return errors.Join(fmt.Errorf("it took longer than %s: %s", limit, reason), err)
+			return errors.Join(fmt.Errorf("%w, more than %s: %s", errTooLong, limit, reason), err)
 		}
 		select {
 		case <-ctx.Done():
@@ -222,8 +224,15 @@ func (c *cluster) meter(ctx context.Context, since int) (meterState, error) {
 	return state, json.Unmarshal(encoded, &state)
 }
 
-// quiet waits until no call is running and returns those since the given number. Without
-// waiting twice, a call to the LLM that is about to start could be missed.
+const (
+	// untilEnded is for a manifest whose judgment is over.
+	untilEnded = 0
+	// untilQuiet also waits for a call to the LLM that is about to start.
+	untilQuiet = 250 * time.Millisecond
+)
+
+// quiet waits until no call is running, so that none ends up with the next manifest, and
+// returns those since the given number. With a pause, it has to find that twice.
 func (c *cluster) quiet(ctx context.Context, since int, pause time.Duration) (state meterState, err error) {
 	for seen := -1; ; seen = state.Ended {
 		if state, err = c.meter(ctx, since); err != nil {
@@ -232,13 +241,13 @@ func (c *cluster) quiet(ctx context.Context, since int, pause time.Duration) (st
 		if state.Refused > 0 {
 			return state, errors.New("the limit on calls or costs is reached")
 		}
-		if pause == 0 || state.InFlight == 0 && state.Ended == seen {
+		if state.InFlight == 0 && (pause == untilEnded || state.Ended == seen) {
 			return state, nil
 		}
 		select {
 		case <-ctx.Done():
 			return state, ctx.Err()
-		case <-time.After(pause):
+		case <-time.After(max(pause, 20*time.Millisecond)):
 		}
 	}
 }
@@ -258,6 +267,9 @@ type record struct {
 	Milliseconds int64    `json:"milliseconds,omitempty"`
 	Calls        []call   `json:"calls,omitempty"`
 }
+
+// mayGoOn reports whether the judges may still be working on it, because of a timeout.
+func (r record) mayGoOn() bool { return r.Error != "" || len(r.Unjudged) > 0 || r.Unnamed > 0 }
 
 func (c *cluster) prepare(tc *testCase, rules []string, fake bool) *unstructured.Unstructured {
 	object := tc.object.DeepCopy()
@@ -348,12 +360,7 @@ func (c *cluster) admission(ctx context.Context, d *data, s scenario, o options,
 	for _, rule := range rules {
 		names[judge.OneLine(rule.Spec.Rule)] = rule.Name
 	}
-	// Calls for warnings can go on after the answer.
-	pause := time.Duration(0)
-	if s.mode == policyv1alpha1.AuditMode {
-		pause = 250 * time.Millisecond
-	}
-	state, err := c.quiet(ctx, 0, 250*time.Millisecond)
+	state, err := c.quiet(ctx, 0, untilQuiet)
 	if err != nil {
 		return err
 	}
@@ -364,6 +371,10 @@ func (c *cluster) admission(ctx context.Context, d *data, s scenario, o options,
 		before := state.Ended
 		r := c.send(ctx, tc, c.prepare(tc, covered, o.fake))
 		r.Scenario, r.Run, r.Covered = s.name, o.repeat, covered
+		pause := time.Duration(untilEnded)
+		if s.mode == policyv1alpha1.AuditMode || r.mayGoOn() {
+			pause = untilQuiet
+		}
 		if state, failed = c.quiet(ctx, before, pause); failed != nil {
 			break
 		}
@@ -440,10 +451,60 @@ type other struct {
 	Result    string `json:"result"`
 }
 
+const auditStatusFile = "audit-status.jsonl"
+
+// audited is what a rule's status says about its audit.
+type audited struct {
+	Rule      string `json:"rule"`
+	Reason    string `json:"reason"`
+	Pending   int32  `json:"pending"`
+	NotJudged int32  `json:"notJudged"`
+}
+
+func auditedOf(rules []policyv1alpha1.Rule) []audited {
+	list := make([]audited, 0, len(rules))
+	for _, rule := range rules {
+		a := audited{Rule: rule.Name, Reason: "never audited"}
+		if c := meta.FindStatusCondition(rule.Status.Conditions, policyv1alpha1.ConditionAudited); c != nil {
+			a.Reason = c.Reason
+		}
+		if rule.Status.Pending != nil {
+			a.Pending = *rule.Status.Pending
+		}
+		if rule.Status.NotJudged != nil {
+			a.NotJudged = *rule.Status.NotJudged
+		}
+		list = append(list, a)
+	}
+	return list
+}
+
+// incomplete says why the reports don't have an answer for everything that the rule covers.
+// Objects without a result would otherwise look as if they complied. Those that a judge
+// couldn't judge have one.
+func (a audited) incomplete() string {
+	if a.Pending > 0 {
+		return fmt.Sprintf("%s has %d pending objects (%s)", a.Rule, a.Pending, a.Reason)
+	}
+	if a.Reason != policyv1alpha1.ReasonComplete && a.Reason != policyv1alpha1.ReasonNotJudged {
+		return a.Rule + ": " + a.Reason
+	}
+	return ""
+}
+
+func unfinished(list []audited) string {
+	for _, a := range list {
+		if reason := a.incomplete(); reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
+
 func (c *cluster) audit(ctx context.Context, d *data, s scenario, o options, out io.Writer) error {
 	rules := d.rulesOf(s)
 	objects, skipped := d.created(rules)
-	before, err := c.quiet(ctx, 0, 250*time.Millisecond)
+	before, err := c.quiet(ctx, 0, untilQuiet)
 	if err != nil {
 		return err
 	}
@@ -458,32 +519,27 @@ func (c *cluster) audit(ctx context.Context, d *data, s scenario, o options, out
 		return err
 	}
 	started := time.Now()
-	conditions := map[string]string{}
+	var progress []audited
 	err = eventually(ctx, maxAuditWait, func() (string, error) {
-		if state, err := c.meter(ctx, before.Ended); err != nil || state.Refused > 0 {
-			return "the limit on calls or costs may be reached", err
+		state, err := c.meter(ctx, before.Ended)
+		if err != nil {
+			return "", err
 		}
 		list, err := c.listRules(ctx)
 		if err != nil {
 			return "", err
 		}
-		for _, rule := range list {
-			condition := meta.FindStatusCondition(rule.Status.Conditions, policyv1alpha1.ConditionAudited)
-			if condition == nil || condition.Status == metav1.ConditionUnknown {
-				return "the rule " + rule.Name + " wasn't audited", nil
-			}
-			conditions[rule.Name] = condition.Reason
+		progress = auditedOf(list)
+		if state.Refused > 0 { // it can't go on. What was paid for is kept.
+			return "", nil
 		}
-		return "", nil
+		return unfinished(progress), nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errTooLong) {
 		return err
 	}
 	took := time.Since(started).Round(time.Second)
-	state, err := c.quiet(ctx, before.Ended, 250*time.Millisecond)
-	if err != nil {
-		return err
-	}
+	state, failed := c.quiet(ctx, before.Ended, untilQuiet)
 	records, others, err := c.readReports(ctx, objects, rules)
 	if err != nil {
 		return err
@@ -495,11 +551,18 @@ func (c *cluster) audit(ctx context.Context, d *data, s scenario, o options, out
 	calls := byName(state.Calls, names)
 	if err := errors.Join(
 		write(o.out, "audit-1.jsonl", records), write(o.out, "audit-others.jsonl", others),
-		write(o.out, "audit-calls.jsonl", calls), write(o.out, "audit-conditions.jsonl", []map[string]string{conditions}),
+		write(o.out, "audit-calls.jsonl", calls), write(o.out, auditStatusFile, progress),
+		failed,
 	); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "audit: %d objects of the evaluation judged within %s, %d left out, "+
+	// The summary fails then, but the other scenarios still get theirs.
+	if reason := unfinished(progress); reason != "" {
+		if _, err := fmt.Fprintf(out, "audit: not finished after %s: %s\n", took, reason); err != nil {
+			return err
+		}
+	}
+	_, err = fmt.Fprintf(out, "audit: %d objects of the evaluation, %s, %d left out, "+
 		"and %d results for others; so far %d calls, $%.4f\n",
 		len(records), took, skipped, len(others), state.Ended, state.CostUSD)
 	return err

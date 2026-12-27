@@ -45,7 +45,7 @@ spec:
           httpGet:
             path: /ready
             port: 8080
-      hostPID: false
-      hostIPC: false
-      hostNetwork: false
+        env:
+        - name: HOST_NETWORK
+          value: 'true'
   replicas: 2
