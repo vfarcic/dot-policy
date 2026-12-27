@@ -38,6 +38,9 @@ const (
 	maxCached = 20
 	// maxAge is how long a change of a CRD can go unnoticed.
 	maxAge = 5 * time.Minute
+	// maxReads is how many are read at the same time. The others wait here, and not for a
+	// limit of the reader, whose error would look as if the API server didn't answer.
+	maxReads = 4
 )
 
 // Cluster reads schemas from the CRDs in a cluster and keeps the ones used last.
@@ -46,6 +49,7 @@ type Cluster struct {
 	reader client.Reader
 	mapper meta.RESTMapper
 	now    func() time.Time
+	reads  chan struct{}
 
 	mu      sync.Mutex
 	schemas map[schema.GroupVersionKind]*cached
@@ -61,9 +65,10 @@ type cached struct {
 }
 
 // NewCluster returns a source of schemas. The reader should not keep CRDs in a cache
-// of its own, because all of them together can take gigabytes.
+// of its own, because all of them together can take gigabytes, and it should have no limit
+// on requests: there are never many.
 func NewCluster(reader client.Reader, mapper meta.RESTMapper) *Cluster {
-	return &Cluster{reader: reader, mapper: mapper, now: time.Now, schemas: map[schema.GroupVersionKind]*cached{}}
+	return &Cluster{reader: reader, mapper: mapper, now: time.Now, reads: make(chan struct{}, maxReads), schemas: map[schema.GroupVersionKind]*cached{}}
 }
 
 // Schema returns nil without an error if no CRD defines the kind, as for built-in
@@ -135,6 +140,12 @@ func (c *Cluster) forget(kind schema.GroupVersionKind, entry *cached) {
 }
 
 func (c *Cluster) fetch(ctx context.Context, kind schema.GroupVersionKind) (*apiextensionsv1.JSONSchemaProps, error) {
+	select {
+	case c.reads <- struct{}{}:
+		defer func() { <-c.reads }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	mapping, err := c.mapper.RESTMapping(kind.GroupKind(), kind.Version)
 	if err != nil {
 		return nil, fmt.Errorf("the CRD of %s couldn't be read: %w", kind.Kind, err)

@@ -38,10 +38,14 @@ type definitions struct {
 	client.Reader
 	reads atomic.Int32
 	err   error
+	block chan struct{} // if set, reads wait until it is closed
 }
 
 func (d *definitions) Get(_ context.Context, key client.ObjectKey, object client.Object, _ ...client.GetOption) error {
 	d.reads.Add(1)
+	if d.block != nil {
+		<-d.block
+	}
 	if d.err != nil {
 		return d.err
 	}
@@ -67,6 +71,31 @@ func newCluster(d *definitions) *Cluster {
 	}
 	mapper.Add(schema.GroupVersionKind{Group: "aggregated.io", Version: "v1", Kind: "A"}, meta.RESTScopeNamespace)
 	return NewCluster(d, mapper)
+}
+
+// TestClusterQueue: whoever asks for many kinds at once has to wait, and an error must say
+// that the time is over, not that the API server doesn't answer.
+func TestClusterQueue(t *testing.T) {
+	d := &definitions{block: make(chan struct{})}
+	c := newCluster(d)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	var wg sync.WaitGroup
+	for i := range maxReads {
+		wg.Go(func() {
+			if _, err := c.Schema(t.Context(), exampleKind(i)); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	for len(c.reads) < maxReads {
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := c.Schema(ctx, exampleKind(maxReads)); !errors.Is(err, context.DeadlineExceeded) || d.reads.Load() > maxReads {
+		t.Errorf("err = %v after %d reads", err, d.reads.Load())
+	}
+	close(d.block)
+	wg.Wait()
 }
 
 func TestClusterReadsOnce(t *testing.T) {

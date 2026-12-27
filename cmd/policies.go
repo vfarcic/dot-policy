@@ -57,6 +57,8 @@ const (
 	// webhookAPITimeout limits the webhook's own requests to the API server, which
 	// admission requests may be waiting for.
 	webhookAPITimeout = 5 * time.Second
+	// schemaTimeout limits reading a CRD, which can have megabytes.
+	schemaTimeout = 10 * time.Second
 )
 
 // policyOptions configure the judges and audit.
@@ -141,7 +143,13 @@ func setupPolicies(mgr ctrl.Manager, o policyOptions, certificate *webhook.Certi
 	if err != nil {
 		return err
 	}
-	engine, missing, err := newEngine(o, crd.NewCluster(direct, mgr.GetRESTMapper()))
+	unlimited := rest.CopyConfig(mgr.GetConfig())
+	unlimited.QPS, unlimited.Timeout = -1, schemaTimeout
+	schemas, err := client.New(unlimited, client.Options{Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper()})
+	if err != nil {
+		return err
+	}
+	engine, missing, err := newEngine(o, crd.NewCluster(schemas, mgr.GetRESTMapper()))
 	if err != nil {
 		return err
 	}
