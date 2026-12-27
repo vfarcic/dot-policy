@@ -1,0 +1,139 @@
+/*
+Copyright The dot-policy Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package crd
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/yaml"
+)
+
+const group = "example.com"
+
+const definition = `
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: dbs.example.com}
+spec:
+  group: example.com
+  names: {kind: DB, plural: dbs}
+  versions:
+  - name: v1
+    schema:
+      openAPIV3Schema:
+        type: object
+        description: A database.
+        properties:
+          apiVersion: {type: string}
+          metadata: {type: object}
+          status: {type: object, properties: {phase: {type: string}}}
+          spec:
+            type: object
+            properties:
+              size: {type: string, enum: [s, l], default: s, description: "s is 2 vCPUs,\n  l is 8"}
+              region: {type: string, description: Where it runs}
+              backup: {type: object, properties: {hidden: {type: string}}}
+              users: {type: array, items: {type: object, properties: {name: {type: string}, role: {type: string}}}}
+              tags: {type: object, additionalProperties: {type: string}}
+  - name: v2
+    schema: {openAPIV3Schema: {type: object}}
+`
+
+func read(t *testing.T, content string) (*Files, error) {
+	t.Helper()
+	dir := t.TempDir()
+	for name, text := range map[string]string{"db.yaml": content, "README.md": "ignored"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return ReadFiles(dir)
+}
+
+func TestReadFiles(t *testing.T) {
+	files, err := read(t, definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for kind, want := range map[schema.GroupVersionKind]bool{
+		{Group: group, Version: "v1", Kind: "DB"}: true,
+		{Group: group, Version: "v2", Kind: "DB"}: true,
+		{Group: group, Version: "v3", Kind: "DB"}: false,
+		{Version: "v1", Kind: "Pod"}:              false,
+	} {
+		got, err := files.Schema(t.Context(), kind)
+		if err != nil || (got != nil) != want {
+			t.Errorf("Schema(%v) = %v, %v", kind, got, err)
+		}
+	}
+	for name, content := range map[string]string{"another kind": "{apiVersion: v1, kind: Pod}", "not YAML": "a: b: c"} {
+		if _, err := read(t, content); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	if _, err := ReadFiles(filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Error("a missing directory was accepted")
+	}
+}
+
+func TestDescribe(t *testing.T) {
+	files, err := read(t, definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := files.Schema(t.Context(), schema.GroupVersionKind{Group: group, Version: "v1", Kind: "DB"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var obj map[string]any
+	manifest := `{metadata: {name: x}, spec: {size: l, users: [{name: userValue}, {role: roleValue}], tags: {tagKey: tagValue}}}`
+	if err := yaml.Unmarshal([]byte(manifest), &obj); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.TrimSpace(`
+(kind): A database.
+spec (object)
+spec.size (string, default "s", one of "s" "l"): s is 2 vCPUs, l is 8
+spec.tags (object)
+spec.tags.* (string)
+spec.users (array)
+spec.users[] (object)
+spec.users[].name (string)
+spec.users[].role (string)
+spec.backup (object)
+spec.region (string): Where it runs`)
+	if got := Describe(obj, s, 10_000); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+
+	// Descriptions of fields that aren't set go first.
+	short := Describe(obj, s, len(want)-1)
+	if !strings.Contains(short, "l is 8") || !strings.HasSuffix(short, "spec.region (string)") {
+		t.Errorf("shortened to\n%s", short)
+	}
+	truncated := Describe(obj, s, 100)
+	if len(truncated) > 100 || !strings.HasSuffix(truncated, omitted) {
+		t.Errorf("truncated to %d bytes:\n%s", len(truncated), truncated)
+	}
+	if got := Describe(obj, nil, 100); got != "" {
+		t.Errorf("without a schema: %q", got)
+	}
+}

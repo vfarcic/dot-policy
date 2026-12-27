@@ -1,0 +1,557 @@
+/*
+Copyright The dot-policy Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package judge
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/go-logr/logr"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
+	"sigs.k8s.io/yaml"
+
+	"github.com/vfarcic/dot-policy/internal/crd"
+	"github.com/vfarcic/dot-policy/internal/redact"
+)
+
+// Defaults for Config.
+const (
+	DefaultThreshold        = 0.7
+	DefaultMaxManifestBytes = 128 * 1024
+	DefaultMaxRuleTokens    = 12_000
+	DefaultMaxFieldBytes    = 24 * 1024
+	DefaultCacheSize        = 10_000
+	DefaultTimeout          = 25 * time.Second
+
+	// ruleOverheadTokens is what a rule costs besides its text: its question.
+	ruleOverheadTokens = 100
+
+	maxExplanation = 1000 // characters
+)
+
+var (
+	// ErrSecret is returned for a Secret, which is never sent to a judge.
+	ErrSecret = errors.New("a Secret is never judged")
+	// ErrInvalidInput is returned for rules or an object that can't be judged.
+	ErrInvalidInput = errors.New("invalid input")
+)
+
+// Config configures an Engine. The zero value of an optional field means its
+// default.
+type Config struct {
+	DecisionModel DecisionModel // required
+	LLM           LLM           // required
+	Schemas       SchemaSource  // optional; without it the LLM gets no field descriptions
+
+	// Threshold is the score from which a manifest is admitted without asking the
+	// LLM. Scores of different models aren't comparable, so set it together with
+	// DecisionModel.
+	Threshold float64
+	// MaxManifestBytes limits the redacted manifest. A smaller one can still turn
+	// out too big for a model.
+	MaxManifestBytes int
+	// MaxRuleTokens limits all rules for a manifest together, by a cautious
+	// estimate. It has to leave room for the manifest in the decision model's
+	// context: when a request with fewer rule tokens is too big, the manifest is
+	// what made it so.
+	MaxRuleTokens int
+	// MaxFieldBytes limits the field descriptions.
+	MaxFieldBytes int
+	// RedactPaths are redacted in addition to what is recognized as a secret. See
+	// redact.ParsePath for the syntax.
+	RedactPaths []string
+	// CacheSize is the number of manifests whose verdicts are kept. -1 disables
+	// the cache.
+	CacheSize int
+	// Timeout limits a judgment as a whole. The judges have their own timeouts.
+	Timeout time.Duration
+
+	Logger logr.Logger
+	Hooks  Hooks
+}
+
+// Engine judges manifests. It is safe for concurrent use.
+type Engine struct {
+	config      Config
+	redactPaths []redact.Path
+	cache       *cache
+	// hashKey makes cache keys useless for guessing what a manifest contained.
+	hashKey []byte
+}
+
+// New returns an Engine.
+func New(config Config) (*Engine, error) {
+	if config.DecisionModel == nil || config.LLM == nil {
+		return nil, errors.New("a decision model and an LLM are required")
+	}
+	setDefault(&config.Threshold, DefaultThreshold)
+	setDefault(&config.MaxManifestBytes, DefaultMaxManifestBytes)
+	setDefault(&config.MaxRuleTokens, DefaultMaxRuleTokens)
+	setDefault(&config.MaxFieldBytes, DefaultMaxFieldBytes)
+	setDefault(&config.CacheSize, DefaultCacheSize)
+	setDefault(&config.Timeout, DefaultTimeout)
+	if !validScore(config.Threshold) {
+		return nil, fmt.Errorf("threshold %v is not between 0 and 1", config.Threshold)
+	}
+	if config.MaxManifestBytes < 0 || config.MaxRuleTokens < 0 || config.MaxFieldBytes < 0 || config.Timeout < 0 {
+		return nil, errors.New("limits must be positive")
+	}
+	e := &Engine{config: config, cache: newCache(max(config.CacheSize, 0)), hashKey: make([]byte, sha256.Size)}
+	for _, path := range config.RedactPaths {
+		parsed, err := redact.ParsePath(path)
+		if err != nil {
+			return nil, err
+		}
+		e.redactPaths = append(e.redactPaths, parsed)
+	}
+	if _, err := rand.Read(e.hashKey); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+func setDefault[T comparable](value *T, def T) {
+	var zero T
+	if *value == zero {
+		*value = def
+	}
+}
+
+func validScore(score float64) bool { return score >= 0 && score <= 1 } // false for NaN
+
+// Judge judges the manifest against every rule. An error means that nothing was
+// judged because of what the caller passed (ErrSecret or ErrInvalidInput). When a
+// judge can't answer, there is no error: the verdicts say so.
+func (e *Engine) Judge(ctx context.Context, input Input) (Result, error) {
+	if redact.IsSecret(input.Object) {
+		return Result{}, ErrSecret
+	}
+	rules, err := e.rules(input.Rules)
+	if err != nil {
+		return Result{}, err
+	}
+	object, err := trim(input)
+	if err != nil {
+		return Result{}, err
+	}
+	if len(rules) == 0 {
+		return Result{}, nil
+	}
+
+	verdicts, cached := e.judge(ctx, object, rules)
+	result := Result{Verdicts: make([]Verdict, len(input.Rules)), Cached: cached}
+	for i, rule := range rules {
+		result.Verdicts[rule.position] = verdicts[i]
+	}
+	return result, nil
+}
+
+// orderedRule is a rule with its threshold resolved.
+type orderedRule struct {
+	RuleText
+	name      string
+	threshold float64
+	position  int // in Input.Rules
+}
+
+// rules sorts the rules by name, so that their order doesn't affect the verdicts
+// or the cache.
+func (e *Engine) rules(input []Rule) ([]orderedRule, error) {
+	rules := make([]orderedRule, len(input))
+	for i, r := range input {
+		threshold := e.config.Threshold
+		if r.Threshold != nil {
+			threshold = *r.Threshold
+		}
+		if r.Name == "" || strings.TrimSpace(r.Text) == "" || !validScore(threshold) {
+			return nil, fmt.Errorf("%w: rule %q needs a name, a text and a threshold between 0 and 1", ErrInvalidInput, r.Name)
+		}
+		rules[i] = orderedRule{Text: r.Text, name: r.Name, threshold: threshold, position: i}
+	}
+	slices.SortFunc(rules, func(a, b orderedRule) int { return strings.Compare(a.name, b.name) })
+	for i := range rules {
+		if i > 0 && rules[i].name == rules[i-1].name {
+			return nil, fmt.Errorf("%w: two rules are named %q", ErrInvalidInput, rules[i].name)
+		}
+		rules[i].ID = fmt.Sprintf("R%d", i+1)
+	}
+	return rules, nil
+}
+
+// maintainedMetadata is what Kubernetes maintains, as listed in the PRD under
+// "What counts as a change".
+var maintainedMetadata = []string{
+	"managedFields", "resourceVersion", "generation", "uid", "creationTimestamp",
+	"deletionTimestamp", "deletionGracePeriodSeconds", "selfLink",
+}
+
+// trim returns a copy of the manifest without what is never judged.
+func trim(input Input) (map[string]any, error) {
+	data, err := json.Marshal(input.Object)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the object isn't valid JSON", ErrInvalidInput)
+	}
+	var object map[string]any
+	if err := utiljson.Unmarshal(data, &object); err != nil {
+		return nil, fmt.Errorf("%w: the object isn't valid JSON", ErrInvalidInput)
+	}
+	apiVersion, _ := object["apiVersion"].(string)
+	kind, _ := object["kind"].(string)
+	if apiVersion == "" || kind == "" {
+		return nil, fmt.Errorf("%w: the object has no apiVersion or kind", ErrInvalidInput)
+	}
+	if metadata, ok := object["metadata"].(map[string]any); ok {
+		for _, field := range maintainedMetadata {
+			delete(metadata, field)
+		}
+		if annotations, ok := metadata["annotations"].(map[string]any); ok {
+			delete(annotations, redact.LastAppliedAnnotation)
+			if len(annotations) == 0 {
+				delete(metadata, "annotations")
+			}
+		}
+	}
+	if input.HasStatusSubresource {
+		delete(object, "status")
+	}
+	return object, nil
+}
+
+// judgment is one manifest on its way through the judges.
+type judgment struct {
+	resource Resource
+	manifest string // redacted
+	fields   string
+	secrets  redact.Values
+	rules    []orderedRule
+}
+
+// judge returns verdicts in the order of rules. object is consumed.
+func (e *Engine) judge(ctx context.Context, object map[string]any, rules []orderedRule) (verdicts []Verdict, cached bool) {
+	j := judgment{resource: resourceOf(object), rules: rules}
+	var schema *apiextensionsv1.JSONSchemaProps
+	if e.config.Schemas != nil {
+		var err error
+		gvk := (&unstructured.Unstructured{Object: object}).GroupVersionKind()
+		if schema, err = e.config.Schemas.Schema(ctx, gvk); err != nil {
+			return e.failAll(j, failureFrom(ComponentSchemas, err, redact.Values{})), false
+		}
+	}
+	original, err := json.Marshal(object)
+	if err != nil {
+		return e.failAll(j, internalFailure()), false
+	}
+	j.secrets = redact.Manifest(object, schema, e.redactPaths)
+	manifest, err := yaml.Marshal(object)
+	if err != nil {
+		return e.failAll(j, internalFailure()), false
+	}
+	j.manifest = strings.TrimSuffix(string(manifest), "\n")
+
+	if size, limit := len(j.manifest), e.config.MaxManifestBytes; size > limit {
+		return all(rules, ManifestTooBig,
+			fmt.Sprintf("The manifest is too big to judge: %d bytes, and the limit is %d.", size, limit)), false
+	}
+	if tokens, limit := ruleTokens(rules), e.config.MaxRuleTokens; tokens > limit {
+		return all(rules, RulesTooBig, fmt.Sprintf(
+			"The %d rules that cover this manifest are together too big to judge it: about %d tokens, and the limit is %d. "+
+				"The manifest isn't the cause.", len(rules), tokens, limit)), false
+	}
+	j.fields = crd.Describe(object, schema, e.config.MaxFieldBytes)
+
+	key, err := e.key(original, j)
+	if err != nil {
+		return e.failAll(j, internalFailure()), false
+	}
+	verdicts, cached, err = e.cache.do(ctx, key, func() []Verdict {
+		// Others may be waiting for the same judgment, so it outlives this caller.
+		detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.config.Timeout)
+		defer cancel()
+		return e.ask(detached, j)
+	})
+	if err != nil {
+		return e.failAll(j, Failure{ComponentEngine, ReasonCanceled, "the caller stopped waiting for the judges"}), false
+	}
+	return verdicts, cached
+}
+
+func internalFailure() Failure {
+	return Failure{ComponentEngine, ReasonInternal, "the manifest couldn't be prepared"}
+}
+
+func resourceOf(object map[string]any) Resource {
+	u := unstructured.Unstructured{Object: object}
+	gvk := u.GroupVersionKind()
+	return Resource{
+		Group: gvk.Group, Version: gvk.Version, Kind: gvk.Kind,
+		Namespace: u.GetNamespace(), Name: u.GetName(), GenerateName: u.GetGenerateName(),
+	}
+}
+
+// ruleTokens estimates the rules' share of a request, erring on the high side:
+// English takes four to five characters per token, other scripts far fewer.
+func ruleTokens(rules []orderedRule) int {
+	tokens := 0
+	for _, rule := range rules {
+		ascii, other := 0, 0
+		for _, c := range rule.Text {
+			if c <= unicode.MaxASCII {
+				ascii++
+			} else {
+				other++
+			}
+		}
+		tokens += ascii/3 + 2*other + ruleOverheadTokens
+	}
+	return tokens
+}
+
+// key hashes everything that affects the verdicts. It uses the manifest from
+// before redaction, so that manifests that differ only in a secret don't share a
+// verdict, and the redacted one, which depends on what is configured and on the
+// CRD.
+func (e *Engine) key(original []byte, j judgment) (cacheKey, error) {
+	type rule struct {
+		Name, Text string
+		Threshold  float64
+	}
+	content := struct {
+		Original, Manifest, Fields, DecisionModel, LLM string
+		Rules                                          []rule
+	}{
+		Original: string(original), Manifest: j.manifest, Fields: j.fields,
+		DecisionModel: e.config.DecisionModel.ID(), LLM: e.config.LLM.ID(),
+	}
+	for _, r := range j.rules {
+		content.Rules = append(content.Rules, rule{r.name, r.Text, r.threshold})
+	}
+	data, err := json.Marshal(content)
+	if err != nil {
+		return cacheKey{}, err
+	}
+	mac := hmac.New(sha256.New, e.hashKey)
+	mac.Write(data)
+	return cacheKey(mac.Sum(nil)), nil
+}
+
+// ask calls the judges.
+func (e *Engine) ask(ctx context.Context, j judgment) (verdicts []Verdict) {
+	defer func() {
+		// It runs in its own goroutine, where a panic would end the process.
+		if recover() != nil {
+			verdicts = e.failAll(j, Failure{ComponentEngine, ReasonInternal, "a judge panicked"})
+		}
+	}()
+
+	texts := make([]RuleText, len(j.rules))
+	for i, rule := range j.rules {
+		texts[i] = rule.RuleText
+	}
+	started := time.Now()
+	scores, err := e.config.DecisionModel.Score(ctx, ScoreRequest{Manifest: j.manifest, Rules: texts})
+	e.called(ComponentDecisionModel, started, scores.Usage, err)
+	if err == nil {
+		err = checkScores(scores.Scores, texts)
+	}
+	if errors.Is(err, ErrTooLarge) {
+		return all(j.rules, ManifestTooBig, "The manifest is too big for the decision model.")
+	}
+	if err != nil {
+		return e.failAll(j, failureFrom(ComponentDecisionModel, err, j.secrets))
+	}
+
+	verdicts = make([]Verdict, len(j.rules))
+	var low []RuleText
+	for i, rule := range j.rules {
+		score := scores.Scores[rule.ID]
+		verdicts[i] = Verdict{Rule: rule.name, Score: score, Scored: true, Threshold: rule.threshold}
+		if score >= rule.threshold {
+			verdicts[i].Outcome = Passed
+		} else {
+			low = append(low, rule.RuleText)
+		}
+	}
+	if len(low) > 0 {
+		e.review(ctx, j, low, verdicts)
+	}
+	return verdicts
+}
+
+// review asks the LLM about the rules with a low score and completes their
+// verdicts, which are the ones without an outcome.
+func (e *Engine) review(ctx context.Context, j judgment, low []RuleText, verdicts []Verdict) {
+	started := time.Now()
+	response, err := e.config.LLM.Review(ctx, ReviewRequest{Manifest: j.manifest, Fields: j.fields, Rules: low})
+	e.called(ComponentLLM, started, response.Usage, err)
+	reviews := map[string]Review{}
+	if err == nil {
+		reviews, err = checkReviews(response.Reviews, low)
+	}
+	for i, rule := range j.rules {
+		v := &verdicts[i]
+		if v.Outcome != "" {
+			continue
+		}
+		switch {
+		case errors.Is(err, ErrTooLarge):
+			v.Outcome, v.Explanation = ManifestTooBig, "The manifest is too big for the LLM."
+		case err != nil:
+			v.fail(failureFrom(ComponentLLM, err, j.secrets))
+			e.failed(j, *v)
+		default:
+			review := reviews[rule.ID]
+			v.Explanation = plain(j.secrets.Scrub(review.Explanation))
+			v.Outcome = Violated
+			if !review.Violated {
+				v.Outcome = Overturned
+				e.overturned(j, *v)
+			}
+		}
+	}
+}
+
+func checkScores(scores map[string]float64, rules []RuleText) error {
+	for _, rule := range rules {
+		score, ok := scores[rule.ID]
+		if !ok {
+			return &Error{ReasonInvalidAnswer, "the answer has no score for one of the rules"}
+		}
+		if !validScore(score) {
+			return &Error{ReasonInvalidAnswer, "the answer has a score that is not between 0 and 1"}
+		}
+	}
+	return nil
+}
+
+func checkReviews(reviews []Review, rules []RuleText) (map[string]Review, error) {
+	byID := make(map[string]Review, len(reviews))
+	for _, review := range reviews {
+		if _, ok := byID[review.RuleID]; ok {
+			return nil, &Error{ReasonInvalidAnswer, "the answer reviews a rule twice"}
+		}
+		if plain(review.Explanation) == "" {
+			return nil, &Error{ReasonInvalidAnswer, "the answer has no explanation for one of the rules"}
+		}
+		byID[review.RuleID] = review
+	}
+	for _, rule := range rules {
+		if _, ok := byID[rule.ID]; !ok {
+			return nil, &Error{ReasonInvalidAnswer, "the answer doesn't review one of the rules"}
+		}
+	}
+	if len(byID) != len(rules) {
+		return nil, &Error{ReasonInvalidAnswer, "the answer reviews a rule it wasn't asked about"}
+	}
+	return byID, nil
+}
+
+// plain makes text safe to show on a terminal and limits its length.
+func plain(text string) string {
+	text = strings.Map(func(c rune) rune {
+		switch {
+		case unicode.IsSpace(c):
+			return ' '
+		case unicode.IsControl(c), unicode.Is(unicode.Cf, c):
+			return -1
+		}
+		return c
+	}, text)
+	runes := []rune(strings.Join(strings.Fields(text), " "))
+	if len(runes) > maxExplanation {
+		return string(runes[:maxExplanation]) + "…"
+	}
+	return string(runes)
+}
+
+// failureFrom describes err without what must not be shown.
+func failureFrom(component Component, err error, secrets redact.Values) Failure {
+	failure := Failure{Component: component, Reason: ReasonUnavailable, Message: plain(secrets.Scrub(err.Error()))}
+	var judgeError *Error
+	switch {
+	case errors.As(err, &judgeError):
+		failure.Reason = judgeError.Reason
+	case errors.Is(err, context.DeadlineExceeded):
+		failure.Reason = ReasonTimeout
+	case errors.Is(err, context.Canceled):
+		failure.Reason = ReasonCanceled
+	}
+	return failure
+}
+
+func (v *Verdict) fail(failure Failure) {
+	v.Outcome, v.Failure = CouldNotJudge, failure
+	v.Explanation = fmt.Sprintf("Could not judge: %s failed (%s): %s.", failure.Component, failure.Reason, failure.Message)
+}
+
+func all(rules []orderedRule, outcome Outcome, explanation string) []Verdict {
+	verdicts := make([]Verdict, len(rules))
+	for i, rule := range rules {
+		verdicts[i] = Verdict{Rule: rule.name, Outcome: outcome, Threshold: rule.threshold, Explanation: explanation}
+	}
+	return verdicts
+}
+
+func (e *Engine) failAll(j judgment, failure Failure) []Verdict {
+	verdicts := all(j.rules, "", "")
+	for i := range verdicts {
+		verdicts[i].fail(failure)
+		e.failed(j, verdicts[i])
+	}
+	return verdicts
+}
+
+func (e *Engine) called(component Component, started time.Time, usage Usage, err error) {
+	if e.config.Hooks.Called != nil {
+		e.config.Hooks.Called(Call{Component: component, Duration: time.Since(started), Usage: usage, Err: err})
+	}
+}
+
+func (e *Engine) failed(j judgment, v Verdict) {
+	e.log(j).Info("Could not judge", "rule", v.Rule,
+		"component", v.Failure.Component, "reason", v.Failure.Reason, "message", v.Failure.Message)
+	if e.config.Hooks.Failed != nil {
+		e.config.Hooks.Failed(v.Rule, j.resource, v.Failure)
+	}
+}
+
+// overturned records the only way a low score becomes an admission.
+func (e *Engine) overturned(j judgment, v Verdict) {
+	e.log(j).Info("The LLM overturned a rejection", "rule", v.Rule,
+		"score", v.Score, "threshold", v.Threshold, "explanation", v.Explanation)
+	if e.config.Hooks.Overturned != nil {
+		e.config.Hooks.Overturned(Overturn{
+			Rule: v.Rule, Resource: j.resource, Score: v.Score, Threshold: v.Threshold, Explanation: v.Explanation,
+		})
+	}
+}
+
+func (e *Engine) log(j judgment) logr.Logger {
+	r := j.resource
+	return e.config.Logger.WithValues("group", r.Group, "version", r.Version, "kind", r.Kind,
+		"namespace", r.Namespace, "name", r.Name, "generateName", r.GenerateName)
+}

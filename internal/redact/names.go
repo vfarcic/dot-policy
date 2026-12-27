@@ -1,0 +1,188 @@
+/*
+Copyright The dot-policy Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package redact
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"unicode"
+)
+
+type sensitivity int
+
+const (
+	notSensitive sensitivity = iota
+	// weak names, such as token, also appear in fields that hold no secret.
+	weak
+	// strong names, such as password, make any value a secret.
+	strong
+)
+
+var (
+	// strongNames are matched anywhere in a name without its separators.
+	strongNames = []string{
+		"password", "passwd", "passphrase", "apikey", "secretkey", "privatekey", "accesskey",
+		"signingkey", "credential", "clientsecret", "secretstring", "connectionstring",
+	}
+	// weakNames are matched at the end of a name without its separators.
+	weakNames = []string{"token", "secret"}
+
+	// harmlessEndings are the last words of names that describe a secret or point
+	// to it instead of holding it, as in passwordSecretRef or tokenExpirationSeconds.
+	harmlessEndings = []string{
+		"ref", "refs", "reference", "name", "names", "namespace", "selector", "file", "path", "policy", "length",
+		"id", "ids", "arn", "type", "kind", "version", "seconds", "enabled", "expiration", "ttl", "url", "uri",
+	}
+	// referenceFields keep their value inside an object with a sensitive name, as
+	// in "secret: {secretName: x, items: [{key: a, path: b}]}".
+	referenceFields = []string{"key", "group", "apiversion", "source", "optional", "audience", "operator", "user"}
+
+	pairNames  = []string{"name", "key", "parametername"}
+	pairValues = []string{"value", "values", "stringvalue", "parametervalue"}
+)
+
+// classify says whether a field, environment variable or flag with this name
+// holds a secret.
+func classify(name string) sensitivity {
+	words := splitWords(name)
+	if len(words) == 0 || slices.Contains(harmlessEndings, words[len(words)-1]) {
+		return notSensitive
+	}
+	joined := strings.Join(words, "")
+	if slices.ContainsFunc(strongNames, func(s string) bool { return strings.Contains(joined, s) }) {
+		return strong
+	}
+	if last := words[len(words)-1]; last == "pass" || last == "pwd" {
+		return strong
+	}
+	joined = strings.TrimSuffix(joined, "s")
+	if slices.ContainsFunc(weakNames, func(s string) bool { return strings.HasSuffix(joined, s) }) {
+		return weak
+	}
+	return notSensitive
+}
+
+// splitWords splits camelCase, snake_case, kebab-case and dotted names into
+// lowercase words, without digits: "DB_PASSWORD_2" is [db password].
+func splitWords(name string) []string {
+	var words []string
+	var word []rune
+	flush := func() {
+		if len(word) > 0 {
+			words = append(words, strings.ToLower(string(word)))
+			word = nil
+		}
+	}
+	runes := []rune(name)
+	for i, c := range runes {
+		if !unicode.IsLetter(c) {
+			flush()
+			continue
+		}
+		if unicode.IsUpper(c) && i > 0 {
+			afterLower := unicode.IsLower(runes[i-1])
+			endsAcronym := unicode.IsUpper(runes[i-1]) && i+1 < len(runes) && unicode.IsLower(runes[i+1])
+			if afterLower || endsAcronym {
+				flush()
+			}
+		}
+		word = append(word, c)
+	}
+	flush()
+	return words
+}
+
+// isReferenceField reports whether the field of an object with a sensitive name
+// says where the secret is instead of holding it.
+func isReferenceField(key string) bool {
+	words := splitWords(key)
+	return len(words) > 0 && slices.Contains(harmlessEndings, words[len(words)-1]) ||
+		slices.Contains(referenceFields, strings.ToLower(key))
+}
+
+// namesSecret reports whether obj is a name and value pair, such as an
+// environment variable, whose name is sensitive.
+func namesSecret(obj map[string]any) bool {
+	for key, v := range obj {
+		name, ok := v.(string)
+		if ok && slices.Contains(pairNames, strings.ToLower(key)) && classify(name) != notSensitive {
+			return true
+		}
+	}
+	return false
+}
+
+func isPairValue(key string) bool { return slices.Contains(pairValues, strings.ToLower(key)) }
+
+// Path selects a field whose value is always redacted.
+type Path struct{ segments []string }
+
+// ParsePath parses a path such as spec.forProvider.userData. Lists don't have to
+// be mentioned: spec.containers.args covers every container. "*" stands for any
+// key or list item, and a key with dots goes in brackets and double quotes:
+// metadata.annotations["example.com/note"].
+func ParsePath(path string) (Path, error) {
+	invalid := fmt.Errorf("invalid redaction path %q", path)
+	var segments []string
+	for rest := path; rest != ""; {
+		var segment string
+		if quoted, ok := strings.CutPrefix(rest, `["`); ok {
+			if segment, rest, ok = strings.Cut(quoted, `"]`); !ok {
+				return Path{}, invalid
+			}
+		} else {
+			end := strings.IndexAny(rest, ".[")
+			if end < 0 {
+				end = len(rest)
+			}
+			segment, rest = rest[:end], rest[end:]
+		}
+		if segment == "" {
+			return Path{}, invalid
+		}
+		segments = append(segments, segment)
+		if after, ok := strings.CutPrefix(rest, "."); ok {
+			if after == "" || after[0] == '[' {
+				return Path{}, invalid
+			}
+			rest = after
+		} else if rest != "" && !strings.HasPrefix(rest, `["`) {
+			return Path{}, invalid
+		}
+	}
+	if len(segments) == 0 {
+		return Path{}, invalid
+	}
+	return Path{segments: segments}, nil
+}
+
+// advance returns what is left of the paths below key, and whether one of them
+// ends there. Only "*" matches the empty key, which stands for a list's items.
+func advance(active [][]string, key string) (next [][]string, whole bool) {
+	for _, path := range active {
+		if path[0] != "*" && (key == "" || path[0] != key) {
+			continue
+		}
+		if len(path) == 1 {
+			whole = true
+		} else {
+			next = append(next, path[1:])
+		}
+	}
+	return next, whole
+}
