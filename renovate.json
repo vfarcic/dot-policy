@@ -6,15 +6,73 @@
   ],
   "labels": ["dependencies"],
   "platformAutomerge": false,
+  "postUpdateOptions": ["gomodTidy"],
+  "customManagers": [
+    {
+      "description": "golangci-lint in the files the devbox manager doesn't read.",
+      "customType": "regex",
+      "managerFilePatterns": ["Makefile", ".custom-gcl.yml"],
+      "matchStrings": [
+        "GOLANGCI_LINT_VERSION \\?= (?<currentValue>v\\S+)",
+        "(?:^|\\n)version: (?<currentValue>v\\S+)"
+      ],
+      "depNameTemplate": "golangci-lint",
+      "packageNameTemplate": "github.com/golangci/golangci-lint/v2",
+      "datasourceTemplate": "go"
+    },
+    {
+      "description": "Kubernetes version of the envtest binaries.",
+      "customType": "regex",
+      "managerFilePatterns": ["Makefile"],
+      "matchStrings": ["ENVTEST_K8S_VERSION \\?= (?<currentValue>\\S+)"],
+      "depNameTemplate": "envtest",
+      "packageNameTemplate": "kubernetes-sigs/controller-tools",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^envtest-v(?<version>.+)$"
+    },
+    {
+      "description": "The devbox CLI that CI installs.",
+      "customType": "regex",
+      "managerFilePatterns": [".github/actions/devbox/action.yml"],
+      "matchStrings": ["devbox-version: (?<currentValue>\\S+)"],
+      "depNameTemplate": "jetify-com/devbox",
+      "datasourceTemplate": "github-releases"
+    }
+  ],
   "packageRules": [
     {
-      "description": "Automerge devbox updates below major. ignoreTests because the repo has no CI to gate on. Majors stay manual.",
+      "description": "Automerge updates below major, for all managers, once every CI check has passed. Majors stay manual. platformAutomerge is off because GitHub's own automerge waits only for required checks; Renovate waits for all of them.",
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
+      "automerge": true,
+      "automergeType": "pr"
+    },
+    {
       "matchManagers": ["devbox"],
       "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
-      "groupName": "Devbox packages",
-      "automerge": true,
-      "automergeType": "pr",
-      "ignoreTests": true
+      "groupName": "Devbox packages"
+    },
+    {
+      "description": "Go in go.mod, Dockerfile and devbox.json changes together. hack/check-versions.sh fails CI until all three agree.",
+      "matchDepNames": ["go", "golang"],
+      "groupName": "Go"
+    },
+    {
+      "description": "golangci-lint in Makefile, .custom-gcl.yml and devbox.json changes together. hack/check-versions.sh fails CI until all three agree.",
+      "matchDepNames": ["golangci-lint"],
+      "groupName": "golangci-lint"
+    },
+    {
+      "description": "controller-runtime is built for one Kubernetes minor, and envtest must run the same one.",
+      "matchDepNames": ["k8s.io/*", "sigs.k8s.io/controller-runtime", "envtest"],
+      "groupName": "Kubernetes libraries"
+    },
+    {
+      "description": "A new Python minor also needs python3XXPackages renamed in devbox.json, which Renovate can't do.",
+      "matchManagers": ["devbox"],
+      "matchDepNames": ["python"],
+      "matchUpdateTypes": ["minor"],
+      "groupName": "Python",
+      "automerge": false
     }
   ]
 }

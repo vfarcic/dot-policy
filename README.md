@@ -80,9 +80,11 @@ A rule about replica counts therefore sees changes to a Deployment, but not `kub
 |---|---|
 | `devbox run build` | Regenerates code and manifests, builds `bin/manager` |
 | `devbox run test` | Unit tests, and tests of the CRD against a local kube-apiserver and etcd (envtest, downloaded to `bin/`) |
-| `devbox run lint` | golangci-lint. The first run builds it with the plugins in `.custom-gcl.yml`, which takes longer |
+| `devbox run lint` | Checks that versions kept in several files agree (`hack/check-versions.sh`), then runs golangci-lint and actionlint. The first run builds golangci-lint with the plugins in `.custom-gcl.yml`, which takes longer |
 | `devbox run vulncheck` | govulncheck: known vulnerabilities in dependencies and the Go standard library that the code can reach. Needs network access |
 | `devbox run generate` | Regenerates the CRD and deepcopy code. Run it after changing `api/` and commit the result; CI fails if it is out of date |
+
+CI runs the same commands through devbox, and builds the image. Renovate merges its own minor, patch, pin and digest updates once every check has passed; major updates, and new Python minors, are merged by hand.
 
 `make help` lists everything else. `make install`, `deploy`, `uninstall` and `undeploy` act on the cluster your current kubeconfig context points at.
 

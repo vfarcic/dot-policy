@@ -11,7 +11,6 @@ jobs:
   test:
     permissions:
       contents: read
-    name: Run on Ubuntu
     runs-on: ubuntu-24.04
     steps:
       - name: Clone the code
@@ -19,17 +18,19 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
+      - name: Set up devbox
+        uses: ./.github/actions/devbox
 
-      - name: Running Tests
-        run: |
-          go mod tidy
-          make test
+      - name: Tidy go.mod
+        run: devbox run -- go mod tidy
 
-      - name: Check that generated files and go.mod are up to date
+      - name: Build
+        run: devbox run build
+
+      - name: Run tests
+        run: devbox run test
+
+      - name: Check that generated files, go.mod and devbox.lock are up to date
         run: |
           git add --intent-to-add .
           git diff --exit-code

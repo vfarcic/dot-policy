@@ -72,6 +72,10 @@ lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
 lint-config: golangci-lint ## Verify golangci-lint linter configuration
 	"$(GOLANGCI_LINT)" config verify
 
+.PHONY: check-versions
+check-versions: ## Verify that versions kept in several files agree
+	hack/check-versions.sh
+
 .PHONY: vulncheck
 vulncheck: govulncheck ## Report known vulnerabilities the code can reach. Fails if there are any.
 	"$(GOVULNCHECK)" ./...
@@ -172,10 +176,11 @@ ENVTEST_VERSION ?= $(shell v='$(call gomodver,sigs.k8s.io/controller-runtime)'; 
   [ -n "$$v" ] || { echo "Set ENVTEST_VERSION manually (controller-runtime replace has no tag)" >&2; exit 1; }; \
   printf '%s\n' "$$v")
 
-# Kubernetes version of the kube-apiserver and etcd binaries envtest runs. Keep the minor in step with k8s.io/api in go.mod.
+# Kubernetes version of the kube-apiserver and etcd binaries envtest runs. Keep the minor in step with k8s.io/api in go.mod;
+# hack/check-versions.sh checks it.
 ENVTEST_K8S_VERSION ?= 1.37.0
 
-# Keep in step with .custom-gcl.yml and devbox.json.
+# Keep in step with .custom-gcl.yml and devbox.json; hack/check-versions.sh checks it.
 GOLANGCI_LINT_VERSION ?= v2.16.0
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.

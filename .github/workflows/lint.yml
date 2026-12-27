@@ -11,7 +11,6 @@ jobs:
   lint:
     permissions:
       contents: read
-    name: Run on Ubuntu
     runs-on: ubuntu-24.04
     steps:
       - name: Clone the code
@@ -19,12 +18,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
+      - name: Set up devbox
+        uses: ./.github/actions/devbox
 
-      - name: Check linter configuration
-        run: make lint-config
-      - name: Run linter
-        run: make lint
+      - name: Check versions, linter configuration, code and workflows
+        run: devbox run lint
