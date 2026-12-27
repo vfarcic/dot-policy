@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -71,14 +72,15 @@ func (a *Auditor) begin(ctx context.Context, rules []*policyv1alpha1.Rule, start
 
 // report writes the status of every rule.
 func (r *run) report(ctx context.Context) error {
-	violations, notJudged := map[string]int32{}, map[string]int32{}
+	violations, notJudged := map[string]int32{}, maps.Clone(r.unlisted)
 	for _, n := range r.namespaces {
 		for _, record := range n.findings {
 			for _, f := range record.findings {
-				if f.failed() {
-					notJudged[f.rule]++
-				} else {
+				if !f.isError() {
 					violations[f.rule]++
+				}
+				if f.unanswered() { // also about an old violation
+					notJudged[f.rule]++
 				}
 			}
 		}
@@ -133,6 +135,9 @@ func (r *run) outcome(rule string, status policyv1alpha1.RuleStatus) (reason, me
 	message = fmt.Sprintf("%d resources covered, %d violations", *status.Covered, *status.Violations)
 	if *status.NotJudged > 0 {
 		message += fmt.Sprintf(", %d couldn't be judged", *status.NotJudged)
+		if unlisted := r.unlisted[rule]; unlisted > 0 {
+			message += fmt.Sprintf(" (%d of them aren't in the reports)", unlisted)
+		}
 	}
 	if *status.Pending > 0 {
 		message += fmt.Sprintf(", %d still have to be judged", *status.Pending)
@@ -157,7 +162,9 @@ func (r *run) outcome(rule string, status policyv1alpha1.RuleStatus) (reason, me
 		reason = policyv1alpha1.ReasonKindsUnreadable
 		message += " Some kinds couldn't be read, see unreadableKinds."
 	}
-	if unwritable := r.unwritable(); r.stopReason == "" && unwritable > 0 && (incomplete || r.hasUnwritten(rule)) {
+	// A general stop because of the reports says the same.
+	unwritten := incomplete && r.stopReason != policyv1alpha1.ReasonReportsUnavailable || r.hasUnwritten(rule)
+	if unwritable := r.unwritable(); unwritable > 0 && unwritten {
 		reason = policyv1alpha1.ReasonReportsUnavailable
 		message += fmt.Sprintf(" The policy reports of %d namespaces are full or couldn't be written, see the manager's log.", unwritable)
 	}

@@ -184,6 +184,65 @@ func TestLostViolation(t *testing.T) {
 	f.expect("b", 1, 1, 0, 0, policyv1alpha1.ReasonComplete)
 }
 
+// TestViolationSurvivesFailures: an object violates two rules. Then a rule changes, and
+// the judges fail. What was found stays until there is an answer.
+func TestViolationSurvivesFailures(t *testing.T) {
+	for name, failure := range map[string]struct{ model, llm error }{
+		"the decision model is down": {model: &judge.Error{Reason: judge.ReasonUnavailable, Message: "down"}},
+		"the LLM is down":            {llm: &judge.Error{Reason: judge.ReasonTimeout, Message: "too late"}},
+		"the LLM refuses":            {llm: &judge.Error{Reason: judge.ReasonRefused, Message: "no"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.rule("a", "configmaps")
+			b := f.rule("b", "configmaps")
+			cm := f.configMap("x", bad)
+			f.run()
+			found := f.results(f.namespace)["x a"]
+			f.update(b, func() { b.Spec.Rule = "Something else." })
+			f.judges.fail(failure.model, failure.llm)
+			check := func(when string) {
+				t.Helper()
+				for _, rule := range []string{"a", "b"} {
+					f.expect(rule, 1, 1, 1, 0, policyv1alpha1.ReasonNotJudged)
+					result := f.results(f.namespace)["x "+rule]
+					if result.Result != resultFail || result.Message != found.Message || result.Timestamp != found.Timestamp ||
+						result.Properties[propertyOutdated] != propertyTrue || result.Properties[propertyReason] == "" {
+						t.Errorf("%s: %+v", when, result)
+					}
+				}
+			}
+			f.runAsking(1, "after the change")
+			check("after the change")
+			f.restart(k8s, config)
+			f.runAsking(0, "at once, after a restart")
+			f.offset += minBackoff + time.Second
+			f.runAsking(1, "after the first delay")
+			check("after another failure")
+			f.offset += minBackoff + time.Second
+			f.runAsking(0, "after the first delay again")
+
+			f.judges.fail(nil, nil)
+			f.offset += time.Hour
+			f.runAsking(1, "when the judges work again")
+			f.expect("a", 1, 1, 0, 0, policyv1alpha1.ReasonComplete)
+			if result := f.results(f.namespace)["x a"]; result.Properties[propertyOutdated] != "" || result.Timestamp == found.Timestamp {
+				t.Errorf("after an answer: %+v", result)
+			}
+
+			// An answer ends it, also if the object complies now.
+			f.update(cm, func() { cm.Data[noteKey] = "fine" })
+			f.judges.fail(&judge.Error{Reason: judge.ReasonRefused, Message: "no"}, nil)
+			f.run()
+			f.expect("a", 1, 1, 1, 0, policyv1alpha1.ReasonNotJudged)
+			f.judges.fail(nil, nil)
+			f.offset += time.Hour
+			f.run()
+			f.expect("a", 1, 0, 0, 0, policyv1alpha1.ReasonComplete)
+		})
+	}
+}
+
 func TestOutdatedEnds(t *testing.T) {
 	f := newFixture(t)
 	f.rule("a", "configmaps")

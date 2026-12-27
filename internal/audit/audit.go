@@ -221,7 +221,7 @@ func (a *Auditor) audit(ctx context.Context, rules []*policyv1alpha1.Rule, start
 		Auditor: a, seals: seals{key}, rules: rules, exemptions: exemptions, started: started, kinds: kinds, namespaces: reports,
 		owners: &owners{lister: a.lister, kinds: kinds, known: map[schema.GroupResource]map[ownerID]podHash{}, claims: map[claimID]bool{}},
 		queue:  queue{limit: a.config.MaxJudgments}, waiting: waiting{},
-		kept: map[schema.GroupResource]bool{}, unreadable: map[schema.GroupResource]string{},
+		kept: map[schema.GroupResource]bool{}, keptMarks: map[marksOf]bool{}, unlisted: map[string]int32{}, unreadable: map[schema.GroupResource]string{},
 		covered: map[string]int32{}, exempted: map[string]int32{}, pending: map[string]int32{},
 	}
 	if err := r.scanAndJudge(ctx); err != nil {
@@ -334,7 +334,11 @@ type run struct {
 	waiting    waiting
 	// kept are resources of which not every object could be looked at, so that
 	// what is known about the others must stay.
-	kept           map[schema.GroupResource]bool
+	kept map[schema.GroupResource]bool
+	// keptMarks are marks that stay although no object was seen to have them.
+	keptMarks      map[marksOf]bool
+	unsent         int              // results about objects that can't be sent to the judges
+	unlisted       map[string]int32 // by rule: those that there was no room for
 	covered        map[string]int32 // by rule
 	exempted       map[string]int32 // by rule
 	pending        map[string]int32 // by rule
@@ -792,7 +796,7 @@ func (r *run) prune() {
 		}
 		for resource, marks := range n.compliant {
 			for mark, object := range marks {
-				if !object.seen && !r.keep(resource) {
+				if !object.seen && !r.keep(resource) && !r.keptMarks[marksOf{n.namespace, resource}] {
 					delete(marks, mark)
 				}
 			}

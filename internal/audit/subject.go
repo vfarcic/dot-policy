@@ -23,6 +23,7 @@ import (
 	"slices"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	policyv1alpha1 "github.com/vfarcic/dot-policy/api/v1alpha1"
@@ -80,6 +81,11 @@ func (r *run) look(ctx context.Context, k served.Kind, object *unstructured.Unst
 				"namespace", object.GetNamespace(), "name", object.GetName(), "panic", fmt.Sprintf("%T", p))
 			if s != nil {
 				s.failed("the object couldn't be prepared")
+			} else { // not even its rules are known
+				r.mu.Lock()
+				r.kept[k.Resource] = true
+				r.mu.Unlock()
+				r.unreadable[k.Resource] = "an object couldn't be prepared, see the manager's log"
 			}
 			prepared = nil
 		}
@@ -156,7 +162,7 @@ func (s *subject) known() bool {
 	s.run.mu.Lock()
 	defer s.run.mu.Unlock()
 	if r, ok := s.reports.findings[s.key]; ok && r.answers(s.question, s.rules) {
-		if r.failed() && s.run.now().UnixNano() >= s.retryAt(r) {
+		if r.unanswered() && s.run.now().UnixNano() >= s.retryAt(r) {
 			return false
 		}
 		s.refresh(r)
@@ -178,8 +184,8 @@ func (s *subject) retryAt(r *record) int64 {
 	at := int64(math.MaxInt64)
 	for _, f := range r.findings {
 		// A manifest that is too big for a model stays too big.
-		if f.outcome == judge.CouldNotJudge {
-			at = min(at, f.seconds*1e9+int64(retryDelay(f.reason, r.attempts, s.run.config.Interval)))
+		if seconds, ok := f.failedAt(); ok {
+			at = min(at, seconds*1e9+int64(retryDelay(f.reason, r.attempts, s.run.config.Interval)))
 		}
 	}
 	return at
@@ -251,11 +257,12 @@ func (s *subject) failed(message string) {
 
 // transient is for an object that couldn't even be prepared, because its CRD
 // couldn't be read for example. That says nothing about earlier verdicts, and
-// forgetting them would cost another judgment.
+// forgetting them would cost another judgment. It isn't known which mark is the object's,
+// so those of its kind in the namespace stay.
 func (s *subject) transient(result judge.Result) {
 	s.question = seal{}
 	s.run.mu.Lock()
-	s.run.kept[s.kind.Resource] = true
+	s.run.keptMarks[marksOf{s.reports.namespace, s.kind.Resource}] = true
 	_, known := s.reports.findings[s.key]
 	s.run.mu.Unlock()
 	if known {
@@ -265,7 +272,14 @@ func (s *subject) transient(result judge.Result) {
 	s.judged(result)
 }
 
-// judged replaces what was known about the object.
+// marksOf are the marks of a kind in a namespace.
+type marksOf struct {
+	namespace string
+	resource  schema.GroupResource
+}
+
+// judged replaces what was known about the object. A violation stays, marked as outdated,
+// if a judge failed to say whether it still is one.
 func (s *subject) judged(result judge.Result) {
 	s.run.mu.Lock()
 	defer s.run.mu.Unlock()
@@ -285,10 +299,15 @@ func (s *subject) judged(result judge.Result) {
 		if v.Outcome == judge.Violated {
 			f.message = modelPrefix + f.message
 		}
-		// Without a request to a judge, the time says since when it has been so.
-		if previous != nil && s.question == (seal{}) {
+		if previous != nil {
 			for _, p := range previous.findings {
-				if p.rule == f.rule && p.outcome == f.outcome && p.message == f.message {
+				switch {
+				case p.rule != f.rule:
+				case f.outcome == judge.CouldNotJudge && p.outcome == judge.Violated:
+					p.reason, p.retried = f.reason, now
+					f = p
+				case s.question == (seal{}) && p.outcome == f.outcome && p.message == f.message:
+					// Without a request to a judge, the time says since when it has been so.
 					f.seconds = p.seconds
 				}
 			}
@@ -306,15 +325,34 @@ func (s *subject) judged(result judge.Result) {
 		s.reports.unsaved += 2 * (markBytes + markNameBytes(s.kind.Resource))
 		return
 	}
-	if r.failed() {
+	if s.question == (seal{}) && !s.run.hasRoom(s.reports, r) {
+		delete(s.reports.findings, s.key)
+		return
+	}
+	if r.unanswered() {
 		r.attempts = 1
-		if previous != nil && previous.failed() && previous.answers(s.question, s.rules) {
+		if previous != nil && previous.unanswered() && previous.answers(s.question, s.rules) {
 			r.attempts = previous.attempts + 1
 		}
 	}
 	s.refresh(r)
 	s.reports.findings[s.key] = r
 	s.reports.unsaved += size
+}
+
+// hasRoom reports whether the results about an object that can't be sent to the judges can
+// be kept, and otherwise only counts them. The caller holds mu.
+func (r *run) hasRoom(n *namespaceReports, record *record) bool {
+	results := len(record.findings)
+	if n.unsent+results <= maxUnsentInNamespace && r.unsent+results <= maxUnsent {
+		n.unsent += results
+		r.unsent += results
+		return true
+	}
+	for _, f := range record.findings {
+		r.unlisted[f.rule]++
+	}
+	return false
 }
 
 // resultBytes is about what a result takes in a report besides its texts.

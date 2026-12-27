@@ -34,6 +34,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	policyv1alpha1 "github.com/vfarcic/dot-policy/api/v1alpha1"
 	"github.com/vfarcic/dot-policy/internal/judge"
 	"github.com/vfarcic/dot-policy/internal/served"
 )
@@ -60,6 +61,7 @@ func TestReportSizes(t *testing.T) {
 			findings: []finding{
 				{rule: "a", severity: "high", mode: "Audit", outcome: judge.Violated, message: strings.Repeat("\u754c", 1000), seconds: 5},
 				{rule: "b", severity: "low", mode: "Enforce", outcome: judge.CouldNotJudge, reason: "Timeout", message: "m", seconds: 6},
+				{rule: "c", severity: "low", mode: "Audit", outcome: judge.Violated, reason: "Timeout", message: "m", seconds: 6, retried: 7},
 			},
 		}
 	}
@@ -131,6 +133,116 @@ func TestOneChangeOneReport(t *testing.T) {
 	}
 	if len(before) < 8 || changed != 1 {
 		t.Errorf("%d of %d reports changed", changed, len(before))
+	}
+}
+
+// newRun returns a run without a cluster.
+func newRun(rules ...*policyv1alpha1.Rule) *run {
+	return &run{
+		Auditor: &Auditor{config: Config{Interval: time.Hour}, now: time.Now, waiting: waiting{}}, seals: seals{[]byte("k")}, rules: rules,
+		waiting: waiting{}, namespaces: map[string]*namespaceReports{},
+		kept: map[schema.GroupResource]bool{}, keptMarks: map[marksOf]bool{}, unreadable: map[schema.GroupResource]string{},
+		covered: map[string]int32{}, exempted: map[string]int32{}, pending: map[string]int32{}, unlisted: map[string]int32{},
+	}
+}
+
+func (r *run) subject(namespace, name string) *subject {
+	return &subject{
+		run: r, kind: configMapKind, key: objectKey{configMaps, name}, reports: r.reportsOf(namespace), tally: &tally{rules: r.rules},
+	}
+}
+
+// TestUnsentObjects checks that objects that can't be sent to the judges don't fill the
+// memory, and that they are all counted. They cost nothing, so no other limit applies.
+func TestUnsentObjects(t *testing.T) {
+	rules := make([]*policyv1alpha1.Rule, 20)
+	for i := range rules {
+		rules[i] = &policyv1alpha1.Rule{Name: fmt.Sprint("rule-", i)}
+	}
+	r := newRun(rules...)
+	const namespaces, objects = 25, 400
+	tooBig := judge.Result{}
+	for _, rule := range rules {
+		tooBig.Verdicts = append(tooBig.Verdicts, judge.Verdict{Rule: rule.Name, Outcome: judge.ManifestTooBig, Explanation: strings.Repeat("x", 100)})
+	}
+	last := r.subject("ns-0", fmt.Sprint("cm-", objects-1)) // it had a violation
+	last.reports.findings[last.key] = &record{findings: []finding{{rule: "rule-0", outcome: judge.Violated}}}
+	for i := range namespaces {
+		for j := range objects {
+			r.subject(fmt.Sprint("ns-", i), fmt.Sprint("cm-", j)).unsendable(tooBig)
+		}
+	}
+	all, counted := 0, int(r.unlisted["rule-0"])
+	for name, n := range r.namespaces {
+		results := 0
+		for _, record := range n.findings {
+			results += len(record.findings)
+			counted++ // one is about rule-0
+		}
+		if all += results; results > maxUnsentInNamespace {
+			t.Errorf("%s has %d results", name, results)
+		}
+	}
+	if all != maxUnsent || counted != namespaces*objects {
+		t.Errorf("%d results; %d objects are counted, want %d", all, counted, namespaces*objects)
+	}
+	status := policyv1alpha1.RuleStatus{Covered: new(int32(1)), Violations: new(int32(0)), Exempted: new(int32(0)), Pending: new(int32(0)), NotJudged: new(int32(counted))}
+	if reason, message := r.outcome("rule-0", status); reason != policyv1alpha1.ReasonNotJudged || !strings.Contains(message, "aren't in the reports") {
+		t.Errorf("%s: %s", reason, message)
+	}
+}
+
+// TestUnwrittenViolation: a limit stops the audit of one rule, and the violations of
+// another one, which is complete, can't be written.
+func TestUnwrittenViolation(t *testing.T) {
+	r := newRun()
+	n := r.reportsOf("ns")
+	n.unwritable = errors.New("quota")
+	n.findings[objectKey{configMaps, "x"}] = &record{findings: []finding{{rule: "r", outcome: judge.Violated}}}
+	status := policyv1alpha1.RuleStatus{Covered: new(int32(1)), Violations: new(int32(1)), Exempted: new(int32(0)), Pending: new(int32(0)), NotJudged: new(int32(0))}
+	for _, stop := range []string{"", policyv1alpha1.ReasonLimitReached, policyv1alpha1.ReasonReportsUnavailable} {
+		r.stop(stop, "message")
+		if reason, _ := r.outcome("r", status); reason != policyv1alpha1.ReasonReportsUnavailable {
+			t.Errorf("stopped by %q: %s", stop, reason)
+		}
+		if reason, _ := r.outcome("other", status); reason != policyv1alpha1.ReasonComplete {
+			t.Errorf("another rule, stopped by %q: %s", stop, reason)
+		}
+	}
+}
+
+// TestPanicBeforeRules checks an object of which not even the rules could be found out.
+func TestPanicBeforeRules(t *testing.T) {
+	r := newRun(nil) // makes it panic
+	n := r.reportsOf("ns")
+	n.findings[objectKey{configMaps, "x"}] = &record{findings: []finding{{rule: "r", outcome: judge.Violated}}}
+	object, err := decode(configMapKind, []byte(`{"metadata":{"name":"x","namespace":"ns"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.look(t.Context(), configMapKind, object)
+	if r.unreadable[configMaps] == "" || !r.keep(configMaps) {
+		t.Error("nobody would notice that the object wasn't looked at")
+	}
+}
+
+// TestPruneAfterFailure: one object can't be prepared. Its earlier mark isn't known, so it
+// can't be pruned, but the violations of objects that were deleted go.
+func TestPruneAfterFailure(t *testing.T) {
+	r := newRun(&policyv1alpha1.Rule{Name: "r", Spec: policyv1alpha1.RuleSpec{Match: policyv1alpha1.RuleMatch{APIGroups: []string{"*"}}}})
+	for _, namespace := range []string{"ns", "other"} {
+		n := r.reportsOf(namespace)
+		n.addCompliant(configMaps, seal{1}, compliant{rules: 1})
+		n.findings[objectKey{configMaps, "deleted"}] = &record{findings: []finding{{rule: "r", outcome: judge.Violated}}}
+	}
+	r.subject("ns", "x").failed("the schema can't be read")
+	r.prune()
+	n, other := r.reportsOf("ns"), r.reportsOf("other")
+	if len(n.compliant[configMaps]) != 1 || len(n.findings) != 1 || n.findings[objectKey{configMaps, "x"}] == nil {
+		t.Errorf("contents = %+v", n.contents)
+	}
+	if !other.empty() {
+		t.Errorf("another namespace keeps %+v", other.contents)
 	}
 }
 

@@ -69,6 +69,12 @@ const (
 	// decoded.
 	maxReportBytes = 2 << 20
 
+	// Objects that can't be sent to the judges cost no judgment, so no other limit
+	// applies to them, and there is a result for each rule. More than these are only
+	// counted, per namespace and in all, so that they don't fill the memory.
+	maxUnsentInNamespace = 1000
+	maxUnsent            = 20_000
+
 	maxRedactedBytes = 2000
 
 	resultFail  = "fail"
@@ -91,6 +97,7 @@ const (
 	propertyMode        = "mode"
 	propertyRedacted    = "redactedFields"
 	propertyOutdated    = "outdated"
+	propertyRetried     = "retriedAt"
 	propertyExemption   = "exemption"
 	propertyExpires     = "expiresAt"
 
@@ -167,12 +174,27 @@ type finding struct {
 	severity policyv1alpha1.Severity
 	mode     policyv1alpha1.RuleMode
 	outcome  judge.Outcome
-	reason   string // of a failure
+	reason   string // of the last failure
 	message  string
 	seconds  int64 // when it was found
+	// retried is when a judge last failed to say whether an old violation still is one.
+	// It is 0 if none failed since.
+	retried int64
 }
 
-func (f finding) failed() bool { return f.outcome != judge.Violated }
+// isError is false for a violation, also for an old one.
+func (f finding) isError() bool { return f.outcome != judge.Violated }
+
+// unanswered reports whether the last judgment gave no answer.
+func (f finding) unanswered() bool { return f.isError() || f.retried != 0 }
+
+// failedAt returns when a judge failed, in seconds, if asking again can help.
+func (f finding) failedAt() (seconds int64, ok bool) {
+	if f.retried != 0 {
+		return f.retried, true
+	}
+	return f.seconds, f.outcome == judge.CouldNotJudge
+}
 
 // record is an object with findings.
 type record struct {
@@ -191,7 +213,7 @@ type record struct {
 	seen     bool // in this audit
 }
 
-func (r *record) failed() bool { return slices.ContainsFunc(r.findings, finding.failed) }
+func (r *record) unanswered() bool { return slices.ContainsFunc(r.findings, finding.unanswered) }
 
 // answers reports whether the record says for each of the rules what the answer to the
 // question was.
@@ -322,7 +344,7 @@ func (c *contents) results(key objectKey, r *record) []reportResult {
 		if r.redacted != "" {
 			properties[propertyRedacted] = r.redacted
 		}
-		if r.outdated {
+		if r.outdated || f.retried != 0 {
 			properties[propertyOutdated] = propertyTrue
 		}
 		result := reportResult{
@@ -331,11 +353,16 @@ func (c *contents) results(key objectKey, r *record) []reportResult {
 			Resources:  []reportResource{{r.apiVersion, r.kind, c.namespace, key.name, r.uid}},
 			Properties: properties,
 		}
-		if f.failed() {
+		if f.isError() {
 			result.Result = resultError
-			properties[propertyReason] = f.reason
 		} else {
 			properties[propertyWrittenBy] = writtenByModel
+		}
+		if f.unanswered() {
+			properties[propertyReason] = f.reason
+		}
+		if f.retried != 0 {
+			properties[propertyRetried] = strconv.FormatInt(f.retried, 10)
 		}
 		results = append(results, result)
 	}
@@ -534,18 +561,20 @@ func readFinding(records map[objectKey]*record, key objectKey, result reportResu
 		object := result.Resources[0]
 		r = &record{
 			apiVersion: object.APIVersion, kind: object.Kind, uid: object.UID,
-			redacted: properties[propertyRedacted], outdated: properties[propertyOutdated] == propertyTrue,
+			redacted: properties[propertyRedacted],
 		}
 		r.question, _ = parseSeal(properties[propertyFingerprint])
 		r.passed, _ = strconv.Atoi(properties[propertyPassed])
 		r.attempts, _ = strconv.Atoi(properties[propertyAttempts])
 		records[key] = r
 	}
+	retried, _ := strconv.ParseInt(properties[propertyRetried], 10, 64)
+	r.outdated = r.outdated || retried == 0 && properties[propertyOutdated] == propertyTrue
 	r.findings = append(r.findings, finding{
 		rule: result.Policy, severity: policyv1alpha1.Severity(result.Severity),
 		mode:    policyv1alpha1.RuleMode(properties[propertyMode]),
 		outcome: judge.Outcome(properties[propertyOutcome]), reason: properties[propertyReason],
-		message: result.Message, seconds: result.Timestamp.Seconds,
+		message: result.Message, seconds: result.Timestamp.Seconds, retried: retried,
 	})
 }
 

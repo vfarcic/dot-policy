@@ -75,10 +75,13 @@ func (s seals) marks(namespace, report string, marks map[string][]byte) seal {
 }
 
 func (s seals) record(namespace string, key objectKey, r *record) seal {
-	values := make([]any, 0, 7+5*len(r.findings))
+	values := make([]any, 0, 7+6*len(r.findings))
 	values = append(values, namespace, key.resource.String(), key.name, r.question.String(), r.passed, r.attempts, r.redacted)
 	for _, f := range r.findings {
 		values = append(values, f.rule, f.outcome, f.reason, f.message, f.seconds)
+		if f.retried != 0 {
+			values = append(values, f.retried)
+		}
 	}
 	return s.sum("record", values...)
 }
