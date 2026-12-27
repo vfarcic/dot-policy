@@ -47,7 +47,7 @@ func TestCraftedNames(t *testing.T) {
 			{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{verb}},
 		}})
 	}
-	role("good", "get")
+	role(harmless, "get")
 	names := []string{"evil", "good,metadata.name=good", "x,metadata.name=y", "a,b", "a=b", "a!=b", `a\,b`, `a\`, "a b", "a&limit=0", "a+b", "ü"}
 	for _, name := range names {
 		role(name, bad)

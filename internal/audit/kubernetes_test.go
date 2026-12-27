@@ -57,7 +57,7 @@ func TestWhatKubernetesAdds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const namespace, settings = "default", "settings"
+	const namespace, settings, usual = "default", "settings", "usual"
 	create := func(object client.Object) {
 		t.Helper()
 		if err := c.Create(t.Context(), object); err != nil {
@@ -65,8 +65,8 @@ func TestWhatKubernetesAdds(t *testing.T) {
 		}
 	}
 	create(&corev1.ServiceAccount{Name: "default", Namespace: namespace, ImagePullSecrets: []corev1.LocalObjectReference{{Name: "registry"}}})
-	create(&schedulingv1.PriorityClass{Name: "usual", Value: 7, GlobalDefault: true})
-	create(&corev1.LimitRange{Name: "usual", Namespace: namespace, Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
+	create(&schedulingv1.PriorityClass{Name: usual, Value: 7, GlobalDefault: true})
+	create(&corev1.LimitRange{Name: usual, Namespace: namespace, Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
 		Type:           corev1.LimitTypeContainer,
 		Default:        corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
 		DefaultRequest: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m")},
@@ -121,7 +121,7 @@ func TestWhatKubernetesAdds(t *testing.T) {
 		owner          client.Object
 		change         func(*corev1.PodSpec) // what the controller adds
 	}{
-		{"ReplicaSet", "replicasets", &appsv1.ReplicaSet{ObjectMeta: meta("a"), Spec: appsv1.ReplicaSetSpec{Selector: selector, Template: template}}, func(*corev1.PodSpec) {}},
+		{replicaSetKind, "replicasets", &appsv1.ReplicaSet{ObjectMeta: meta("a"), Spec: appsv1.ReplicaSetSpec{Selector: selector, Template: template}}, func(*corev1.PodSpec) {}},
 		{"DaemonSet", "daemonsets", &appsv1.DaemonSet{ObjectMeta: meta("a"), Spec: appsv1.DaemonSetSpec{Selector: selector, Template: template}}, onNode},
 		{"DaemonSet with an affinity", "daemonsets", &appsv1.DaemonSet{ObjectMeta: meta("b"), Spec: appsv1.DaemonSetSpec{Selector: selector, Template: selective}}, onNode},
 		{"StatefulSet", "statefulsets", &appsv1.StatefulSet{ObjectMeta: meta("a"), Spec: appsv1.StatefulSetSpec{
@@ -184,7 +184,7 @@ func TestWhatKubernetesAdds(t *testing.T) {
 		create(pod)
 		object := stored(corev1.SchemeGroupVersion.WithKind("Pod"), client.ObjectKeyFromObject(pod))
 		podSpec, _ := object.Object["spec"].(map[string]any)
-		if len(pod.Spec.Volumes) < 2 || pod.Spec.PriorityClassName != "usual" || len(pod.Spec.ImagePullSecrets) != 1 ||
+		if len(pod.Spec.Volumes) < 2 || pod.Spec.PriorityClassName != usual || len(pod.Spec.ImagePullSecrets) != 1 ||
 			pod.Spec.Containers[0].ImagePullPolicy != corev1.PullAlways || len(pod.Spec.Containers[0].Resources.Limits) != 2 {
 			t.Fatalf("the admission plugins added nothing: %+v", pod.Spec)
 		}

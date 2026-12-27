@@ -39,7 +39,7 @@ import (
 var workloads = []served.Kind{
 	workload("", "Pod"), workload("", "ReplicationController"), workload("", "PersistentVolumeClaim"),
 	workload("apps", "ControllerRevision"), workload("apps", "DaemonSet"), workload("apps", "Deployment"),
-	workload("apps", "ReplicaSet"), workload("apps", "StatefulSet"),
+	workload("apps", replicaSetKind), workload("apps", "StatefulSet"),
 	workload("batch", "CronJob"), workload("batch", "Job"), workload("resource.k8s.io", "ResourceClaim"),
 }
 
@@ -50,11 +50,12 @@ func workload(group, kind string) served.Kind {
 	}
 }
 
-// link is an object in a chain in which each one says that the next one owns it.
+// link is an object in a chain.
 type link struct {
 	kind   served.Kind
 	image  string // what the object is about; the name of a class for claims
 	idle   bool   // a ReplicaSet without replicas
+	judged bool
 	object *unstructured.Unstructured
 }
 
@@ -69,15 +70,14 @@ func ownerChains(k served.Kind) [][]served.Kind {
 		if _, _, ok := match.OwnerOf(k.Resource, object); !ok {
 			continue
 		}
-		for _, chain := range ownerChains(owner) {
-			chains = append(chains, append([]served.Kind{k}, chain...))
+		for _, others := range ownerChains(owner) {
+			chains = append(chains, append([]served.Kind{k}, others...))
 		}
 	}
 	return chains
 }
 
-// build makes the object of a link. Every other object has the finalizer and the time of
-// one that is being deleted.
+// build makes the object of a link. If it is deleted, a finalizer keeps it.
 func (l *link) build(t *testing.T, name string, owner *link, deleted bool) {
 	t.Helper()
 	claim := fmt.Sprintf(`{"spec": {"storageClassName": %q}}`, l.image)
@@ -96,7 +96,7 @@ func (l *link) build(t *testing.T, name string, owner *link, deleted bool) {
 		content = fmt.Sprintf(`{"spec": {"jobTemplate": {"spec": {"template": {"spec": %s}}}}}`, pod)
 	case "Job":
 		content = fmt.Sprintf(`{"spec": {"template": {"spec": %s}}}`, pod)
-	case "ReplicaSet":
+	case replicaSetKind:
 		if l.idle {
 			content = strings.Replace(content, `"replicas": 1`, `"replicas": 0`, 1)
 		}
@@ -121,96 +121,105 @@ func (l *link) build(t *testing.T, name string, owner *link, deleted bool) {
 	l.object = object
 }
 
+// chain has objects of which each one says that the next one owns it.
+type chain []*link
+
+// newChain returns a chain of the kinds. The first bits of variant say which objects
+// violate the rule, and the next ones which of them are idle.
+func newChain(t *testing.T, kinds []served.Kind, variant int, deleted bool) chain {
+	t.Helper()
+	links := make(chain, len(kinds))
+	var owner *link
+	for i, k := range slices.Backward(kinds) {
+		links[i] = &link{kind: k, image: harmless, idle: variant>>(len(kinds)+i)&1 == 1}
+		if variant>>i&1 == 1 {
+			links[i].image = bad
+		}
+		links[i].build(t, fmt.Sprint("object-", i), owner, deleted)
+		owner = links[i]
+	}
+	return links
+}
+
+func (c chain) String() string {
+	text := make([]string, 0, len(c))
+	for _, l := range c {
+		text = append(text, fmt.Sprintf("%s(%s, idle: %v, judged: %v)", l.kind.GVK.Kind, l.image, l.idle, l.judged))
+	}
+	return strings.Join(text, " <- ")
+}
+
+// isJudged reports whether the first object is judged, or an owner that says the same
+// about it. Whatever is skipped although it is idle says nothing.
+func (c chain) isJudged() bool {
+	first := c[0]
+	if first.judged || first.idle || len(c) == 1 {
+		return first.judged
+	}
+	// A Pod only names its ResourceClaims.
+	return (c[1].image == first.image || first.kind.GVK.Kind == "ResourceClaim") && c[1:].isJudged()
+}
+
+// same reports whether judging the last object is enough.
+func (c chain) same() bool {
+	return !slices.ContainsFunc(c, func(l *link) bool { return l.idle || l.image != c[0].image })
+}
+
+func (c chain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	items := []any{}
+	for _, l := range c {
+		if strings.HasSuffix(r.URL.Path, "/"+l.kind.Resource.Resource) {
+			items = append(items, l.object.Object)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+}
+
 // TestSomebodyIsJudged tries every chain of owners with every combination of contents. An
 // object may only be skipped because of an owner that says the same and is judged itself,
 // or is skipped because of such an owner.
 func TestSomebodyIsJudged(t *testing.T) {
-	var links []*link
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var items []any
-		for _, l := range links {
-			if strings.HasSuffix(r.URL.Path, "/"+l.kind.Resource.Resource) {
-				items = append(items, l.object.Object)
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(map[string]any{"items": items}); err != nil {
-			t.Error(err)
-		}
-	}))
+	var links chain
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { links.ServeHTTP(w, r) }))
 	defer server.Close()
 	l, err := newLister(&rest.Config{Host: server.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := newRun(&policyv1alpha1.Rule{Name: "r", Spec: policyv1alpha1.RuleSpec{Match: policyv1alpha1.RuleMatch{APIGroups: []string{"*"}, Resources: []string{"*"}}}})
-
-	check := func(chain []served.Kind, variant int, deleted bool) {
-		links = nil
-		same := true
-		for i, k := range chain {
-			l := &link{kind: k, image: "good", idle: k.GVK.Kind == "ReplicaSet" && variant>>(len(chain)+i)&1 == 1}
-			if variant>>i&1 == 1 {
-				l.image = bad
-			}
-			links = append(links, l)
-			same = same && l.image == links[0].image && !l.idle
-		}
-		for i := len(links) - 1; i >= 0; i-- {
-			var owner *link
-			if i+1 < len(links) {
-				owner = links[i+1]
-			}
-			links[i].build(t, fmt.Sprint("object-", i), owner, deleted)
-		}
+	check := func(t *testing.T) {
+		t.Helper()
 		r.owners = &owners{lister: l, kinds: served.Kinds{Kinds: workloads}, known: map[schema.GroupResource]map[ownerID]description{}, claims: map[claimID]bool{}}
-		judged := make([]bool, len(links))
-		for i, l := range links {
+		for _, l := range links {
 			rules, _ := r.covering(t.Context(), l.kind, l.object)
-			judged[i] = len(rules) > 0
-		}
-		describe := func() string {
-			var text []string
-			for i, l := range links {
-				text = append(text, fmt.Sprintf("%s(%s, idle: %v, judged: %v)", l.kind.GVK.Kind, l.image, l.idle, judged[i]))
-			}
-			return strings.Join(text, " <- ")
+			l.judged = len(rules) > 0
 		}
 		for i, l := range links {
-			if l.idle || l.kind.GVK.Kind == "ControllerRevision" {
-				continue // nothing runs from it
-			}
-			// Up to the owner that is judged, all have to say the same.
-			j := i
-			for !judged[j] && !links[j].idle && j+1 < len(links) &&
-				(links[j+1].image == l.image || links[j].kind.GVK.Kind == "ResourceClaim") { // its Pod only names it
-				j++
-				if links[j-1].kind.GVK.Kind == "ResourceClaim" {
-					l = links[j]
-				}
-			}
-			if !judged[j] {
-				t.Errorf("nobody judges %s, deleted: %v: %s", links[i].kind.GVK.Kind, deleted, describe())
+			// Nothing runs from the others.
+			if !l.idle && l.kind.GVK.Kind != "ControllerRevision" && !links[i:].isJudged() {
+				t.Errorf("nobody judges %s: %s", l.kind.GVK.Kind, links)
 			}
 		}
-		// And nothing is judged twice without a reason.
-		if same && slices.Contains(judged[:len(judged)-1], true) {
-			t.Errorf("too much is judged: %s", describe())
+		if links.same() && slices.ContainsFunc(links[:len(links)-1], func(l *link) bool { return l.judged }) {
+			t.Errorf("too much is judged: %s", links)
 		}
 	}
 	pairs := map[string]bool{}
 	for _, k := range workloads {
-		for _, chain := range ownerChains(k) {
-			if len(chain) == 1 {
+		for _, kinds := range ownerChains(k) {
+			if len(kinds) == 1 {
 				continue
 			}
-			pairs[chain[0].GVK.Kind+" "+chain[1].GVK.Kind] = true
-			for variant := range 1 << (2 * len(chain)) {
-				if hasIdle := variant >> len(chain); !canBeIdle(chain, hasIdle) {
+			pairs[kinds[0].GVK.Kind+" "+kinds[1].GVK.Kind] = true
+			for variant := range 1 << (2 * len(kinds)) {
+				if !canBeIdle(kinds, variant>>len(kinds)) {
 					continue
 				}
-				check(chain, variant, false)
-				check(chain, variant, true)
+				for _, deleted := range []bool{false, true} {
+					links = newChain(t, kinds, variant, deleted)
+					check(t)
+				}
 			}
 		}
 	}
@@ -220,9 +229,9 @@ func TestSomebodyIsJudged(t *testing.T) {
 }
 
 // canBeIdle reports whether only ReplicaSets are chosen, by bit.
-func canBeIdle(chain []served.Kind, chosen int) bool {
-	for i, k := range chain {
-		if chosen>>i&1 == 1 && k.GVK.Kind != "ReplicaSet" {
+func canBeIdle(kinds []served.Kind, chosen int) bool {
+	for i, k := range kinds {
+		if chosen>>i&1 == 1 && k.GVK.Kind != replicaSetKind {
 			return false
 		}
 	}

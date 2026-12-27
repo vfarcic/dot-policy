@@ -101,6 +101,11 @@ const configMapResource = "configmaps"
 // bad in a manifest makes it violate every rule.
 const bad = "violating"
 
+// harmless is a name or an image that doesn't.
+const harmless = "good"
+
+const replicaSetKind = "ReplicaSet"
+
 // noteKey is the entry of the ConfigMaps that decides.
 const noteKey = "note"
 
@@ -337,7 +342,7 @@ func (f *fixture) results(namespace string) map[string]reportResult {
 func TestLifecycle(t *testing.T) {
 	f := newFixture(t)
 	rule := f.rule("eu", "configmaps", "storageclasses")
-	good, violating := f.configMap("good", "fine"), f.configMap("bad", bad)
+	good, violating := f.configMap(harmless, "fine"), f.configMap("bad", bad)
 	violating.Data["password"] = "hunter2"
 	if err := k8s.Update(t.Context(), violating); err != nil {
 		t.Fatal(err)
@@ -366,7 +371,7 @@ func TestLifecycle(t *testing.T) {
 
 	// The API server records who applied it, and nothing else.
 	owned := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "v1", "kind": configMapKind.GVK.Kind, "metadata": map[string]any{"name": "good", "namespace": f.namespace},
+		"apiVersion": "v1", "kind": configMapKind.GVK.Kind, "metadata": map[string]any{"name": harmless, "namespace": f.namespace},
 		"data": map[string]any{noteKey: "fine"},
 	}}
 	if err := k8s.Apply(t.Context(), client.ApplyConfigurationFromUnstructured(owned), client.FieldOwner("other"),
@@ -491,7 +496,7 @@ func TestRefusal(t *testing.T) {
 	f := newFixture(t)
 	f.rule("r", "configmaps")
 	f.configMap("bad", bad)
-	f.configMap("good", "fine")
+	f.configMap(harmless, "fine")
 	f.judges.fail(nil, &judge.Error{Reason: judge.ReasonRefused, Message: "no"})
 	f.runAsking(2, "first audit")
 	f.expect("r", 2, 0, 1, 0, policyv1alpha1.ReasonNotJudged)
@@ -752,7 +757,7 @@ func TestOwners(t *testing.T) {
 	}
 	f.create(replicaSet)
 	pod := func(name string, change func(*metav1.OwnerReference)) {
-		reference := metav1.NewControllerRef(replicaSet, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))
+		reference := metav1.NewControllerRef(replicaSet, appsv1.SchemeGroupVersion.WithKind(replicaSetKind))
 		change(reference)
 		f.create(&corev1.Pod{
 			Name: name, Namespace: f.namespace, Labels: labels, OwnerReferences: []metav1.OwnerReference{*reference},

@@ -161,6 +161,7 @@ func TestSettings(t *testing.T) {
 		}
 		return spec
 	}
+	const ifNotPresent = `"IfNotPresent"`
 	owner := replicaSetOwner.groupResource()
 	described, err := NewPodTemplate(owner, parse(template))
 	if err != nil {
@@ -173,7 +174,7 @@ func TestSettings(t *testing.T) {
 		"nothing":                    {"", "", true},
 		"a resize":                   {`"memory": "1Gi"`, `"memory": "2Gi"`, true},
 		"a limit from a LimitRange":  {`"limits": {"memory"`, `"limits": {"ephemeral-storage": "1Gi", "memory"`, true},
-		"AlwaysPullImages":           {`"IfNotPresent"`, `"Always"`, true},
+		"AlwaysPullImages":           {ifNotPresent, `"Always"`, true},
 		"no limits":                  {`"limits": {"memory": "1Gi", "cpu": "0"}, `, "", false},
 		"no memory limit":            {`"memory": "1Gi", `, "", false},
 		"a limit of nothing":         {`"memory": "1Gi"`, `"memory": "0"`, false},
@@ -181,8 +182,8 @@ func TestSettings(t *testing.T) {
 		"a request that moved":       {`"requests": {"cpu": "1"}`, `"requests": {"memory": "1"}`, false},
 		"no limit of the whole Pod":  {`, "resources": {"limits": {"cpu": "2"}}}`, "}", false},
 		"no claims":                  {`, "claims": [{"name": "gpu"}]`, "", false},
-		"never pulls":                {`"IfNotPresent"`, `"Never"`, false},
-		"no longer pulls every time": {`"Always"`, `"IfNotPresent"`, false},
+		"never pulls":                {ifNotPresent, `"Never"`, false},
+		"no longer pulls every time": {`"Always"`, ifNotPresent, false},
 	} {
 		if test.old != "" && !strings.Contains(template, test.old) {
 			t.Fatalf("%s: the template has no %s", name, test.old)
@@ -192,7 +193,7 @@ func TestSettings(t *testing.T) {
 		}
 	}
 
-	many := []any{}
+	many := make([]any, 0, maxSettings+1)
 	for i := range maxSettings {
 		many = append(many, map[string]any{"name": fmt.Sprint(i)})
 	}

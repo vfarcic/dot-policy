@@ -152,7 +152,7 @@ func TestForgedCompliance(t *testing.T) {
 			f.rule("a", "configmaps")
 			f.rule("b", "configmaps")
 			f.configMap("x", bad)
-			f.configMap("good", "fine")
+			f.configMap(harmless, "fine")
 			f.runAsking(2, "first audit")
 			report := f.report(f.namespace, reportName)
 			forge(f, report)
@@ -583,7 +583,7 @@ func TestFullReports(t *testing.T) {
 func TestPodsThatDiffer(t *testing.T) {
 	f := newFixture(t)
 	labels := map[string]string{appLabel: "a"}
-	spec := corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "good"}}}
+	spec := corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: harmless}}}
 	replicaSet := &appsv1.ReplicaSet{Name: "owner", Namespace: f.namespace, Spec: appsv1.ReplicaSetSpec{
 		Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: corev1.PodTemplateSpec{Labels: labels, Spec: spec},
 	}}
@@ -591,7 +591,7 @@ func TestPodsThatDiffer(t *testing.T) {
 	pod := func(name string, change func(*corev1.PodSpec)) *corev1.Pod {
 		p := &corev1.Pod{
 			Name: name, Namespace: f.namespace, Labels: labels, Spec: *spec.DeepCopy(),
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(replicaSet, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(replicaSet, appsv1.SchemeGroupVersion.WithKind(replicaSetKind))},
 		}
 		change(&p.Spec)
 		f.create(p)
@@ -659,20 +659,20 @@ func TestCraftedOwners(t *testing.T) {
 		return metav1.ObjectMeta{Name: name, Namespace: f.namespace, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(owner, kind)}}
 	}
 
-	pod := &corev1.Pod{Name: "pod", Namespace: f.namespace, Spec: template("good").Spec}
+	pod := &corev1.Pod{Name: "pod", Namespace: f.namespace, Spec: template(harmless).Spec}
 	pod.Spec.Volumes = []corev1.Volume{{Name: "data", Ephemeral: &corev1.EphemeralVolumeSource{
 		VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{Spec: claim("1Gi")},
 	}}}
 	f.create(pod)
 	set := &appsv1.StatefulSet{Name: "set", Namespace: f.namespace, Spec: appsv1.StatefulSetSpec{
-		Selector: selector, Template: template("good"),
+		Selector: selector, Template: template(harmless),
 		VolumeClaimTemplates: []corev1.PersistentVolumeClaim{{Name: diskName, Spec: claim("2Gi")}},
 	}}
 	f.create(set)
-	deployment := &appsv1.Deployment{Name: "deployment", Namespace: f.namespace, Spec: appsv1.DeploymentSpec{Selector: selector, Template: template("good")}}
+	deployment := &appsv1.Deployment{Name: "deployment", Namespace: f.namespace, Spec: appsv1.DeploymentSpec{Selector: selector, Template: template(harmless)}}
 	f.create(deployment)
 	cronJob := &batchv1.CronJob{Name: "cronjob", Namespace: f.namespace, Spec: batchv1.CronJobSpec{Schedule: "0 0 1 1 *", JobTemplate: batchv1.JobTemplateSpec{
-		Spec: batchv1.JobSpec{Template: template("good")},
+		Spec: batchv1.JobSpec{Template: template(harmless)},
 	}}}
 	cronJob.Spec.JobTemplate.Spec.Template.Spec.RestartPolicy = corev1.RestartPolicyNever
 	f.create(cronJob)
@@ -694,7 +694,7 @@ func TestCraftedOwners(t *testing.T) {
 		r.ObjectMeta = owned(name, deployment, appsv1.SchemeGroupVersion.WithKind("Deployment"))
 		f.create(r)
 	}
-	replicaSet("current", "good", 1)
+	replicaSet("current", harmless, 1)
 	replicaSet("former", bad, 0)
 	replicaSet("crafted", bad, 1)
 	// Nothing runs from this one, so it isn't judged, but the Pods that point at it are.
@@ -705,7 +705,7 @@ func TestCraftedOwners(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := &corev1.Pod{Spec: *r.Spec.Template.Spec.DeepCopy()}
-		p.ObjectMeta = owned(name, r, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))
+		p.ObjectMeta = owned(name, r, appsv1.SchemeGroupVersion.WithKind(replicaSetKind))
 		f.create(p)
 	}
 	replicaSet("deleted", bad, 0)
@@ -731,15 +731,15 @@ func TestCraftedOwners(t *testing.T) {
 		j.ObjectMeta = owned(name, cronJob, batchv1.SchemeGroupVersion.WithKind("CronJob"))
 		f.create(j)
 	}
-	job("scheduled", "good", func(*batchv1.JobSpec) {})
+	job("scheduled", harmless, func(*batchv1.JobSpec) {})
 	job("crafted-job", bad, func(*batchv1.JobSpec) {})
 	// Kubernetes changes these in Pods, but not in Jobs.
-	job("node-job", "good", func(s *batchv1.JobSpec) { s.Template.Spec.NodeName = bad })
-	job("secret-job", "good", func(s *batchv1.JobSpec) {
+	job("node-job", harmless, func(s *batchv1.JobSpec) { s.Template.Spec.NodeName = bad })
+	job("secret-job", harmless, func(s *batchv1.JobSpec) {
 		s.Template.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: bad}}
 	})
-	job("label-job", "good", func(s *batchv1.JobSpec) { s.Template.Labels = map[string]string{appLabel: bad} })
-	job("parallel-job", "good", func(s *batchv1.JobSpec) { s.Parallelism = new(int32(500)) })
+	job("label-job", harmless, func(s *batchv1.JobSpec) { s.Template.Labels = map[string]string{appLabel: bad} })
+	job("parallel-job", harmless, func(s *batchv1.JobSpec) { s.Parallelism = new(int32(500)) })
 
 	f.rule("r", "pods", "statefulsets", "persistentvolumeclaims", "deployments", "replicasets", "jobs", "cronjobs")
 	// The four owners, four of the claims, a ReplicaSet, five Jobs and two Pods.
