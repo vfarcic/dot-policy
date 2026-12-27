@@ -1,0 +1,15 @@
+apiVersion: kms.aws.m.upbound.io/v1beta1
+kind: Key
+metadata:
+  name: orders-kms
+  namespace: apps
+spec:
+  forProvider:
+    region: us-east-1
+    description: orders data key
+    enableKeyRotation: true
+    tags:
+      owner: team-orders
+  providerConfigRef:
+    name: default
+    kind: ProviderConfig

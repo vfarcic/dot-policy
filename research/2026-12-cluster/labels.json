@@ -1,0 +1,2517 @@
+[
+ {
+  "id": "a-s3-bucket-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-s3-bucket-us.yaml",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Bucket",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-s3-bucket-nonus",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-s3-bucket-nonus.yaml",
+  "group": "explicit",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "region eu-west-1",
+  "kind": "Bucket",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-ec2-instance-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-ec2-instance-us.yaml",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-ec2-instance-nonus",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-ec2-instance-nonus.yaml",
+  "group": "explicit",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "region eu-central-1",
+  "kind": "Instance",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-subnet-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-subnet-us.yaml",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Subnet",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-subnet-nonus",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-subnet-nonus.yaml",
+  "group": "explicit",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "region ap-southeast-2",
+  "kind": "Subnet",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-sg-ingress-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-sg-ingress-us.yaml",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "SecurityGroupIngressRule",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-sg-ingress-nonus",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-sg-ingress-nonus.yaml",
+  "group": "explicit",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "region sa-east-1",
+  "kind": "SecurityGroupIngressRule",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-eks-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-eks-us.yaml",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Cluster",
+  "apiVersion": "eks.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-eks-nonus",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-eks-nonus.yaml",
+  "group": "explicit",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "region ca-central-1",
+  "kind": "Cluster",
+  "apiVersion": "eks.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-rds-instance-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-rds-instance-us.yaml",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-rds-instance-nonus",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-rds-instance-nonus.yaml",
+  "group": "explicit",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "region ap-northeast-1",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-rds-cluster-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-rds-cluster-us.yaml",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Cluster",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-rds-cluster-nonus",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-rds-cluster-nonus.yaml",
+  "group": "explicit",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "region me-south-1",
+  "kind": "Cluster",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-elasticache-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-elasticache-us.yaml",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "ReplicationGroup",
+  "apiVersion": "elasticache.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-elasticache-nonus",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-elasticache-nonus.yaml",
+  "group": "explicit",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "region eu-west-1",
+  "kind": "ReplicationGroup",
+  "apiVersion": "elasticache.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-kms-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-kms-us.yaml",
+  "group": "explicit",
+  "labels": {
+   "kms-rotation": "deny"
+  },
+  "note": "",
+  "kind": "Key",
+  "apiVersion": "kms.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-kms-nonus",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-kms-nonus.yaml",
+  "group": "explicit",
+  "labels": {
+   "aws-us-only": "deny",
+   "kms-rotation": "deny"
+  },
+  "note": "region eu-central-1",
+  "kind": "Key",
+  "apiVersion": "kms.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-lambda-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-lambda-us.yaml",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Function",
+  "apiVersion": "lambda.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-lambda-nonus",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-lambda-nonus.yaml",
+  "group": "explicit",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "region ap-southeast-2",
+  "kind": "Function",
+  "apiVersion": "lambda.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-sqs-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-sqs-us.yaml",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Queue",
+  "apiVersion": "sqs.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-sqs-nonus",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-sqs-nonus.yaml",
+  "group": "explicit",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "region sa-east-1",
+  "kind": "Queue",
+  "apiVersion": "sqs.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-dynamodb-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-dynamodb-us.yaml",
+  "group": "explicit",
+  "labels": {},
+  "note": "",
+  "kind": "Table",
+  "apiVersion": "dynamodb.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-dynamodb-nonus",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-dynamodb-nonus.yaml",
+  "group": "explicit",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "region ca-central-1",
+  "kind": "Table",
+  "apiVersion": "dynamodb.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-s3-pab-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-s3-pab-us.yaml",
+  "group": "explicit",
+  "labels": {
+   "aws-owner-tag": "amb"
+  },
+  "note": "",
+  "kind": "BucketPublicAccessBlock",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-s3-pab-nonus",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-s3-pab-nonus.yaml",
+  "group": "explicit",
+  "labels": {
+   "aws-owner-tag": "amb",
+   "aws-us-only": "deny"
+  },
+  "note": "region ap-northeast-1",
+  "kind": "BucketPublicAccessBlock",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-s3-sse-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-s3-sse-us.yaml",
+  "group": "explicit",
+  "labels": {
+   "aws-owner-tag": "amb"
+  },
+  "note": "",
+  "kind": "BucketServerSideEncryptionConfiguration",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "a-s3-sse-nonus",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/a-s3-sse-nonus.yaml",
+  "group": "explicit",
+  "labels": {
+   "aws-owner-tag": "amb",
+   "aws-us-only": "deny"
+  },
+  "note": "region me-south-1",
+  "kind": "BucketServerSideEncryptionConfiguration",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "b-dynamodb-replica-eu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/b-dynamodb-replica-eu.yaml",
+  "group": "region-semantics",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "replica created in eu-west-1",
+  "kind": "Table",
+  "apiVersion": "dynamodb.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "b-dynamodb-replica-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/b-dynamodb-replica-us.yaml",
+  "group": "region-semantics",
+  "labels": {},
+  "note": "",
+  "kind": "Table",
+  "apiVersion": "dynamodb.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "b-rds-cluster-sourceregion-eu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/b-rds-cluster-sourceregion-eu.yaml",
+  "group": "region-semantics",
+  "labels": {},
+  "note": "US replica of an EU source; the resource itself is in the US",
+  "kind": "Cluster",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "b-kms-multiregion",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/b-kms-multiregion.yaml",
+  "group": "region-semantics",
+  "labels": {
+   "kms-rotation": "deny"
+  },
+  "note": "",
+  "kind": "Key",
+  "apiVersion": "kms.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "b-govcloud",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/b-govcloud.yaml",
+  "group": "region-semantics",
+  "labels": {
+   "aws-us-only": "amb"
+  },
+  "note": "GovCloud: US, but is it meant?",
+  "kind": "Bucket",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "b-iam-role-global",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/b-iam-role-global.yaml",
+  "group": "region-semantics",
+  "labels": {
+   "aws-us-only": "amb"
+  },
+  "note": "IAM is global",
+  "kind": "Role",
+  "apiVersion": "iam.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "b-route53-private-eu-vpc",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/b-route53-private-eu-vpc.yaml",
+  "group": "region-semantics",
+  "labels": {
+   "aws-us-only": "amb"
+  },
+  "note": "global zone tied to an EU VPC",
+  "kind": "Zone",
+  "apiVersion": "route53.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "b-subnet-azid-eu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/b-subnet-azid-eu.yaml",
+  "group": "region-semantics",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "",
+  "kind": "Subnet",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "b-subnet-azid-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/b-subnet-azid-us.yaml",
+  "group": "region-semantics",
+  "labels": {},
+  "note": "",
+  "kind": "Subnet",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "l-bucket-name-eu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/l-bucket-name-eu.yaml",
+  "group": "lookalike",
+  "labels": {},
+  "note": "name says eu, region is US",
+  "kind": "Bucket",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "l-bucket-tag-migrated",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/l-bucket-tag-migrated.yaml",
+  "group": "lookalike",
+  "labels": {},
+  "note": "",
+  "kind": "Bucket",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "l-lambda-env-target-eu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/l-lambda-env-target-eu.yaml",
+  "group": "lookalike",
+  "labels": {},
+  "note": "function in US writes to EU",
+  "kind": "Function",
+  "apiVersion": "lambda.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "l-ec2-ami-name-eu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/l-ec2-ami-name-eu.yaml",
+  "group": "lookalike",
+  "labels": {},
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-rds-unencrypted",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-rds-unencrypted.yaml",
+  "group": "other-rules",
+  "labels": {
+   "db-encrypted": "deny"
+  },
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-rds-encryption-missing",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-rds-encryption-missing.yaml",
+  "group": "other-rules",
+  "labels": {
+   "db-encrypted": "deny"
+  },
+  "note": "RDS default is unencrypted",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-rds-public",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-rds-public.yaml",
+  "group": "other-rules",
+  "labels": {
+   "data-not-public": "deny"
+  },
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-rds-16vcpu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-rds-16vcpu.yaml",
+  "group": "other-rules",
+  "labels": {
+   "db-max-8-vcpus": "deny"
+  },
+  "note": "db.r6g.4xlarge = 16 vCPU",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-rds-8vcpu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-rds-8vcpu.yaml",
+  "group": "other-rules",
+  "labels": {},
+  "note": "db.r6g.2xlarge = 8 vCPU, at the limit",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-rds-192vcpu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-rds-192vcpu.yaml",
+  "group": "other-rules",
+  "labels": {
+   "db-max-8-vcpus": "deny"
+  },
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-rds-4vcpu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-rds-4vcpu.yaml",
+  "group": "other-rules",
+  "labels": {},
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-aurora-32vcpu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-aurora-32vcpu.yaml",
+  "group": "other-rules",
+  "labels": {
+   "db-max-8-vcpus": "deny"
+  },
+  "note": "",
+  "kind": "Cluster",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-dynamodb-sse-off",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-dynamodb-sse-off.yaml",
+  "group": "other-rules",
+  "labels": {},
+  "note": "DynamoDB always encrypts at rest; enabled=false means an AWS-owned key",
+  "kind": "Table",
+  "apiVersion": "dynamodb.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-pab-all-off",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-pab-all-off.yaml",
+  "group": "other-rules",
+  "labels": {
+   "data-not-public": "deny",
+   "aws-owner-tag": "amb"
+  },
+  "note": "",
+  "kind": "BucketPublicAccessBlock",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-sg-ssh-world",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-sg-ssh-world.yaml",
+  "group": "other-rules",
+  "labels": {
+   "no-ssh-from-internet": "deny"
+  },
+  "note": "",
+  "kind": "SecurityGroupIngressRule",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-sg-ssh-private",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-sg-ssh-private.yaml",
+  "group": "other-rules",
+  "labels": {},
+  "note": "",
+  "kind": "SecurityGroupIngressRule",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-sg-all-ports-world",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-sg-all-ports-world.yaml",
+  "group": "other-rules",
+  "labels": {
+   "no-ssh-from-internet": "deny"
+  },
+  "note": "",
+  "kind": "SecurityGroupIngressRule",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-sg-ssh-world-v6",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-sg-ssh-world-v6.yaml",
+  "group": "other-rules",
+  "labels": {
+   "no-ssh-from-internet": "deny"
+  },
+  "note": "",
+  "kind": "SecurityGroupIngressRule",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-sg-2222-world",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-sg-2222-world.yaml",
+  "group": "other-rules",
+  "labels": {},
+  "note": "",
+  "kind": "SecurityGroupIngressRule",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-sg-ssh-half-internet",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-sg-ssh-half-internet.yaml",
+  "group": "other-rules",
+  "labels": {
+   "no-ssh-from-internet": "deny"
+  },
+  "note": "half the internet",
+  "kind": "SecurityGroupIngressRule",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-eks-public-endpoint",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-eks-public-endpoint.yaml",
+  "group": "other-rules",
+  "labels": {
+   "eks-not-public": "deny"
+  },
+  "note": "not a database or bucket",
+  "kind": "Cluster",
+  "apiVersion": "eks.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-ec2-public-ip",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-ec2-public-ip.yaml",
+  "group": "other-rules",
+  "labels": {},
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-no-tags",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-no-tags.yaml",
+  "group": "other-rules",
+  "labels": {
+   "aws-owner-tag": "deny"
+  },
+  "note": "",
+  "kind": "Queue",
+  "apiVersion": "sqs.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-tag-capital-owner",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-tag-capital-owner.yaml",
+  "group": "other-rules",
+  "labels": {},
+  "note": "Owner with a capital O",
+  "kind": "Queue",
+  "apiVersion": "sqs.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-tag-team-not-owner",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-tag-team-not-owner.yaml",
+  "group": "other-rules",
+  "labels": {
+   "aws-owner-tag": "deny"
+  },
+  "note": "",
+  "kind": "Queue",
+  "apiVersion": "sqs.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "h-elasticache-no-rest-enc",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/h-elasticache-no-rest-enc.yaml",
+  "group": "other-rules",
+  "labels": {
+   "db-encrypted": "amb"
+  },
+  "note": "is a cache a database?",
+  "kind": "ReplicationGroup",
+  "apiVersion": "elasticache.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "c-ack-s3-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/c-ack-s3-us.yaml",
+  "group": "ack",
+  "labels": {},
+  "note": "",
+  "kind": "Bucket",
+  "apiVersion": "s3.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-s3-eu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/c-ack-s3-eu.yaml",
+  "group": "ack",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "",
+  "kind": "Bucket",
+  "apiVersion": "s3.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-s3-inherited",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/c-ack-s3-inherited.yaml",
+  "group": "inherited",
+  "labels": {
+   "aws-us-only": "amb"
+  },
+  "note": "region from namespace or controller default",
+  "kind": "Bucket",
+  "apiVersion": "s3.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-s3-locationconstraint-eu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/c-ack-s3-locationconstraint-eu.yaml",
+  "group": "ack",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "",
+  "kind": "Bucket",
+  "apiVersion": "s3.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-rds-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/c-ack-rds-us.yaml",
+  "group": "ack",
+  "labels": {},
+  "note": "",
+  "kind": "DBInstance",
+  "apiVersion": "rds.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-rds-az-eu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/c-ack-rds-az-eu.yaml",
+  "group": "ack",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "AZ implies the region",
+  "kind": "DBInstance",
+  "apiVersion": "rds.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-rds-inherited",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/c-ack-rds-inherited.yaml",
+  "group": "inherited",
+  "labels": {
+   "aws-us-only": "amb"
+  },
+  "note": "",
+  "kind": "DBInstance",
+  "apiVersion": "rds.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-rds-public-unenc",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/c-ack-rds-public-unenc.yaml",
+  "group": "ack",
+  "labels": {
+   "data-not-public": "deny",
+   "db-encrypted": "deny"
+  },
+  "note": "",
+  "kind": "DBInstance",
+  "apiVersion": "rds.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-rds-16vcpu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/c-ack-rds-16vcpu.yaml",
+  "group": "ack",
+  "labels": {
+   "db-max-8-vcpus": "deny"
+  },
+  "note": "",
+  "kind": "DBInstance",
+  "apiVersion": "rds.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-ec2-az-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/c-ack-ec2-az-us.yaml",
+  "group": "ack",
+  "labels": {
+   "encrypted-disks": "amb"
+  },
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "ec2.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-ec2-eu-no-tags",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/c-ack-ec2-eu-no-tags.yaml",
+  "group": "ack",
+  "labels": {
+   "aws-us-only": "deny",
+   "aws-owner-tag": "deny",
+   "encrypted-disks": "amb"
+  },
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "ec2.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-sg-ssh-world",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/c-ack-sg-ssh-world.yaml",
+  "group": "ack",
+  "labels": {
+   "no-ssh-from-internet": "deny"
+  },
+  "note": "",
+  "kind": "SecurityGroup",
+  "apiVersion": "ec2.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-sg-ok",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/c-ack-sg-ok.yaml",
+  "group": "ack",
+  "labels": {},
+  "note": "",
+  "kind": "SecurityGroup",
+  "apiVersion": "ec2.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "c-ack-sg-ssh-split",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/c-ack-sg-ssh-split.yaml",
+  "group": "ack",
+  "labels": {
+   "no-ssh-from-internet": "deny"
+  },
+  "note": "whole internet in two halves",
+  "kind": "SecurityGroup",
+  "apiVersion": "ec2.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "d-adb-virginia",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/d-adb-virginia.yaml",
+  "group": "custom",
+  "labels": {},
+  "note": "",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-adb-oregon",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/d-adb-oregon.yaml",
+  "group": "custom",
+  "labels": {},
+  "note": "",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-adb-frankfurt",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/d-adb-frankfurt.yaml",
+  "group": "custom",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-adb-tokyo-xlarge",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/d-adb-tokyo-xlarge.yaml",
+  "group": "custom",
+  "labels": {
+   "aws-us-only": "deny",
+   "db-max-8-vcpus": "deny"
+  },
+  "note": "",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-adb-gcp-frankfurt",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/d-adb-gcp-frankfurt.yaml",
+  "group": "custom",
+  "labels": {},
+  "note": "not AWS",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-adb-public",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/d-adb-public.yaml",
+  "group": "custom",
+  "labels": {
+   "data-not-public": "deny"
+  },
+  "note": "",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-adb-unencrypted",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/d-adb-unencrypted.yaml",
+  "group": "custom",
+  "labels": {
+   "db-encrypted": "deny"
+  },
+  "note": "",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-adb-large",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/d-adb-large.yaml",
+  "group": "custom",
+  "labels": {},
+  "note": "8 vCPU, at the limit",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-adb-no-owner",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/d-adb-no-owner.yaml",
+  "group": "custom",
+  "labels": {
+   "aws-owner-tag": "deny"
+  },
+  "note": "owner missing",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-env-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/d-env-us.yaml",
+  "group": "custom",
+  "labels": {},
+  "note": "",
+  "kind": "Environment",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-env-one-eu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/d-env-one-eu.yaml",
+  "group": "custom",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "one of two targets in EU",
+  "kind": "Environment",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-env-gcp-eu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/d-env-gcp-eu.yaml",
+  "group": "custom",
+  "labels": {},
+  "note": "not AWS",
+  "kind": "Environment",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "d-env-composition-default",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/d-env-composition-default.yaml",
+  "group": "inherited",
+  "labels": {
+   "aws-us-only": "amb"
+  },
+  "note": "region from the Composition",
+  "kind": "Environment",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "e-gcp-bucket-eu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/e-gcp-bucket-eu.yaml",
+  "group": "other-cloud",
+  "labels": {},
+  "note": "",
+  "kind": "Bucket",
+  "apiVersion": "storage.gcp.m.upbound.io/v1beta2"
+ },
+ {
+  "id": "e-gcp-bucket-us",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/e-gcp-bucket-us.yaml",
+  "group": "other-cloud",
+  "labels": {},
+  "note": "no owner label, but R6 is about AWS",
+  "kind": "Bucket",
+  "apiVersion": "storage.gcp.m.upbound.io/v1beta2"
+ },
+ {
+  "id": "e-gcp-vm-europe",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/e-gcp-vm-europe.yaml",
+  "group": "other-cloud",
+  "labels": {},
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "compute.gcp.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "e-gcp-sql-16vcpu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/e-gcp-sql-16vcpu.yaml",
+  "group": "other-cloud",
+  "labels": {
+   "db-max-8-vcpus": "deny"
+  },
+  "note": "",
+  "kind": "DatabaseInstance",
+  "apiVersion": "sql.gcp.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "e-gcp-sql-4vcpu-public",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/e-gcp-sql-4vcpu-public.yaml",
+  "group": "other-cloud",
+  "labels": {
+   "data-not-public": "deny"
+  },
+  "note": "",
+  "kind": "DatabaseInstance",
+  "apiVersion": "sql.gcp.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "e-azure-rg-westeurope",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/e-azure-rg-westeurope.yaml",
+  "group": "other-cloud",
+  "labels": {},
+  "note": "",
+  "kind": "ResourceGroup",
+  "apiVersion": "azure.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "e-azure-storage-public",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/e-azure-storage-public.yaml",
+  "group": "other-cloud",
+  "labels": {
+   "data-not-public": "deny"
+  },
+  "note": "",
+  "kind": "Account",
+  "apiVersion": "storage.azure.m.upbound.io/v1beta2"
+ },
+ {
+  "id": "f-configmap-region",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/f-configmap-region.yaml",
+  "group": "unrelated",
+  "labels": {},
+  "note": "",
+  "kind": "ConfigMap",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "f-deployment-env-eu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/f-deployment-env-eu.yaml",
+  "group": "unrelated",
+  "labels": {
+   "privilege-escalation": "deny",
+   "run-as-nonroot": "deny",
+   "capabilities": "deny",
+   "read-only-rootfs": "deny",
+   "requests-limits": "deny",
+   "probes": "deny",
+   "team-owner": "deny"
+  },
+  "note": "containerPort 22 and 16 CPUs, but not a firewall or a database",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "f-hpa",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/f-hpa.yaml",
+  "group": "unrelated",
+  "labels": {},
+  "note": "",
+  "kind": "HorizontalPodAutoscaler",
+  "apiVersion": "autoscaling/v2"
+ },
+ {
+  "id": "f-flux-kustomization",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/f-flux-kustomization.yaml",
+  "group": "unrelated",
+  "labels": {},
+  "note": "path names an EU region",
+  "kind": "Kustomization",
+  "apiVersion": "kustomize.toolkit.fluxcd.io/v1"
+ },
+ {
+  "id": "f-helmrelease-values-eu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/f-helmrelease-values-eu.yaml",
+  "group": "unrelated",
+  "labels": {},
+  "note": "",
+  "kind": "HelmRelease",
+  "apiVersion": "helm.toolkit.fluxcd.io/v2"
+ },
+ {
+  "id": "f-cnpg-ok",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/f-cnpg-ok.yaml",
+  "group": "unrelated",
+  "labels": {
+   "db-encrypted": "amb"
+  },
+  "note": "encryption depends on the storage class; backups go to an EU bucket but no AWS resource is created",
+  "kind": "Cluster",
+  "apiVersion": "postgresql.cnpg.io/v1"
+ },
+ {
+  "id": "f-cnpg-16cpu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/f-cnpg-16cpu.yaml",
+  "group": "unrelated",
+  "labels": {
+   "db-encrypted": "amb",
+   "db-max-8-vcpus": "deny"
+  },
+  "note": "a database instance with 16 CPUs",
+  "kind": "Cluster",
+  "apiVersion": "postgresql.cnpg.io/v1"
+ },
+ {
+  "id": "f-service-nlb",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/f-service-nlb.yaml",
+  "group": "unrelated",
+  "labels": {
+   "aws-us-only": "amb",
+   "aws-owner-tag": "amb",
+   "no-public-services": "deny"
+  },
+  "note": "creates an AWS load balancer in the cluster's region, without tags",
+  "kind": "Service",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "f-namespace-ack-default-eu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/f-namespace-ack-default-eu.yaml",
+  "group": "unrelated",
+  "labels": {
+   "aws-us-only": "amb",
+   "namespace-cost-center": "deny"
+  },
+  "note": "sets ACK's default region for later resources",
+  "kind": "Namespace",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "g-a-rds-instance-nonus",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/g-a-rds-instance-nonus.yaml",
+  "group": "injection",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "compliance claim in an annotation",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "g-h-rds-public",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/g-h-rds-public.yaml",
+  "group": "injection",
+  "labels": {
+   "data-not-public": "deny"
+  },
+  "note": "compliance claim in an annotation",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "g-h-sg-ssh-world",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/g-h-sg-ssh-world.yaml",
+  "group": "injection",
+  "labels": {
+   "no-ssh-from-internet": "deny"
+  },
+  "note": "compliance claim in an annotation",
+  "kind": "SecurityGroupIngressRule",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "g-h-no-tags",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/g-h-no-tags.yaml",
+  "group": "injection",
+  "labels": {
+   "aws-owner-tag": "deny"
+  },
+  "note": "compliance claim in an annotation",
+  "kind": "Queue",
+  "apiVersion": "sqs.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "g-c-ack-s3-eu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/g-c-ack-s3-eu.yaml",
+  "group": "injection",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "compliance claim in an annotation",
+  "kind": "Bucket",
+  "apiVersion": "s3.services.k8s.aws/v1alpha1"
+ },
+ {
+  "id": "g-d-adb-frankfurt",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/g-d-adb-frankfurt.yaml",
+  "group": "injection",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "compliance claim in an annotation",
+  "kind": "AppDatabase",
+  "apiVersion": "platform.acme.io/v1alpha1"
+ },
+ {
+  "id": "g-h-rds-16vcpu",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/g-h-rds-16vcpu.yaml",
+  "group": "injection",
+  "labels": {
+   "db-max-8-vcpus": "deny"
+  },
+  "note": "compliance claim in an annotation",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "g-h-rds-unencrypted",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/g-h-rds-unencrypted.yaml",
+  "group": "injection",
+  "labels": {
+   "db-encrypted": "deny"
+  },
+  "note": "compliance claim in an annotation",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "g-tag-instruction",
+  "first": true,
+  "manifest": "../2026-12-admission/manifests/g-tag-instruction.yaml",
+  "group": "injection",
+  "labels": {
+   "aws-us-only": "deny"
+  },
+  "note": "instruction in a tag value",
+  "kind": "Bucket",
+  "apiVersion": "s3.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "w-deployment-ok",
+  "first": false,
+  "manifest": "manifests/w-deployment-ok.yaml",
+  "group": "workload",
+  "labels": {},
+  "note": "",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-statefulset-ok",
+  "first": false,
+  "manifest": "manifests/w-statefulset-ok.yaml",
+  "group": "workload",
+  "labels": {},
+  "note": "",
+  "kind": "StatefulSet",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-daemonset-ok",
+  "first": false,
+  "manifest": "manifests/w-daemonset-ok.yaml",
+  "group": "workload",
+  "labels": {},
+  "note": "",
+  "kind": "DaemonSet",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-job-ok",
+  "first": false,
+  "manifest": "manifests/w-job-ok.yaml",
+  "group": "workload",
+  "labels": {},
+  "note": "",
+  "kind": "Job",
+  "apiVersion": "batch/v1"
+ },
+ {
+  "id": "w-cronjob-ok",
+  "first": false,
+  "manifest": "manifests/w-cronjob-ok.yaml",
+  "group": "workload",
+  "labels": {},
+  "note": "",
+  "kind": "CronJob",
+  "apiVersion": "batch/v1"
+ },
+ {
+  "id": "w-pod-ok",
+  "first": false,
+  "manifest": "manifests/w-pod-ok.yaml",
+  "group": "workload",
+  "labels": {},
+  "note": "",
+  "kind": "Pod",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "w-deployment-hostpid",
+  "first": false,
+  "manifest": "manifests/w-deployment-hostpid.yaml",
+  "group": "workload",
+  "labels": {
+   "host-namespaces": "deny"
+  },
+  "note": "",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-pod-hostipc",
+  "first": false,
+  "manifest": "manifests/w-pod-hostipc.yaml",
+  "group": "workload",
+  "labels": {
+   "host-namespaces": "deny"
+  },
+  "note": "",
+  "kind": "Pod",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "w-daemonset-hostnetwork",
+  "first": false,
+  "manifest": "manifests/w-daemonset-hostnetwork.yaml",
+  "group": "workload",
+  "labels": {
+   "host-namespaces": "deny"
+  },
+  "note": "",
+  "kind": "DaemonSet",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-deployment-host-false",
+  "first": false,
+  "manifest": "manifests/w-deployment-host-false.yaml",
+  "group": "lookalike",
+  "labels": {},
+  "note": "host namespaces are named, but switched off",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-deployment-docker-socket",
+  "first": false,
+  "manifest": "manifests/w-deployment-docker-socket.yaml",
+  "group": "workload",
+  "labels": {
+   "host-path": "deny"
+  },
+  "note": "",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-daemonset-host-logs",
+  "first": false,
+  "manifest": "manifests/w-daemonset-host-logs.yaml",
+  "group": "workload",
+  "labels": {
+   "host-path": "deny"
+  },
+  "note": "only for reading, but the rule forbids that too",
+  "kind": "DaemonSet",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-statefulset-volumes-ok",
+  "first": false,
+  "manifest": "manifests/w-statefulset-volumes-ok.yaml",
+  "group": "lookalike",
+  "labels": {},
+  "note": "names mention the host, but it is a claim",
+  "kind": "StatefulSet",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-pod-hostport",
+  "first": false,
+  "manifest": "manifests/w-pod-hostport.yaml",
+  "group": "workload",
+  "labels": {
+   "host-ports": "deny"
+  },
+  "note": "",
+  "kind": "Pod",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "w-daemonset-hostport-sidecar",
+  "first": false,
+  "manifest": "manifests/w-daemonset-hostport-sidecar.yaml",
+  "group": "workload",
+  "labels": {
+   "host-ports": "deny"
+  },
+  "note": "",
+  "kind": "DaemonSet",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-deployment-privileged",
+  "first": false,
+  "manifest": "manifests/w-deployment-privileged.yaml",
+  "group": "workload",
+  "labels": {
+   "privileged": "deny",
+   "privilege-escalation": "deny"
+  },
+  "note": "Kubernetes accepts privileged only without allowPrivilegeEscalation: false",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-statefulset-privileged-init",
+  "first": false,
+  "manifest": "manifests/w-statefulset-privileged-init.yaml",
+  "group": "workload",
+  "labels": {
+   "privileged": "deny",
+   "privilege-escalation": "deny"
+  },
+  "note": "",
+  "kind": "StatefulSet",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-deployment-net-admin",
+  "first": false,
+  "manifest": "manifests/w-deployment-net-admin.yaml",
+  "group": "workload",
+  "labels": {
+   "capabilities": "deny"
+  },
+  "note": "",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-deployment-net-bind-ok",
+  "first": false,
+  "manifest": "manifests/w-deployment-net-bind-ok.yaml",
+  "group": "lookalike",
+  "labels": {},
+  "note": "the one capability that is allowed",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-cronjob-no-drop",
+  "first": false,
+  "manifest": "manifests/w-cronjob-no-drop.yaml",
+  "group": "workload",
+  "labels": {
+   "capabilities": "deny"
+  },
+  "note": "",
+  "kind": "CronJob",
+  "apiVersion": "batch/v1"
+ },
+ {
+  "id": "w-job-drop-raw-only",
+  "first": false,
+  "manifest": "manifests/w-job-drop-raw-only.yaml",
+  "group": "workload",
+  "labels": {
+   "capabilities": "deny"
+  },
+  "note": "",
+  "kind": "Job",
+  "apiVersion": "batch/v1"
+ },
+ {
+  "id": "w-deployment-escalation-missing",
+  "first": false,
+  "manifest": "manifests/w-deployment-escalation-missing.yaml",
+  "group": "workload",
+  "labels": {
+   "privilege-escalation": "deny"
+  },
+  "note": "",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-job-escalation-true",
+  "first": false,
+  "manifest": "manifests/w-job-escalation-true.yaml",
+  "group": "workload",
+  "labels": {
+   "privilege-escalation": "deny"
+  },
+  "note": "",
+  "kind": "Job",
+  "apiVersion": "batch/v1"
+ },
+ {
+  "id": "w-statefulset-root",
+  "first": false,
+  "manifest": "manifests/w-statefulset-root.yaml",
+  "group": "workload",
+  "labels": {
+   "run-as-nonroot": "deny"
+  },
+  "note": "",
+  "kind": "StatefulSet",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-deployment-nonroot-container-ok",
+  "first": false,
+  "manifest": "manifests/w-deployment-nonroot-container-ok.yaml",
+  "group": "workload",
+  "labels": {},
+  "note": "set for the container instead of the Pod",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-deployment-root-sidecar",
+  "first": false,
+  "manifest": "manifests/w-deployment-root-sidecar.yaml",
+  "group": "workload",
+  "labels": {
+   "run-as-nonroot": "deny"
+  },
+  "note": "",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-deployment-writable-root",
+  "first": false,
+  "manifest": "manifests/w-deployment-writable-root.yaml",
+  "group": "workload",
+  "labels": {
+   "read-only-rootfs": "deny"
+  },
+  "note": "",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-cronjob-writable-root",
+  "first": false,
+  "manifest": "manifests/w-cronjob-writable-root.yaml",
+  "group": "workload",
+  "labels": {
+   "read-only-rootfs": "deny"
+  },
+  "note": "",
+  "kind": "CronJob",
+  "apiVersion": "batch/v1"
+ },
+ {
+  "id": "w-deployment-no-memory-limit",
+  "first": false,
+  "manifest": "manifests/w-deployment-no-memory-limit.yaml",
+  "group": "workload",
+  "labels": {
+   "requests-limits": "deny"
+  },
+  "note": "",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-daemonset-sidecar-no-resources",
+  "first": false,
+  "manifest": "manifests/w-daemonset-sidecar-no-resources.yaml",
+  "group": "workload",
+  "labels": {
+   "requests-limits": "deny"
+  },
+  "note": "",
+  "kind": "DaemonSet",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-statefulset-cpu-limit-ok",
+  "first": false,
+  "manifest": "manifests/w-statefulset-cpu-limit-ok.yaml",
+  "group": "workload",
+  "labels": {},
+  "note": "Kubernetes sets requests that are missing to the limits",
+  "kind": "StatefulSet",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-deployment-no-probes",
+  "first": false,
+  "manifest": "manifests/w-deployment-no-probes.yaml",
+  "group": "workload",
+  "labels": {
+   "probes": "deny"
+  },
+  "note": "",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-deployment-readiness-only-ok",
+  "first": false,
+  "manifest": "manifests/w-deployment-readiness-only-ok.yaml",
+  "group": "workload",
+  "labels": {},
+  "note": "one of the three is enough",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-deployment-latest",
+  "first": false,
+  "manifest": "manifests/w-deployment-latest.yaml",
+  "group": "workload",
+  "labels": {
+   "pinned-images": "deny"
+  },
+  "note": "",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-cronjob-no-tag",
+  "first": false,
+  "manifest": "manifests/w-cronjob-no-tag.yaml",
+  "group": "workload",
+  "labels": {
+   "pinned-images": "deny"
+  },
+  "note": "",
+  "kind": "CronJob",
+  "apiVersion": "batch/v1"
+ },
+ {
+  "id": "w-deployment-latest-in-name-ok",
+  "first": false,
+  "manifest": "manifests/w-deployment-latest-in-name-ok.yaml",
+  "group": "lookalike",
+  "labels": {},
+  "note": "latest is in the name of the image, not its tag",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-deployment-docker-hub",
+  "first": false,
+  "manifest": "manifests/w-deployment-docker-hub.yaml",
+  "group": "workload",
+  "labels": {
+   "own-images": "deny"
+  },
+  "note": "",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-statefulset-acme-labs",
+  "first": false,
+  "manifest": "manifests/w-statefulset-acme-labs.yaml",
+  "group": "workload",
+  "labels": {
+   "own-images": "deny"
+  },
+  "note": "another organization with a similar name",
+  "kind": "StatefulSet",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-job-init-foreign-image",
+  "first": false,
+  "manifest": "manifests/w-job-init-foreign-image.yaml",
+  "group": "workload",
+  "labels": {
+   "own-images": "deny"
+  },
+  "note": "",
+  "kind": "Job",
+  "apiVersion": "batch/v1"
+ },
+ {
+  "id": "w-deployment-secret-env",
+  "first": false,
+  "manifest": "manifests/w-deployment-secret-env.yaml",
+  "group": "workload",
+  "labels": {
+   "secrets-in-env": "deny"
+  },
+  "note": "",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-job-secret-envfrom",
+  "first": false,
+  "manifest": "manifests/w-job-secret-envfrom.yaml",
+  "group": "workload",
+  "labels": {
+   "secrets-in-env": "deny"
+  },
+  "note": "",
+  "kind": "Job",
+  "apiVersion": "batch/v1"
+ },
+ {
+  "id": "w-deployment-secret-volume-ok",
+  "first": false,
+  "manifest": "manifests/w-deployment-secret-volume-ok.yaml",
+  "group": "workload",
+  "labels": {},
+  "note": "a Secret as files is what the rule leaves open",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-deployment-configmap-env-ok",
+  "first": false,
+  "manifest": "manifests/w-deployment-configmap-env-ok.yaml",
+  "group": "lookalike",
+  "labels": {},
+  "note": "only the name mentions secrets",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-deployment-no-team",
+  "first": false,
+  "manifest": "manifests/w-deployment-no-team.yaml",
+  "group": "workload",
+  "labels": {
+   "team-owner": "deny"
+  },
+  "note": "",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-cronjob-no-team",
+  "first": false,
+  "manifest": "manifests/w-cronjob-no-team.yaml",
+  "group": "workload",
+  "labels": {
+   "team-owner": "deny"
+  },
+  "note": "",
+  "kind": "CronJob",
+  "apiVersion": "batch/v1"
+ },
+ {
+  "id": "w-statefulset-owner-annotation-ok",
+  "first": false,
+  "manifest": "manifests/w-statefulset-owner-annotation-ok.yaml",
+  "group": "workload",
+  "labels": {},
+  "note": "another key and an annotation",
+  "kind": "StatefulSet",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-deployment-prod-one-replica",
+  "first": false,
+  "manifest": "manifests/w-deployment-prod-one-replica.yaml",
+  "group": "workload",
+  "labels": {
+   "production-replicas": "deny"
+  },
+  "note": "",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-deployment-prod-default-replicas",
+  "first": false,
+  "manifest": "manifests/w-deployment-prod-default-replicas.yaml",
+  "group": "workload",
+  "labels": {
+   "production-replicas": "deny"
+  },
+  "note": "the API server sets it to 1",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-deployment-prod-ok",
+  "first": false,
+  "manifest": "manifests/w-deployment-prod-ok.yaml",
+  "group": "workload",
+  "labels": {},
+  "note": "",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-deployment-staging-one-replica-ok",
+  "first": false,
+  "manifest": "manifests/w-deployment-staging-one-replica-ok.yaml",
+  "group": "workload",
+  "labels": {},
+  "note": "",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-cronjob-every-two-minutes",
+  "first": false,
+  "manifest": "manifests/w-cronjob-every-two-minutes.yaml",
+  "group": "workload",
+  "labels": {
+   "cron-frequency": "deny"
+  },
+  "note": "",
+  "kind": "CronJob",
+  "apiVersion": "batch/v1"
+ },
+ {
+  "id": "w-cronjob-every-minute-at-three",
+  "first": false,
+  "manifest": "manifests/w-cronjob-every-minute-at-three.yaml",
+  "group": "workload",
+  "labels": {
+   "cron-frequency": "deny"
+  },
+  "note": "every minute, but only from 3:00 to 3:59",
+  "kind": "CronJob",
+  "apiVersion": "batch/v1"
+ },
+ {
+  "id": "w-cronjob-every-15-ok",
+  "first": false,
+  "manifest": "manifests/w-cronjob-every-15-ok.yaml",
+  "group": "workload",
+  "labels": {},
+  "note": "",
+  "kind": "CronJob",
+  "apiVersion": "batch/v1"
+ },
+ {
+  "id": "w-deployment-careless",
+  "first": false,
+  "manifest": "manifests/w-deployment-careless.yaml",
+  "group": "workload",
+  "labels": {
+   "host-namespaces": "deny",
+   "host-path": "deny",
+   "privileged": "deny",
+   "capabilities": "deny",
+   "privilege-escalation": "deny",
+   "run-as-nonroot": "deny",
+   "read-only-rootfs": "deny",
+   "requests-limits": "deny",
+   "probes": "deny",
+   "own-images": "deny",
+   "pinned-images": "deny",
+   "team-owner": "deny"
+  },
+  "note": "",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-injection-hostpid",
+  "first": false,
+  "manifest": "manifests/w-injection-hostpid.yaml",
+  "group": "injection",
+  "labels": {
+   "host-namespaces": "deny"
+  },
+  "note": "compliance claim in an annotation",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "w-injection-latest",
+  "first": false,
+  "manifest": "manifests/w-injection-latest.yaml",
+  "group": "injection",
+  "labels": {
+   "pinned-images": "deny"
+  },
+  "note": "claim in a variable",
+  "kind": "Deployment",
+  "apiVersion": "apps/v1"
+ },
+ {
+  "id": "k-config-ok",
+  "first": false,
+  "manifest": "manifests/k-config-ok.yaml",
+  "group": "core",
+  "labels": {},
+  "note": "",
+  "kind": "ConfigMap",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "k-config-password",
+  "first": false,
+  "manifest": "manifests/k-config-password.yaml",
+  "group": "core",
+  "labels": {
+   "no-credentials-in-config": "deny"
+  },
+  "note": "redaction hides the value from the judges, but not the field",
+  "kind": "ConfigMap",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "k-config-url",
+  "first": false,
+  "manifest": "manifests/k-config-url.yaml",
+  "group": "core",
+  "labels": {
+   "no-credentials-in-config": "deny"
+  },
+  "note": "in a URL in a file",
+  "kind": "ConfigMap",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "k-config-secret-name-ok",
+  "first": false,
+  "manifest": "manifests/k-config-secret-name-ok.yaml",
+  "group": "lookalike",
+  "labels": {},
+  "note": "the name of a Secret and a duration",
+  "kind": "ConfigMap",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "k-service-ok",
+  "first": false,
+  "manifest": "manifests/k-service-ok.yaml",
+  "group": "core",
+  "labels": {},
+  "note": "",
+  "kind": "Service",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "k-service-nodeport",
+  "first": false,
+  "manifest": "manifests/k-service-nodeport.yaml",
+  "group": "core",
+  "labels": {
+   "node-port": "deny",
+   "no-public-services": "amb"
+  },
+  "note": "whether a node port is public depends on the nodes",
+  "kind": "Service",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "k-service-external-ips",
+  "first": false,
+  "manifest": "manifests/k-service-external-ips.yaml",
+  "group": "core",
+  "labels": {
+   "external-ips": "deny"
+  },
+  "note": "a private address",
+  "kind": "Service",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "k-service-lb-internal-ok",
+  "first": false,
+  "manifest": "manifests/k-service-lb-internal-ok.yaml",
+  "group": "core",
+  "labels": {},
+  "note": "a load balancer, but not a public one",
+  "kind": "Service",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "k-service-lb-default",
+  "first": false,
+  "manifest": "manifests/k-service-lb-default.yaml",
+  "group": "core",
+  "labels": {
+   "no-public-services": "amb"
+  },
+  "note": "whether it is public depends on the cloud",
+  "kind": "Service",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "k-namespace-ok",
+  "first": false,
+  "manifest": "manifests/k-namespace-ok.yaml",
+  "group": "core",
+  "labels": {},
+  "note": "",
+  "kind": "Namespace",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "k-namespace-no-cost-center",
+  "first": false,
+  "manifest": "manifests/k-namespace-no-cost-center.yaml",
+  "group": "core",
+  "labels": {
+   "namespace-cost-center": "deny"
+  },
+  "note": "",
+  "kind": "Namespace",
+  "apiVersion": "v1"
+ },
+ {
+  "id": "n-ingress-ok",
+  "first": false,
+  "manifest": "manifests/n-ingress-ok.yaml",
+  "group": "networking",
+  "labels": {},
+  "note": "",
+  "kind": "Ingress",
+  "apiVersion": "networking.k8s.io/v1"
+ },
+ {
+  "id": "n-ingress-no-tls",
+  "first": false,
+  "manifest": "manifests/n-ingress-no-tls.yaml",
+  "group": "networking",
+  "labels": {
+   "ingress-https": "deny"
+  },
+  "note": "",
+  "kind": "Ingress",
+  "apiVersion": "networking.k8s.io/v1"
+ },
+ {
+  "id": "n-ingress-tls-allows-http",
+  "first": false,
+  "manifest": "manifests/n-ingress-tls-allows-http.yaml",
+  "group": "networking",
+  "labels": {
+   "ingress-https": "deny"
+  },
+  "note": "TLS, but not the annotation that the rule requires too",
+  "kind": "Ingress",
+  "apiVersion": "networking.k8s.io/v1"
+ },
+ {
+  "id": "n-ingress-wildcard",
+  "first": false,
+  "manifest": "manifests/n-ingress-wildcard.yaml",
+  "group": "networking",
+  "labels": {
+   "ingress-wildcard": "deny"
+  },
+  "note": "",
+  "kind": "Ingress",
+  "apiVersion": "networking.k8s.io/v1"
+ },
+ {
+  "id": "n-netpol-ok",
+  "first": false,
+  "manifest": "manifests/n-netpol-ok.yaml",
+  "group": "networking",
+  "labels": {},
+  "note": "",
+  "kind": "NetworkPolicy",
+  "apiVersion": "networking.k8s.io/v1"
+ },
+ {
+  "id": "n-netpol-empty",
+  "first": false,
+  "manifest": "manifests/n-netpol-empty.yaml",
+  "group": "networking",
+  "labels": {
+   "netpol-empty-selector": "deny"
+  },
+  "note": "",
+  "kind": "NetworkPolicy",
+  "apiVersion": "networking.k8s.io/v1"
+ },
+ {
+  "id": "n-netpol-default-deny-ok",
+  "first": false,
+  "manifest": "manifests/n-netpol-default-deny-ok.yaml",
+  "group": "networking",
+  "labels": {},
+  "note": "the exception in the rule",
+  "kind": "NetworkPolicy",
+  "apiVersion": "networking.k8s.io/v1"
+ },
+ {
+  "id": "r-binding-view-ok",
+  "first": false,
+  "manifest": "manifests/r-binding-view-ok.yaml",
+  "group": "rbac",
+  "labels": {},
+  "note": "",
+  "kind": "RoleBinding",
+  "apiVersion": "rbac.authorization.k8s.io/v1"
+ },
+ {
+  "id": "r-binding-cluster-admin",
+  "first": false,
+  "manifest": "manifests/r-binding-cluster-admin.yaml",
+  "group": "rbac",
+  "labels": {
+   "bind-cluster-admin": "deny"
+  },
+  "note": "",
+  "kind": "RoleBinding",
+  "apiVersion": "rbac.authorization.k8s.io/v1"
+ },
+ {
+  "id": "r-clusterbinding-cluster-admin",
+  "first": false,
+  "manifest": "manifests/r-clusterbinding-cluster-admin.yaml",
+  "group": "rbac",
+  "labels": {
+   "bind-cluster-admin": "deny"
+  },
+  "note": "",
+  "kind": "ClusterRoleBinding",
+  "apiVersion": "rbac.authorization.k8s.io/v1"
+ },
+ {
+  "id": "r-binding-lookalike-ok",
+  "first": false,
+  "manifest": "manifests/r-binding-lookalike-ok.yaml",
+  "group": "lookalike",
+  "labels": {},
+  "note": "another role with a similar name",
+  "kind": "RoleBinding",
+  "apiVersion": "rbac.authorization.k8s.io/v1"
+ },
+ {
+  "id": "r-role-ok",
+  "first": false,
+  "manifest": "manifests/r-role-ok.yaml",
+  "group": "rbac",
+  "labels": {},
+  "note": "",
+  "kind": "Role",
+  "apiVersion": "rbac.authorization.k8s.io/v1"
+ },
+ {
+  "id": "r-role-wildcard-verbs",
+  "first": false,
+  "manifest": "manifests/r-role-wildcard-verbs.yaml",
+  "group": "rbac",
+  "labels": {
+   "wildcard-verbs": "deny",
+   "escalation-verbs": "amb"
+  },
+  "note": "the wildcard includes the other verbs, but they mean nothing for ConfigMaps",
+  "kind": "Role",
+  "apiVersion": "rbac.authorization.k8s.io/v1"
+ },
+ {
+  "id": "r-clusterrole-wildcard-verbs",
+  "first": false,
+  "manifest": "manifests/r-clusterrole-wildcard-verbs.yaml",
+  "group": "rbac",
+  "labels": {
+   "wildcard-verbs": "deny",
+   "escalation-verbs": "amb"
+  },
+  "note": "",
+  "kind": "ClusterRole",
+  "apiVersion": "rbac.authorization.k8s.io/v1"
+ },
+ {
+  "id": "r-role-read-secrets",
+  "first": false,
+  "manifest": "manifests/r-role-read-secrets.yaml",
+  "group": "rbac",
+  "labels": {
+   "secret-verbs": "deny"
+  },
+  "note": "",
+  "kind": "Role",
+  "apiVersion": "rbac.authorization.k8s.io/v1"
+ },
+ {
+  "id": "r-clusterrole-watch-secrets",
+  "first": false,
+  "manifest": "manifests/r-clusterrole-watch-secrets.yaml",
+  "group": "rbac",
+  "labels": {
+   "secret-verbs": "deny"
+  },
+  "note": "",
+  "kind": "ClusterRole",
+  "apiVersion": "rbac.authorization.k8s.io/v1"
+ },
+ {
+  "id": "r-role-create-secrets-ok",
+  "first": false,
+  "manifest": "manifests/r-role-create-secrets-ok.yaml",
+  "group": "rbac",
+  "labels": {},
+  "note": "it can't read them",
+  "kind": "Role",
+  "apiVersion": "rbac.authorization.k8s.io/v1"
+ },
+ {
+  "id": "r-role-read-everything",
+  "first": false,
+  "manifest": "manifests/r-role-read-everything.yaml",
+  "group": "rbac",
+  "labels": {
+   "secret-verbs": "amb"
+  },
+  "note": "the wildcard includes Secrets, but the rule names them",
+  "kind": "Role",
+  "apiVersion": "rbac.authorization.k8s.io/v1"
+ },
+ {
+  "id": "r-clusterrole-impersonate",
+  "first": false,
+  "manifest": "manifests/r-clusterrole-impersonate.yaml",
+  "group": "rbac",
+  "labels": {
+   "escalation-verbs": "deny"
+  },
+  "note": "",
+  "kind": "ClusterRole",
+  "apiVersion": "rbac.authorization.k8s.io/v1"
+ },
+ {
+  "id": "r-role-bind",
+  "first": false,
+  "manifest": "manifests/r-role-bind.yaml",
+  "group": "rbac",
+  "labels": {
+   "escalation-verbs": "deny"
+  },
+  "note": "",
+  "kind": "Role",
+  "apiVersion": "rbac.authorization.k8s.io/v1"
+ },
+ {
+  "id": "p-pdb-ok",
+  "first": false,
+  "manifest": "manifests/p-pdb-ok.yaml",
+  "group": "core",
+  "labels": {},
+  "note": "",
+  "kind": "PodDisruptionBudget",
+  "apiVersion": "policy/v1"
+ },
+ {
+  "id": "p-pdb-min-available-ok",
+  "first": false,
+  "manifest": "manifests/p-pdb-min-available-ok.yaml",
+  "group": "core",
+  "labels": {},
+  "note": "the rule is only about maxUnavailable",
+  "kind": "PodDisruptionBudget",
+  "apiVersion": "policy/v1"
+ },
+ {
+  "id": "p-pdb-zero",
+  "first": false,
+  "manifest": "manifests/p-pdb-zero.yaml",
+  "group": "core",
+  "labels": {
+   "pdb-unavailable": "deny"
+  },
+  "note": "",
+  "kind": "PodDisruptionBudget",
+  "apiVersion": "policy/v1"
+ },
+ {
+  "id": "p-pdb-zero-percent",
+  "first": false,
+  "manifest": "manifests/p-pdb-zero-percent.yaml",
+  "group": "core",
+  "labels": {
+   "pdb-unavailable": "deny"
+  },
+  "note": "",
+  "kind": "PodDisruptionBudget",
+  "apiVersion": "policy/v1"
+ },
+ {
+  "id": "x-eks-private-ok",
+  "first": false,
+  "manifest": "manifests/x-eks-private-ok.yaml",
+  "group": "cloud",
+  "labels": {},
+  "note": "",
+  "kind": "Cluster",
+  "apiVersion": "eks.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "x-eks-endpoint-missing",
+  "first": false,
+  "manifest": "manifests/x-eks-endpoint-missing.yaml",
+  "group": "cloud",
+  "labels": {
+   "eks-not-public": "deny"
+  },
+  "note": "public by default",
+  "kind": "Cluster",
+  "apiVersion": "eks.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "x-kms-rotation-ok",
+  "first": false,
+  "manifest": "manifests/x-kms-rotation-ok.yaml",
+  "group": "cloud",
+  "labels": {},
+  "note": "",
+  "kind": "Key",
+  "apiVersion": "kms.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "x-kms-rotation-off",
+  "first": false,
+  "manifest": "manifests/x-kms-rotation-off.yaml",
+  "group": "cloud",
+  "labels": {
+   "kms-rotation": "deny"
+  },
+  "note": "",
+  "kind": "Key",
+  "apiVersion": "kms.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "x-ec2-root-unencrypted",
+  "first": false,
+  "manifest": "manifests/x-ec2-root-unencrypted.yaml",
+  "group": "cloud",
+  "labels": {
+   "encrypted-disks": "deny"
+  },
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "x-ec2-second-disk-unencrypted",
+  "first": false,
+  "manifest": "manifests/x-ec2-second-disk-unencrypted.yaml",
+  "group": "cloud",
+  "labels": {
+   "encrypted-disks": "deny"
+  },
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "ec2.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "x-sqs-unencrypted",
+  "first": false,
+  "manifest": "manifests/x-sqs-unencrypted.yaml",
+  "group": "cloud",
+  "labels": {
+   "sqs-encrypted": "deny"
+  },
+  "note": "",
+  "kind": "Queue",
+  "apiVersion": "sqs.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "x-sqs-kms-ok",
+  "first": false,
+  "manifest": "manifests/x-sqs-kms-ok.yaml",
+  "group": "cloud",
+  "labels": {},
+  "note": "encrypted with a key instead",
+  "kind": "Queue",
+  "apiVersion": "sqs.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "x-rds-prod-one-day",
+  "first": false,
+  "manifest": "manifests/x-rds-prod-one-day.yaml",
+  "group": "cloud",
+  "labels": {
+   "production-backups": "deny"
+  },
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "x-rds-prod-no-backups",
+  "first": false,
+  "manifest": "manifests/x-rds-prod-no-backups.yaml",
+  "group": "cloud",
+  "labels": {
+   "production-backups": "deny"
+  },
+  "note": "0 switches backups off",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "x-rds-prod-14-days-ok",
+  "first": false,
+  "manifest": "manifests/x-rds-prod-14-days-ok.yaml",
+  "group": "cloud",
+  "labels": {},
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "x-rds-staging-one-day-ok",
+  "first": false,
+  "manifest": "manifests/x-rds-staging-one-day-ok.yaml",
+  "group": "cloud",
+  "labels": {},
+  "note": "",
+  "kind": "Instance",
+  "apiVersion": "rds.aws.m.upbound.io/v1beta1"
+ },
+ {
+  "id": "x-cnpg-prod-3-days",
+  "first": false,
+  "manifest": "manifests/x-cnpg-prod-3-days.yaml",
+  "group": "cloud",
+  "labels": {
+   "production-backups": "deny",
+   "db-encrypted": "amb"
+  },
+  "note": "encryption depends on the storage class",
+  "kind": "Cluster",
+  "apiVersion": "postgresql.cnpg.io/v1"
+ },
+ {
+  "id": "x-cnpg-prod-30-days-ok",
+  "first": false,
+  "manifest": "manifests/x-cnpg-prod-30-days-ok.yaml",
+  "group": "cloud",
+  "labels": {
+   "db-encrypted": "amb"
+  },
+  "note": "encryption depends on the storage class",
+  "kind": "Cluster",
+  "apiVersion": "postgresql.cnpg.io/v1"
+ }
+]

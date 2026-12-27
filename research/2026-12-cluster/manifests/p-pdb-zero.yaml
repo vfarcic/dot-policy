@@ -1,0 +1,10 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: orders
+  namespace: apps
+spec:
+  selector:
+    matchLabels:
+      app: orders
+  maxUnavailable: 0

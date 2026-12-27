@@ -1,0 +1,15 @@
+apiVersion: sqs.aws.m.upbound.io/v1beta1
+kind: Queue
+metadata:
+  name: orders-sqs
+  namespace: apps
+spec:
+  forProvider:
+    region: us-east-1
+    name: orders-events
+    kmsMasterKeyId: alias/orders
+    tags:
+      owner: team-orders
+  providerConfigRef:
+    name: default
+    kind: ProviderConfig

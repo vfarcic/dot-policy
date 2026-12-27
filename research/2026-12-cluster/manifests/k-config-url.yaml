@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orders-config
+  namespace: apps
+data:
+  application.yaml: "db:\n  url: postgres://orders:Winter-Sale-2026@orders-db.apps.svc:5432/orders\n"
