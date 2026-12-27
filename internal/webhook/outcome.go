@@ -93,9 +93,9 @@ func kindOfFailure(f judge.Failure, c circumstances) verdictKind {
 	switch f.Reason {
 	case judge.ReasonTimeout:
 		// A judge that had all the time it is ever given is slow or down. For the LLM this
-		// is provisional, because a manifest that needs a lot of reasoning can cause it too:
-		// see "When a judge can't answer" in the PRD. To deny instead, return authorsFault
-		// for judge.ComponentLLM here.
+		// is choice 5 in the PRD's list for the user, because a manifest that needs a lot of
+		// reasoning can cause it too: see "When a judge can't answer" there. To deny instead,
+		// return authorsFault for judge.ComponentLLM here.
 		switch {
 		case !f.Interrupted:
 			return outage

@@ -268,7 +268,7 @@ func TestSlowReviews(t *testing.T) {
 				t.Error(a)
 			}
 		}
-		// Provisional, see the PRD: the manifests themselves get in.
+		// Choice 5 in the PRD: the manifests themselves get in.
 		if n := len(slices.DeleteFunc(junk, func(a *attempt) bool { return !a.answer.Allowed })); n != 4 {
 			t.Errorf("%d manifests that the LLM takes too long for are admitted, want those that got a slot", n)
 		}
@@ -511,7 +511,7 @@ func generated(t *testing.T, seed uint64, admitted, unjudged, waited, limited *a
 		if byOthers {
 			waited.Add(1)
 		}
-		// Provisional, see the PRD.
+		// Choice 5 in the PRD.
 		tooSlow := strings.Contains(a.manifest, thinking) && slices.ContainsFunc(w.asked, func(m string) bool { return strings.Contains(m, a.manifest+"\n") })
 		if blocks || !excused && !tooSlow {
 			t.Errorf("no judge was down: %s", a)

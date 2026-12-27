@@ -85,7 +85,7 @@ func TestOutcomes(t *testing.T) {
 	}
 	failures := map[failure]answer{
 		{judge.ReasonTimeout, model}: outageAnswer,
-		// Provisional, see the PRD: a manifest that makes the LLM think for long can cause it.
+		// Choice 5 in the PRD: a manifest that makes the LLM think for long can cause it.
 		{judge.ReasonTimeout, llm}:    outageAnswer,
 		{judge.ReasonTimeout, engine}: outageAnswer,
 		// The request that waited is gone.
