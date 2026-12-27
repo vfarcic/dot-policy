@@ -134,5 +134,8 @@ spec:
         volumeMounts: []
       volumes: []
       serviceAccountName: controller-manager
+      # Otherwise Kubernetes sets variables for every Service in the namespace, such as
+      # DOT_POLICY_WEBHOOK_PORT, which look like those of the manager's flags.
+      enableServiceLinks: false
       # Requests being judged can take 30 seconds.
       terminationGracePeriodSeconds: 45

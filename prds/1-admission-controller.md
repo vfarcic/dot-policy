@@ -273,6 +273,7 @@ For the Helm chart milestone. **These are provisional choices by the orchestrato
 - **The publishing job doesn't use devbox,** because devbox's installers aren't pinned. It installs only Helm, by checksum. The price: Renovate can't update that one.
 - **Only the subjects of commits decide the version.** `BREAKING CHANGE:` in the text doesn't count, because it can be a quote from a dependency's release notes.
 - **All checks run again on `main` before publishing,** because two pull requests can break each other. govulncheck isn't among them: a vulnerability published overnight must not stop fixes.
+- **Variables that Kubernetes sets for Services are ignored.** The Service `dot-policy-webhook` gave every Pod `DOT_POLICY_WEBHOOK_PORT=tcp://...`, which the manager read as `-webhook-port`, so it never started in a real cluster. The manifests now set `enableServiceLinks: false`, and the manager also ignores such values, for installations with other manifests.
 - **The chart is `ghcr.io/vfarcic/charts/dot-policy`,** because under the image's name both would have the same tag.
 - **Image and chart get GitHub's signed provenance attestations.** That needs no keys, only two more permissions for the publishing job (`id-token`, `attestations`).
 - **The fake judges are a program of their own** outside `cmd/`, which the image's build context doesn't include.

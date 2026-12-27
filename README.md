@@ -600,7 +600,7 @@ An audit runs when the manager starts, a few seconds after a rule changes, about
 | `-excluded-namespaces` | system namespaces and dot-policy's own | Comma-separated, with `*` for any characters. Replaces the default list |
 | `-redact-paths` | none | Comma-separated paths of fields that are never sent, such as `spec.userData` or `metadata.annotations["example.com/note"]` |
 
-The flags for the models (`-jev-url`, `-llm-model`, `-threshold` and so on) are those of [`rule-test`](#settings). Every flag can also be set with an environment variable: `DOT_POLICY_AUDIT_INTERVAL` for `-audit-interval`. API keys come only from the environment.
+The flags for the models (`-jev-url`, `-llm-model`, `-threshold` and so on) are those of [`rule-test`](#settings). Every flag can also be set with an environment variable: `DOT_POLICY_AUDIT_INTERVAL` for `-audit-interval`. What Kubernetes itself sets for a Service, such as `DOT_POLICY_WEBHOOK_PORT=tcp://10.96.0.7:443`, is ignored. API keys come only from the environment.
 
 **The limits are shared.** What happens in one namespace delays the others only a little. Cluster-scoped resources count as a namespace of their own.
 
@@ -756,7 +756,8 @@ The latest results are in [research/2026-12-judge-engine](research/2026-12-judge
 `charts/dot-policy` and `config/` describe the same installation. The chart's `files/` are generated from `config/`, and `TestMatchesConfig` in `test/chart` compares everything else, such as flags, names, security settings and limits. Whatever may differ is listed there. After a change of one, change the other.
 
 - `charts/dot-policy/ci/` has values for tests. Add new ones to `all-values.yaml`: `TestValues` checks that the API server knows every field and the manager every flag.
-- `test/chart/install.sh` runs in CI: with fake judges (`test/fakejudges`), it installs, upgrades and uninstalls the chart in KinD, upgrades from the latest published chart, and tries cert-manager.
+- `TestStarts` runs two real managers with the chart's flags, permissions and the variables Kubernetes sets for its Services, and `TestFromConfig` does so with `config/`. The image, probes, DNS and the network are only tested in CI.
+- `test/chart/install.sh` runs in CI: with fake judges (`test/fakejudges`), it installs, upgrades and uninstalls the chart in KinD, upgrades from the latest published chart, and tries cert-manager. If a step fails, the end of its log has the state of the cluster, without the contents of Secrets.
 
 ### Releases
 

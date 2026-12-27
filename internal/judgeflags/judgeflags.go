@@ -25,6 +25,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -48,18 +49,30 @@ const EnvPrefix = "DOT_POLICY_"
 
 // FromEnvironment sets the flags that have a variable, such as DOT_POLICY_LLM_URL
 // for -llm-url. Empty ones don't count: that is what CI systems pass for settings
-// that don't exist. Call it before parsing the arguments, so that those win.
+// that don't exist. Neither do those that Kubernetes sets for a Service. Call it before
+// parsing the arguments, so that those win.
 func FromEnvironment(flags *flag.FlagSet) error {
 	var errs []error
 	flags.VisitAll(func(f *flag.Flag) {
 		name := EnvPrefix + strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_"))
-		if value := os.Getenv(name); value != "" {
+		if value := os.Getenv(name); value != "" && !isServiceLink(name, value) {
 			if err := flags.Set(f.Name, value); err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", name, err))
 			}
 		}
 	})
 	return errors.Join(errs...)
+}
+
+// serviceAddress is what Kubernetes writes into <SERVICE>_PORT.
+var serviceAddress = regexp.MustCompile(`^(tcp|udp|sctp)://`)
+
+// isServiceLink reports whether Kubernetes set the variable. It tells containers about the
+// Services in their namespace, so with the Service dot-policy-webhook they have
+// DOT_POLICY_WEBHOOK_PORT=tcp://10.0.0.1:443. No flag may end in the other names it uses,
+// such as -service-port or -service-host: their values look like what users write.
+func isServiceLink(name, value string) bool {
+	return strings.HasSuffix(name, "_PORT") && serviceAddress.MatchString(value)
 }
 
 // Register adds the flags of a tool that runs once. maxCalls is the default limit on

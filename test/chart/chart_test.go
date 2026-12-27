@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package chart tests the Helm chart with Helm itself, against the API server of
-// envtest. Nothing runs there: test/chart/install.sh tests the rest in CI.
+// envtest. No Pod runs there: test/chart/install.sh tests the rest in CI.
 package chart
 
 import (
@@ -60,8 +60,11 @@ const (
 	deployment    = "Deployment/dot-policy-controller-manager"
 	customRole    = "dot-policy-audit-custom-resources"
 	rulesCRD      = "rules.policy.devopstoolkit.ai"
+	ruleText      = "Never."
 	reportsCRD    = "policyreports.wgpolicyk8s.io"
 )
+
+var crds = []string{rulesCRD, "exemptions.policy.devopstoolkit.ai", reportsCRD, "cluster" + reportsCRD}
 
 var (
 	k8s        client.Client
@@ -292,10 +295,7 @@ func TestValues(t *testing.T) {
 	if err != nil || len(files) < 3 {
 		t.Fatalf("files = %v, %v", files, err)
 	}
-	manager := filepath.Join(t.TempDir(), "manager")
-	if output, err := run("go", "build", "-o", manager, "../../cmd"); err != nil {
-		t.Fatalf("building the manager: %v\n%s", err, output)
-	}
+	manager := buildManager(t)
 	for _, file := range append(files, "../../charts/dot-policy/values.yaml") {
 		t.Run(filepath.Base(file), func(t *testing.T) {
 			objects := render(t, "--values="+file)
@@ -412,7 +412,7 @@ func TestLifecycle(t *testing.T) {
 		return changed
 	})
 	rule := &policyv1alpha1.Rule{Name: "r", Spec: policyv1alpha1.RuleSpec{
-		Rule: "Never.", Match: policyv1alpha1.RuleMatch{APIGroups: []string{""}, Resources: []string{"configmaps"}},
+		Rule: ruleText, Match: policyv1alpha1.RuleMatch{APIGroups: []string{""}, Resources: []string{"configmaps"}},
 	}}
 	description := func() string {
 		crd := &apiextensionsv1.CustomResourceDefinition{}
@@ -471,7 +471,7 @@ func TestLifecycle(t *testing.T) {
 			if !isGone(t, configuration, webhooks) || !isGone(t, secretName, secret) {
 				t.Error("uninstalling left the webhook configuration or the Secret behind")
 			}
-			for _, crd := range []string{rulesCRD, "exemptions.policy.devopstoolkit.ai", reportsCRD, "cluster" + reportsCRD} {
+			for _, crd := range crds {
 				get(t, crd, &apiextensionsv1.CustomResourceDefinition{})
 			}
 			kept := &policyv1alpha1.Rule{}
@@ -536,7 +536,7 @@ func testAddress(t *testing.T, webhooks *admissionregistrationv1.ValidatingWebho
 
 func eventually(t *testing.T, what string, try func() error) {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(40 * time.Second)
 	for {
 		err := try()
 		if err == nil {
@@ -553,17 +553,8 @@ func eventually(t *testing.T, what string, try func() error) {
 func TestFromConfig(t *testing.T) {
 	const namespace = "dot-policy-system"
 	deleteCRDs := func() {
-		for _, name := range []string{rulesCRD, "exemptions.policy.devopstoolkit.ai"} {
-			crd := &apiextensionsv1.CustomResourceDefinition{Name: name}
-			if err := client.IgnoreNotFound(k8s.Delete(context.Background(), crd)); err != nil {
-				t.Error(err)
-			}
-			eventually(t, name+" to be deleted", func() error {
-				if err := k8s.Get(context.Background(), client.ObjectKey{Name: name}, crd); !apierrors.IsNotFound(err) {
-					return fmt.Errorf("it still exists, or %v", err)
-				}
-				return nil
-			})
+		for _, name := range crds {
+			deleteCRD(t, name)
 		}
 	}
 	deleteCRDs() // from other tests
@@ -579,6 +570,11 @@ func TestFromConfig(t *testing.T) {
 	if output, err := run("kubectl", "apply", "--filename", file); err != nil {
 		t.Fatalf("%v\n%s", err, output)
 	}
+	// config/ leaves those of policy reports to the user.
+	if output, err := run("kubectl", "apply", "--filename", chart+"/files/policy-report-crds.yaml"); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	testStarts(t, parse(t, built), namespace)
 	// What the manager writes.
 	secret, webhooks := &corev1.Secret{}, &admissionregistrationv1.ValidatingWebhookConfiguration{}
 	secretKey := client.ObjectKey{Namespace: namespace, Name: secretName}
@@ -605,7 +601,7 @@ func TestFromConfig(t *testing.T) {
 		})
 	}
 	rule := &policyv1alpha1.Rule{Name: "from-config", Spec: policyv1alpha1.RuleSpec{
-		Rule: "Never.", Match: policyv1alpha1.RuleMatch{APIGroups: []string{""}, Resources: []string{"configmaps"}},
+		Rule: ruleText, Match: policyv1alpha1.RuleMatch{APIGroups: []string{""}, Resources: []string{"configmaps"}},
 	}}
 	eventually(t, "the CRD", func() error { return k8s.Create(t.Context(), rule) })
 

@@ -51,8 +51,8 @@ import (
 )
 
 // TestManager runs the real binary, so that a dependency update that compiles but
-// fails at startup doesn't pass CI. It leaves out --leader-elect, which needs a
-// namespace that only a Pod has.
+// fails at startup doesn't pass CI. TestStarts in test/chart runs it as the chart does, with
+// its flags, permissions and two replicas.
 func TestManager(t *testing.T) {
 	env := &envtest.Environment{
 		CRDDirectoryPaths: []string{
