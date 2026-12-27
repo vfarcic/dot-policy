@@ -45,11 +45,11 @@ How to read the numbers:
 
 The API server accepts all 220 manifests, with strict validation of fields, and after its defaults and redaction no two are the same. `devbox run test` checks both.
 
-The rest is from one run of `six` and `audit` with fake judges, on Kubernetes 1.37. The fake judges know the answers, so this says nothing about error rates. Three manifests were replaced and two changed since then:
+The rest is from a run of all seven scenarios, each once, with fake judges on Kubernetes 1.37, at commit `5bfccd0`. The fake judges know the answers and reject for every rule or for none, so this says nothing about error rates or latency:
 
-- Rejections, reports and calls to the judges were matched with the manifests, and all of them were as expected.
-- Audit made 412 judgments: 210 for the objects of the evaluation, and 202 for others in the new cluster, such as its own ClusterRoles, which the RBAC rules cover too.
-- The other scenarios haven't been run in a cluster, not even with fake judges.
+- In every scenario, all violating manifests were rejected, warned about or reported, and no valid one was. No request failed, and no pair was without a verdict.
+- Every covered manifest caused its own calls, and audit finished in 75 seconds with nothing pending.
+- The meter counted 2,017 calls, of which the results have 1,896. The other 121 are from the start of `audit`: the manager starts again while the rules of `warn` are still there, and begins with the cluster's own objects. The limits include such calls, but `summary.json` doesn't. For the costs of a run, use the last total that the script prints before the results.
 
 ## Limits
 
