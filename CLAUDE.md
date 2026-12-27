@@ -6,10 +6,13 @@ Kubernetes policies written in plain English: a fast classifier (Jev) judges eac
 
 - `api/v1alpha1/`: the `Rule` kind. Validation and defaults are markers here; `config/crd/bases/` and `zz_generated.deepcopy.go` are generated from them.
 - `internal/match/`: decides whether a rule covers a resource. Pure Go, no cluster access. What it never covers is repeated in the CEL validation on `RuleMatch` in `api/v1alpha1/`; change them together.
-- `cmd/main.go`: the manager. It has no controllers or webhooks yet.
+- `internal/judge/`: the engine that judges a manifest against its rules, without admission or cluster access. Adapters: `jev/` (decision model) and `openai/` (LLM). Raise an adapter's `promptVersion` whenever you change its prompt.
+- `internal/redact/`: removes secrets before anything is sent. `internal/crd/`: reads CRD schemas and picks the field descriptions the LLM gets.
+- `cmd/main.go`: the manager. It has no controllers or webhooks yet, and doesn't use the engine.
+- `cmd/evaluate/`: judges the research manifests with live models. It makes paid calls: run it only when asked, with a low `-max-calls` first (README, "Evaluation").
 - `config/`: Kustomize manifests, including a sample Rule in `config/samples/`. `PROJECT` is Kubebuilder's; don't edit it by hand.
 - `prds/`: one PRD per GitHub issue labeled `PRD`. Start with `prds/1-admission-controller.md`; `prds/2-scanner.md` is a placeholder for after #1.
-- `research/2026-12-admission/`: the experiment behind PRD #1 (rules, manifests, scripts, raw results, `RESULTS.md`). Use it as the baseline evaluation: new judging code should do at least as well on these manifests.
+- `research/2026-12-admission/`: the experiment behind PRD #1 (rules, manifests, scripts, raw results, `RESULTS.md`). Use it as the baseline evaluation: new judging code should do at least as well on these manifests. `research/2026-12-judge-engine/` has the engine's latest results. Don't tune prompts by naming these manifests' kinds or fields.
 
 ## Commands
 

@@ -18,7 +18,7 @@ dot-policy doesn't replace Kyverno or Alertmanager. They handle what can be spel
 
 ## Status
 
-In development: the `Rule` kind exists, but nothing judges manifests yet. See the PRDs:
+In development: the `Rule` kind and the engine that judges manifests exist, but nothing in a cluster uses the engine yet. See the PRDs:
 
 | PRD | Status |
 |---|---|
@@ -50,6 +50,8 @@ spec:
 | `match` | none, required | The resources it covers, see below |
 | `severity` | `medium` | `low`, `medium` or `high`: how much a violation matters. Used only for reporting; it never affects admission |
 | `mode` | `Audit` | `Audit` reports violations without blocking. `Enforce` also rejects at admission |
+| `thresholdPercent` | the engine's threshold (70) | 1 to 100: the score a manifest needs from the classifier to be admitted without asking the LLM. Higher values send more manifests to the LLM |
+| `onJudgeFailure` | `Admit` | What happens at admission when a judge can't answer: `Admit` lets the manifest through with a warning, `Block` rejects it. No effect in `Audit` mode |
 
 | Field in `spec.match` | Default | Values |
 |---|---|---|
@@ -74,6 +76,42 @@ A rule about replica counts therefore sees changes to a Deployment, but not `kub
 
 `rule` can have up to 4000 characters, and each list in `match` up to 100 entries.
 
+## How manifests are judged
+
+`internal/judge` takes a manifest and the rules that cover it and returns a verdict per rule. It is a Go package: the audit controller, the webhook and the rule-testing CLI that will use it don't exist yet.
+
+1. Jev scores the manifest against all rules in one request. Scores at or above the threshold pass.
+2. The LLM gets the rules with lower scores, together with the descriptions of the manifest's fields from its CRD. It confirms or overturns each one, with an explanation. Every overturn is logged.
+
+| Outcome | Meaning |
+|---|---|
+| `Passed` | The score reached the threshold |
+| `Overturned` | The score was too low, but the LLM found no violation |
+| `Violated` | The LLM confirmed the violation |
+| `CouldNotJudge` | A judge failed. The verdict says which one and why. Never treated as a pass |
+| `ManifestTooBig` | The manifest is too big to judge: over 128 KiB by default, or more than a model accepts |
+| `RulesTooBig` | The rules that cover the manifest are together too big for one request. The manifest isn't the cause |
+
+Both judges are Go interfaces. The LLM adapter works with any OpenAI-compatible Chat Completions API that supports structured outputs, with a configurable URL and model. API keys come only from the environment: `TYPESAFE_API_KEY` and `OPENAI_API_KEY`.
+
+### What is sent to the judges
+
+Manifests leave the cluster unless both models are self-hosted. A `Secret` is never sent. From other manifests, these are removed first:
+
+- what Kubernetes maintains (`managedFields`, `uid` and similar, and `status` where it is a subresource) and the last-applied annotation
+- values that look like secrets, replaced with `<redacted>`:
+  - fields, environment variables, command-line flags and `name=value` text with names such as `password`, `token` or `apiKey`
+  - private keys, AWS keys, JWTs, bearer tokens and passwords in URLs, wherever they are
+  - CRD fields with `format: password`
+  - the data of Secrets embedded in other manifests, or in strings that hold YAML or JSON
+  - paths configured in addition
+
+**Redaction can't find every secret.** A password in a field called `note` is sent. If you can't accept that, use self-hosted models. It also works the other way: the judges can't see a value that is redacted, so whoever writes a manifest can hide a value from the rules by giving it a name like `token`.
+
+### Verdict cache
+
+Verdicts are kept in memory, 10,000 manifests by default, so that applying the same manifest again gives the same answer. Any change to the manifest, the rules, the thresholds, the models or the CRD's descriptions causes a new judgment. Failures aren't cached. A restart empties the cache, and replicas don't share it, so the answer can differ after a restart or on another replica.
+
 ## Development
 
 [Devbox](https://www.jetify.com/devbox) provides the tools. Nothing below needs a cluster, API keys or `USE_VALS`.
@@ -85,6 +123,21 @@ A rule about replica counts therefore sees changes to a Deployment, but not `kub
 | `devbox run lint` | Checks that versions kept in several files agree (`hack/check-versions.sh`) and that `config/default` builds with Kustomize, then runs golangci-lint and actionlint. The first run builds golangci-lint with the plugins in `.custom-gcl.yml`, which takes longer |
 | `devbox run vulncheck` | govulncheck: known vulnerabilities in dependencies and the Go standard library that the code can reach. Needs network access |
 | `devbox run generate` | Regenerates the CRD and deepcopy code. Run it after changing `api/` and commit the result; CI fails if it is out of date |
+
+### Evaluation
+
+`cmd/evaluate` judges the 115 manifests in `research/2026-12-admission` with the real judges and compares the verdicts with their labels. **It makes paid calls**, so no other command or CI job runs it. `-max-calls` is a hard limit on requests, 20 unless you raise it. One run over all manifests takes about 190 requests and cost about $0.03 in December 2026.
+
+```sh
+# A few manifests first
+USE_VALS=true devbox run -- go run ./cmd/evaluate -limit 5
+# Everything, three times
+USE_VALS=true devbox run -- go run ./cmd/evaluate -repeats 3 -concurrency 12 -max-calls 690 -out research/<date>-<name>
+```
+
+The latest results are in [research/2026-12-judge-engine](research/2026-12-judge-engine/README.md). Run it after changing a prompt, a model or how fields are described.
+
+### CI and updates
 
 CI runs the same commands through devbox, builds the image and checks that it starts. It also runs govulncheck every week. Renovate merges its own minor, patch, pin and digest updates once every check has passed; major updates, and new Python minors, are merged by hand.
 
