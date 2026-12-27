@@ -81,18 +81,22 @@ A rule about replica counts therefore sees changes to a Deployment, but not `kub
 `internal/judge` takes a manifest and the rules that cover it and returns a verdict per rule. It is a Go package: the audit controller, the webhook and the rule-testing CLI that will use it don't exist yet.
 
 1. Jev scores the manifest against all rules in one request. Scores at or above the threshold pass.
-2. The LLM gets the rules with lower scores, together with the descriptions of the manifest's fields from its CRD. It confirms or overturns each one, with an explanation. Every overturn is logged.
+2. The LLM gets the rules with lower scores, together with the descriptions of the manifest's fields from its CRD. It confirms or overturns each one, with an explanation. Every overturn is logged, without the explanation, because that may quote the manifest. If the descriptions don't fit the LLM, it is asked again without them.
 
 | Outcome | Meaning |
 |---|---|
 | `Passed` | The score reached the threshold |
 | `Overturned` | The score was too low, but the LLM found no violation |
 | `Violated` | The LLM confirmed the violation |
-| `CouldNotJudge` | A judge failed. The verdict says which one and why. Never treated as a pass |
-| `ManifestTooBig` | The manifest is too big to judge: over 128 KiB by default, or more than a model accepts |
+| `CouldNotJudge` | A judge failed. The verdict says which one and why; refusals (`Refused`) and answers that reached the token limit (`CutOff`) have their own reasons, because the manifest may have caused them. Never treated as a pass |
+| `ManifestTooBig` | The manifest is too big to judge: over 128 KiB by default, before or after redaction, or more than a model accepts |
 | `RulesTooBig` | The rules that cover the manifest are together too big for one request. The manifest isn't the cause |
 
-Both judges are Go interfaces. The LLM adapter works with any OpenAI-compatible Chat Completions API that supports structured outputs, with a configurable URL and model. API keys come only from the environment: `TYPESAFE_API_KEY` and `OPENAI_API_KEY`.
+Both judges are Go interfaces. The LLM adapter works with any OpenAI-compatible Chat Completions API that supports structured outputs, with a configurable URL and model. API keys come only from the environment: `TYPESAFE_API_KEY` and `OPENAI_API_KEY`. With a key set, an `http` URL is refused unless it is explicitly allowed, which is meant for models inside the cluster.
+
+At most 16 manifests are judged at the same time by default; the others wait. A judgment that doesn't finish within 25 seconds, including the wait, is a judge failure. A judge that answers with HTTP status 429 or 5xx is asked once more if there is time.
+
+CRD authors are trusted: the LLM relies on the defaults that field descriptions document, so a false one ("always private") can get a violation overturned.
 
 ### What is sent to the judges
 
@@ -101,16 +105,22 @@ Manifests leave the cluster unless both models are self-hosted. A `Secret` is ne
 - what Kubernetes maintains (`managedFields`, `uid` and similar, and `status` where it is a subresource) and the last-applied annotation
 - values that look like secrets, replaced with `<redacted>`:
   - fields, environment variables, command-line flags and `name=value` text with names such as `password`, `token` or `apiKey`
-  - private keys, AWS keys, JWTs, bearer tokens and passwords in URLs, wherever they are
+  - private keys, AWS keys, JWTs, bearer tokens, passwords in URLs, and tokens with a known prefix (GitHub, GitLab, Slack, Stripe and others), wherever they are
   - CRD fields with `format: password`
   - the data of Secrets embedded in other manifests, or in strings that hold YAML or JSON
   - paths configured in addition
+
+Each result lists the paths of the redacted fields, without their values.
+
+YAML inside strings is parsed only while its aliases and indentation add less than 256 KiB per manifest. Beyond that, a string is searched for known formats and `name=value` text only.
 
 **Redaction can't find every secret.** A password in a field called `note` is sent. If you can't accept that, use self-hosted models. It also works the other way: the judges can't see a value that is redacted, so whoever writes a manifest can hide a value from the rules by giving it a name like `token`.
 
 ### Verdict cache
 
-Verdicts are kept in memory, 10,000 manifests by default, so that applying the same manifest again gives the same answer. Any change to the manifest, the rules, the thresholds, the models or the CRD's descriptions causes a new judgment. Failures aren't cached. A restart empties the cache, and replicas don't share it, so the answer can differ after a restart or on another replica.
+Verdicts are kept in memory, for up to 10,000 manifests and about 16 MiB by default, so that applying the same manifest again gives the same answer. Any change to the manifest, the rules, the thresholds, the models or the CRD's descriptions causes a new judgment. Failures aren't cached. A restart empties the cache, and replicas don't share it, so the answer can differ after a restart or on another replica.
+
+Changing anything, even an annotation, gets a new judgment. Since answers vary slightly, someone can retry a borderline violation that way until it passes. The cache stops only identical retries.
 
 ## Development
 

@@ -25,7 +25,7 @@ Kyverno and Alertmanager stay. They handle rules that can be spelled out exactly
 | No agent loop at admission | Webhooks time out after at most 30 s; an agent with cluster access adds latency and can leak what it reads into the denial message |
 | Only changes made by users are judged, whether made directly or through a tool such as Argo CD. Writes by Kubernetes' own components are skipped, except objects they create without an owner that the rule covers. Parts of a manifest that Kubernetes maintains are left out. See [What counts as a change](#what-counts-as-a-change) for the exact conditions; the exception awaits the user's confirmation | Kubernetes rewrites objects constantly. Judging those writes costs time and money, and a rejection would block Kubernetes instead of a person who can fix the manifest. Without the exception, a rule that names only `pods` could be avoided by creating a Deployment |
 | Verdict cache per manifest hash | Answers vary slightly between runs; without a cache, reapplying until it passes is a way through |
-| Every LLM overturn is logged | Overturns are the only way a Jev rejection becomes an admission, so they're the record of misses |
+| Every LLM overturn is logged, without its explanation | Overturns are the only way a Jev rejection becomes an admission, so they're the record of misses. The explanation can quote the manifest, so only the engine's caller gets it |
 | Exemptions, like Kyverno's PolicyException: a namespaced `Exemption` kind that lists rule names and specific resources, with a required reason and an optional expiry | A wrong block costs minutes instead of a stuck deployment. The reason and expiry keep exemptions reviewable |
 | An exemption covers only its own namespace | Namespace RBAC decides who can exempt what. The cost: cluster-scoped resources can't be exempted at first |
 | Audit before enforcement | Rule wording gets fixed on real resources before anything is blocked |
@@ -110,18 +110,33 @@ For the webhook slice:
 
 - **Decision model:** returns a score between 0 and 1 per rule. First adapter: Jev.
 - **LLM:** confirms or overturns a rejection and explains it. First adapter: OpenAI-compatible, with configurable URL and model.
-- **Threshold:** scores at or above it are admitted, lower ones go to the LLM. The default is 0.7. Scores of different models aren't comparable, so it is set with the decision model, with an optional override per rule. Expect to adjust it as we learn.
+- **Threshold:** scores at or above it are admitted, lower ones go to the LLM. The default is 0.7. Scores of different models aren't comparable, so it is set with the decision model, with an optional override per rule (`spec.thresholdPercent`, 1 to 100). Expect to adjust it as we learn.
 
 ### When a judge can't answer
 
-- **Decision model or LLM down:** admit, log it, count it in a metric, return an admission warning, and have audit recheck the resource. Never cache it as a pass. A rule can opt into blocking instead.
+- **Decision model or LLM down:** admit, log it, count it in a metric, return an admission warning, and have audit recheck the resource. Never cache it as a pass. A rule can opt into blocking instead (`spec.onJudgeFailure: Block`; the default is `Admit`).
 - **dot-policy itself down:** admit by default (webhook `failurePolicy: Ignore`). Kubernetes sets this per webhook, so rules that opt into blocking need a separate webhook entry.
 - **The manifest is the cause** (too big to judge, for example): deny with a clear message. Admitting it would be a way around the rules.
+- **Too many manifests at once:** the engine limits simultaneous judgments. One that runs out of time while waiting is a judge failure like any other.
+
+For the webhook slice:
+
+- Set the webhook's `timeoutSeconds` explicitly. Kubernetes defaults to 10 s, and the slowest LLM call in the evaluation took 12.3 s. It must be longer than the engine's own timeout (25 s by default) and at most 30 s.
+- Label explanations as written by a model. The LLM reads untrusted text, so an explanation can contain misleading advice or links.
+- **Open, for the user:** deny in `Enforce` mode, whatever `onJudgeFailure` says, when the LLM refused (`Refused`) or its answer was cut off (`CutOff`)? The author can provoke either, after the decision model has already flagged the manifest. The engine reports both reasons and doesn't decide.
+- **Open, for the user:** whether to show users which fields were redacted. The engine returns their paths, without values.
+
+### Limits that are accepted
+
+- **CRD authors are trusted.** The LLM relies on the defaults in field descriptions, so a false one ("always private") can get a violation overturned.
+- **A borderline violation can be retried.** The verdict cache stops identical retries only: changing an annotation gets a new judgment, and answers vary slightly. Audit is the backstop.
 
 ### What leaves the cluster
 
 - Only resources that a rule covers are sent, without the last-applied annotation and the [parts Kubernetes maintains](#what-counts-as-a-change).
-- Values are redacted on a best-effort basis: known formats (private keys, AWS keys, JWTs), field names such as `password` or `token`, CRD fields with `format: password`, and paths users add. A `<redacted>` marker shows the judge that a value was there.
+- Values are redacted on a best-effort basis: known formats (private keys, AWS keys, JWTs, tokens with a known prefix), field names such as `password` or `token`, CRD fields with `format: password`, and paths users add. A `<redacted>` marker shows the judge that a value was there.
+- Only what looks like a secret is hidden, not what surrounds it. Otherwise a fake private-key header in a comment would hide content from the judges.
+- API keys and manifests go over https. Plain http with a key has to be allowed explicitly, for models inside the cluster.
 - Redaction can't find every secret. Document that, and point users who can't accept it to self-hosted models.
 
 ## Evidence
