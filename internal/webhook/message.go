@@ -86,8 +86,16 @@ func internalError() decision {
 func tooMany() decision {
 	return decision{
 		reason: metrics.AdmissionTooMany, code: http.StatusTooManyRequests, retryAfter: retryQueued + rand.Int32N(retrySpread),
-		message: "dot-policy hasn't judged it: too many of your manifests are waiting for the judges. " +
+		message: "dot-policy hasn't judged it: too many manifests, yours or those of others, are waiting for the judges. " +
 			"Nothing is wrong with this one. Try again in a moment.",
+	}
+}
+
+// canceled is for the log and the metric, because nobody reads it.
+func canceled() decision {
+	return decision{
+		reason: metrics.AdmissionCanceled, code: http.StatusGatewayTimeout, retryAfter: retryShort,
+		message: "dot-policy hasn't judged it: the request was canceled. Try again.",
 	}
 }
 

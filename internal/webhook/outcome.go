@@ -22,8 +22,17 @@ import (
 
 // This file is the only place that decides who is to blame when a manifest wasn't
 // judged. Outages admit, authors don't: what the author of a request can cause has to
-// deny, whatever onJudgeFailure says, or it would be a way around the rules. TestOutcomes
-// has every way in which a judgment can end, and fails when there is a new one.
+// deny, whatever onJudgeFailure says, or it would be a way around the rules.
+//
+// Without a judgment, a manifest is admitted only if there is evidence of an outage that
+// its author can't have produced. That is one of two things:
+//   - a judge that was asked about this manifest failed, by itself and with all the time it
+//     is ever given
+//   - the request had to wait because the decision model didn't answer others. See
+//     judge.Failure.ProvesOutage for what counts.
+//
+// That time ran out is no evidence. TestOutcomes has every way in which a judgment can end,
+// and fails when there is a new one. TestGenerated tries sequences of requests.
 
 // verdictKind is what a verdict means for a request.
 type verdictKind int
@@ -37,8 +46,10 @@ const (
 	tooBigToJudge
 	// tooLittleTime denies: the client's timeout was too short for the judges.
 	tooLittleTime
-	// overShare denies: the author's own manifests took the time.
-	overShare
+	// busy denies: other manifests took the time, the author's own or everybody's.
+	busy
+	// abandoned denies: nobody waits for the answer.
+	abandoned
 	// outage leaves it to the rule's onJudgeFailure.
 	outage
 )
@@ -47,9 +58,14 @@ const (
 type circumstances struct {
 	// shortTimeout says that the client left less time than the judges may need.
 	shortTimeout bool
-	// queued says that too little time was left after the request waited for its author's
-	// own share, although the judges answered.
-	queued bool
+	// judgesAreDown says that the request had to wait because the judges don't answer.
+	judgesAreDown bool
+}
+
+// isUnanswered reports whether a judgment shouldn't count against its author's share.
+func isUnanswered(v judge.Verdict) bool {
+	kind := kindOf(v, circumstances{})
+	return kind == outage || kind == busy
 }
 
 func kindOf(v judge.Verdict, c circumstances) verdictKind {
@@ -80,12 +96,12 @@ func kindOfFailure(f judge.Failure, c circumstances) verdictKind {
 			return outage
 		case c.shortTimeout:
 			return tooLittleTime
-		case c.queued:
-			return overShare
+		case c.judgesAreDown:
+			return outage
 		}
-		return outage
-	case judge.ReasonCanceled: // nobody waits for the answer
-		return tooLittleTime
+		return busy
+	case judge.ReasonCanceled:
+		return abandoned
 	case judge.ReasonUnavailable, judge.ReasonRejected, judge.ReasonRulesTooBig:
 		return outage
 	case judge.ReasonManifestTooBig:

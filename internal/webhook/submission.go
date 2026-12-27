@@ -65,14 +65,19 @@ func (s *submission) run(ctx context.Context) (decision, error) {
 	defer s.limits.leave(s.share)
 	held := s.held.acquire(waiting, s.share.name, heldBytes(s.request.size))
 	if held == nil {
-		return s.gaveUp(), nil
+		return s.gaveUp(ctx), nil
 	}
 	defer held()
 	release := s.work.acquire(waiting, s.share.name, workBytes(s.request.size))
 	if release == nil {
-		return s.gaveUp(), nil
+		return s.gaveUp(ctx), nil
 	}
-	defer release()
+	started := false
+	defer func() {
+		if !started { // or judge does it
+			release()
+		}
+	}()
 
 	object, id, d, err := s.read(ctx)
 	if errors.Is(err, errStop) {
@@ -83,20 +88,55 @@ func (s *submission) run(ctx context.Context) (decision, error) {
 	}
 	// The API server sends the same request to both entries at the same time. Only one of
 	// them counts against the share.
-	j, first := s.joint.enter(id)
+	j, first := s.joint.enter(ctx, id, s.started.Add(s.maxWait))
+	defer s.joint.leave(j)
 	if first {
-		defer s.joint.leave(id, j) // also after a panic
-		j.decision = s.judge(ctx, waiting, object, release)
-		return j.decision, nil
+		started = true
+		s.limits.stay(s.share)
+		go s.judge(j, object, release)
+	} else {
+		object.Content = nil
+		release()
 	}
-	object.Content = nil
-	release()
+	return s.await(ctx, waiting, j), nil
+}
+
+// await waits for the judgment, for as long as this request can. Others may wait for the
+// same one, with other timeouts, so each decides for itself.
+func (s *submission) await(ctx, waiting context.Context, j *judgment) decision {
+	patience := time.NewTimer(time.Until(s.started.Add(s.patience)))
+	defer patience.Stop()
+	for begun := false; !begun; {
+		select {
+		case <-j.begun:
+			begun = true
+		case <-j.done:
+			return s.answer(ctx, j)
+		case <-waiting.Done():
+			return s.gaveUp(ctx)
+		case <-patience.C:
+			if s.judgesAreDown() {
+				return s.gaveUp(ctx)
+			}
+			patience.Reset(s.patience / 10)
+		}
+	}
 	select {
 	case <-j.done:
-		return j.decision, nil
+		return s.answer(ctx, j)
 	case <-ctx.Done():
-		return s.gaveUp(), nil
+		return s.gaveUp(ctx)
 	}
+}
+
+func (s *submission) answer(ctx context.Context, j *judgment) decision {
+	switch {
+	case j.err != nil:
+		return unreadable(j.err)
+	case j.overShare:
+		return s.gaveUp(ctx)
+	}
+	return s.decide(j.result, s.circumstances())
 }
 
 // read reads the objects. With errStop, there is nothing to judge. Otherwise it returns
@@ -112,6 +152,9 @@ func (s *submission) read(ctx context.Context) (*judge.Object, [sha256.Size]byte
 	object, old, err := s.request.objects(s.hasStatus, limit)
 	s.readDone()
 	if err != nil {
+		if ctx.Err() != nil {
+			return stop(s.gaveUp(ctx))
+		}
 		return stop(unreadable(err))
 	}
 	if s.name == "" {
@@ -144,14 +187,17 @@ func (s *submission) read(ctx context.Context) (*judge.Object, [sha256.Size]byte
 	case s.engine == nil:
 		d := s.decide(s.failed(judge.Failure{
 			Component: judge.ComponentEngine, Reason: judge.ReasonUnavailable, Message: "there are no judges: " + s.noEngine,
-		}), circumstances{})
+		}), s.circumstances())
 		return stop(d)
 	}
 
 	r := s.request
+	versions := make([]any, len(s.rules))
+	for i, rule := range s.rules {
+		versions[i] = []any{rule.Name, rule.UID, rule.Generation}
+	}
 	question, err := json.Marshal([]any{
-		r.UserInfo.Username, r.Operation, r.Resource, r.SubResource, r.Namespace, r.Name, isDryRun(r), s.shortTimeout,
-		object.Hash(), old.Hash(), names(s.rules),
+		r.UserInfo.Username, r.Operation, r.Resource, r.SubResource, r.Namespace, r.Name, object.Hash(), versions,
 	})
 	if err != nil {
 		return nil, none, decision{}, err
@@ -159,65 +205,65 @@ func (s *submission) read(ctx context.Context) (*judge.Object, [sha256.Size]byte
 	return object, sha256.Sum256(question), decision{}, nil
 }
 
-func (s *submission) judge(ctx, waiting context.Context, object *judge.Object, release func()) decision {
+// judge works on a judgment. It belongs to no request in particular: it goes on when the one
+// that started it is gone, for others that wait, and once the judges are asked also without
+// any. The answer has been paid for then, and clients that try again will find it.
+func (s *submission) judge(j *judgment, object *judge.Object, release func()) {
+	defer s.limits.leave(s.share)
+	defer s.joint.finish(j)
+	defer func() {
+		if p := recover(); p != nil {
+			j.result = s.panicked(p)
+		}
+	}()
+	defer release()
+
 	input := judge.Input{Object: object.Content, HasStatusSubresource: s.hasStatus}
 	for _, rule := range s.rules {
 		input.Rules = append(input.Rules, judge.RuleFrom(rule))
 	}
-	prepared, err := s.engine.Prepare(ctx, input)
+	prepared, err := s.engine.Prepare(j.ctx, input)
 	if err != nil { // what the API server accepted can't be judged, whatever it is
 		s.log.Error(err, "Could not prepare a manifest")
-		return unreadable(err)
+		j.err = err
+		return
 	}
 	// While the judges work, only what they are sent stays in memory.
 	input.Object, object.Content = nil, nil
 	release()
 
-	if !s.share.acquire(waiting, s.started, s.patience) {
-		return s.gaveUp()
+	if !s.share.acquire(j.ctx) {
+		return // nobody waits
 	}
+	defer s.share.release()
 	start := time.Now()
 	// Known answers cost nothing.
 	paid := !prepared.Free()
-	if paid && !s.share.bucket.take(waiting) {
-		s.share.release(start, false)
-		return s.gaveUp()
+	if paid && !s.share.bucket.take(j.ctx, func() time.Time { return s.joint.until(j) }) {
+		j.overShare = true
+		return
 	}
-	deadline, _ := ctx.Deadline()
-	c := circumstances{
-		shortTimeout: s.shortTimeout,
-		queued:       time.Until(deadline) < s.needed() && !s.share.judgesFail(s.started),
-	}
-	// It goes on if the request can't wait for it, and keeps its slot. The answer has been
-	// paid for, and clients that try again will find it.
-	results := make(chan judge.Result, 1)
-	go func() {
-		result := s.ask(context.WithoutCancel(ctx), prepared)
-		results <- result
-		unanswered := slices.ContainsFunc(result.Verdicts, func(v judge.Verdict) bool { return kindOf(v, circumstances{}) == outage })
-		if unanswered && paid {
-			s.share.bucket.giveBack()
+	judged := false
+	if s.joint.begin(j) {
+		j.result = s.ask(context.WithoutCancel(j.ctx), prepared)
+		judged = !slices.ContainsFunc(j.result.Verdicts, isUnanswered)
+		for _, v := range j.result.Verdicts {
+			if v.Failure.ProvesOutage() { // the same for all rules
+				s.share.outages.Add(start, v.Failure)
+				break
+			}
 		}
-		s.share.release(start, unanswered)
-	}()
-	var result judge.Result
-	select {
-	case result = <-results:
-	case <-ctx.Done():
-		result = s.failed(judge.Failure{
-			Component: judge.ComponentEngine, Reason: judge.ReasonTimeout, Interrupted: true, Message: "the judges didn't answer in time",
-		})
 	}
-	return s.decide(result, c)
+	if paid && !judged {
+		s.share.bucket.giveBack()
+	}
 }
 
 // ask doesn't panic, which would end the process.
 func (s *submission) ask(ctx context.Context, prepared *judge.Prepared) (result judge.Result) {
 	defer func() {
 		if p := recover(); p != nil {
-			// The value could quote the manifest.
-			s.log.Error(fmt.Errorf("panic (%T)\n%s", p, debug.Stack()), "Could not judge a manifest because of a mistake in dot-policy")
-			result = s.failed(judge.Failure{Component: judge.ComponentEngine, Reason: judge.ReasonInternal, Message: "dot-policy failed"})
+			result = s.panicked(p)
 		}
 	}()
 	result = prepared.Judge(ctx)
@@ -227,18 +273,33 @@ func (s *submission) ask(ctx context.Context, prepared *judge.Prepared) (result 
 	return result
 }
 
-// gaveUp answers a request that waited too long for its author's share.
-func (s *submission) gaveUp() decision {
-	switch {
-	case s.shortTimeout:
-		return tooShort()
-	case s.share.judgesFail(s.started):
-		d := s.decide(s.failed(judge.Failure{
-			Component: judge.ComponentEngine, Reason: judge.ReasonTimeout, Message: "the judges don't answer in time",
-		}), circumstances{})
-		return d
+func (s *submission) panicked(p any) judge.Result {
+	// The value could quote the manifest.
+	s.log.Error(fmt.Errorf("panic (%T)\n%s", p, debug.Stack()), "Could not judge a manifest because of a mistake in dot-policy")
+	return s.failed(judge.Failure{Component: judge.ComponentEngine, Reason: judge.ReasonInternal, Message: "dot-policy failed"})
+}
+
+// gaveUp answers a request that can't wait any longer for memory, its author's share or
+// the judges, or that nobody waits for.
+func (s *submission) gaveUp(ctx context.Context) decision {
+	failure := judge.Failure{
+		Component: judge.ComponentEngine, Reason: judge.ReasonTimeout, Interrupted: true, Message: "the judges didn't answer in time",
 	}
-	return tooMany()
+	if errors.Is(ctx.Err(), context.Canceled) {
+		failure.Reason = judge.ReasonCanceled
+	}
+	return s.decide(s.failed(failure), s.circumstances())
+}
+
+func (s *submission) circumstances() circumstances {
+	return circumstances{shortTimeout: s.shortTimeout, judgesAreDown: s.judgesAreDown()}
+}
+
+// judgesAreDown reports whether the request had to wait because the judges don't answer:
+// at least half of the time of its share's slots, or of all slots, was lost to that. If
+// not, there is a lot to judge.
+func (s *submission) judgesAreDown() bool {
+	return s.share.outages.Since(s.started) || s.engine != nil && s.engine.DownSince(s.started)
 }
 
 func (s *submission) failed(failure judge.Failure) judge.Result {
@@ -284,6 +345,9 @@ type finding struct {
 // decide turns verdicts, which are in the order of the rules, into an answer.
 func (s *submission) decide(result judge.Result, c circumstances) decision {
 	var d decision
+	if len(result.Verdicts) != len(s.rules) { // no verdict must never look like no violation
+		return internalError()
+	}
 	byKind := map[verdictKind][]finding{}
 	for i, v := range result.Verdicts {
 		kind := kindOf(v, c)
@@ -308,7 +372,9 @@ func (s *submission) decide(result judge.Result, c circumstances) decision {
 		d = decision{reason: metrics.AdmissionUnreviewable, code: http.StatusForbidden}
 	case len(byKind[tooLittleTime]) > 0:
 		return tooShort()
-	case len(byKind[overShare]) > 0:
+	case len(byKind[abandoned]) > 0:
+		return canceled()
+	case len(byKind[busy]) > 0:
 		return tooMany()
 	case len(blocked) > 0:
 		d = decision{reason: metrics.AdmissionBlocked, code: http.StatusServiceUnavailable, retryAfter: retryBlocked}
@@ -357,34 +423,91 @@ func namesOf(findings []finding) []string {
 	return list
 }
 
-// joint lets identical requests that come in at the same time share a decision.
+// joint lets identical requests that come in at the same time share a judgment. They never
+// share a decision, which also depends on how long each of them can wait.
 type joint struct {
 	mu      sync.Mutex
-	running map[[sha256.Size]byte]*jointDecision
+	running map[[sha256.Size]byte]*judgment
 }
 
-type jointDecision struct {
-	done     chan struct{}
-	decision decision // set before done is closed
+type judgment struct {
+	id [sha256.Size]byte
+	// ctx ends when nobody waits any more, unless the judges have been asked.
+	ctx     context.Context //nolint:containedctx // it belongs to several requests
+	abandon context.CancelFunc
+	// begun is closed when the judges are asked, and done when there is nothing to wait
+	// for any more. The fields below are set before that.
+	begun, done chan struct{}
+	result      judge.Result
+	// err says that the manifest couldn't be prepared.
+	err error
+	// overShare says that the author has used up their share.
+	overShare bool
+
+	// Guarded by joint.mu.
+	waiting  int
+	asked    bool
+	deadline time.Time // when the last request stops waiting for a slot
 }
 
-func (j *joint) enter(id [sha256.Size]byte) (d *jointDecision, first bool) {
+// enter joins a judgment. The first has to call judge, and each one leave.
+func (j *joint) enter(ctx context.Context, id [sha256.Size]byte, deadline time.Time) (g *judgment, first bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if d, ok := j.running[id]; ok {
-		return d, false
+	g, ok := j.running[id]
+	if !ok {
+		g = &judgment{id: id, begun: make(chan struct{}), done: make(chan struct{})}
+		g.ctx, g.abandon = context.WithCancel(context.WithoutCancel(ctx))
+		if j.running == nil {
+			j.running = map[[sha256.Size]byte]*judgment{}
+		}
+		j.running[id] = g
 	}
-	if j.running == nil {
-		j.running = map[[sha256.Size]byte]*jointDecision{}
+	g.waiting++
+	if deadline.After(g.deadline) {
+		g.deadline = deadline
 	}
-	d = &jointDecision{done: make(chan struct{}), decision: internalError()} // in case of a panic
-	j.running[id] = d
-	return d, true
+	return g, !ok
 }
 
-func (j *joint) leave(id [sha256.Size]byte, d *jointDecision) {
+// leave says that a request doesn't wait any more.
+func (j *joint) leave(g *judgment) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	delete(j.running, id)
-	close(d.done)
+	if g.waiting--; g.waiting == 0 && !g.asked {
+		g.abandon()
+		j.remove(g) // the next one must not join it
+	}
+}
+
+// begin reports whether somebody still waits, so that the judges should be asked.
+func (j *joint) begin(g *judgment) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if g.waiting == 0 {
+		return false
+	}
+	g.asked = true
+	close(g.begun)
+	return true
+}
+
+func (j *joint) until(g *judgment) time.Time {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return g.deadline
+}
+
+func (j *joint) finish(g *judgment) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.remove(g)
+	g.abandon()
+	close(g.done)
+}
+
+func (j *joint) remove(g *judgment) {
+	if j.running[g.id] == g {
+		delete(j.running, g.id)
+	}
 }

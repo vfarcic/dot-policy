@@ -17,6 +17,7 @@ limitations under the License.
 package webhook
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"slices"
@@ -118,6 +119,17 @@ func TestDecisions(t *testing.T) {
 			}
 			return nil
 		})
+	})
+	t.Run("sent twice, and one is dropped", func(t *testing.T) {
+		ctx, drop := context.WithCancel(t.Context())
+		first := make(chan error, 1)
+		go func() { first <- user.Create(ctx, f.configMap("twice", deliberate)) }()
+		time.AfterFunc(400*time.Millisecond, drop)
+		time.Sleep(200 * time.Millisecond)
+		denied(t, "the second", user.Create(t.Context(), f.configMap("twice", deliberate)), `violates 1 rule`)
+		if err := <-first; err == nil {
+			t.Error("the first wasn't dropped")
+		}
 	})
 	t.Run("too big", func(t *testing.T) {
 		denied(t, "create", user.Create(t.Context(), f.configMap("big", strings.Repeat("some words ", 20_000))), "Make it smaller")

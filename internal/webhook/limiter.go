@@ -24,15 +24,12 @@ import (
 
 	admissionv1 "k8s.io/api/admission/v1"
 
+	"github.com/vfarcic/dot-policy/internal/judge"
 	"github.com/vfarcic/dot-policy/internal/match"
 )
 
-const (
-	// maxShares is the number of shares from which unused ones are removed.
-	maxShares = 1000
-	// remembered is how long an unanswered judgment matters: longer than any request.
-	remembered = 2 * timeout
-)
+// maxShares is the number of shares from which unused ones are removed.
+const maxShares = 1000
 
 // limiter gives everyone a share of the judges, so that nobody can keep the others'
 // manifests from being judged or run up the bill.
@@ -56,14 +53,12 @@ type share struct {
 	name   string
 	slots  chan struct{}
 	bucket bucket
-	users  int // guarded by limiter.mu
-
-	mu sync.Mutex
-	// unanswered are the slots that were taken by judgments that got no answer.
-	unanswered []interval
+	// outages is about the slots of this share.
+	outages *judge.Outages
+	// users are the requests and the judgments, which can take longer. Guarded by
+	// limiter.mu.
+	users int
 }
-
-type interval struct{ start, end time.Time }
 
 func newLimiter(users, serviceAccounts Limits) *limiter {
 	return &limiter{users: users, serviceAccounts: serviceAccounts, shares: map[string]*share{}}
@@ -100,11 +95,18 @@ func (l *limiter) join(request *admissionv1.AdmissionRequest) *share {
 		if serviceAccounts {
 			limits = l.serviceAccounts
 		}
-		s = &share{name: name, slots: make(chan struct{}, limits.Concurrency), bucket: newBucket(limits)}
+		s = &share{name: name, slots: make(chan struct{}, limits.Concurrency), bucket: newBucket(limits), outages: judge.NewOutages(limits.Concurrency)}
 		l.shares[name] = s
 	}
 	s.users++
 	return s
+}
+
+// stay is join for a judgment, which can go on without the request.
+func (l *limiter) stay(s *share) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s.users++
 }
 
 func (l *limiter) leave(s *share) {
@@ -122,69 +124,17 @@ func (l *limiter) sweep() {
 	}
 }
 
-// acquire waits until one more manifest may be judged, for a request that came in at
-// since. It gives up when ctx ends, or after patience if the judges are the reason for
-// the wait.
-func (s *share) acquire(ctx context.Context, since time.Time, patience time.Duration) bool {
-	timer := time.NewTimer(time.Until(since.Add(patience)))
-	defer timer.Stop()
-	for {
-		select {
-		case s.slots <- struct{}{}:
-			return true
-		case <-ctx.Done():
-			return false
-		case <-timer.C:
-			if s.judgesFail(since) {
-				return false
-			}
-			timer.Reset(patience / 10)
-		}
+// acquire waits until one more manifest may be judged. It gives up when ctx ends.
+func (s *share) acquire(ctx context.Context) bool {
+	select {
+	case s.slots <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 
-// release gives a slot back that was taken at start. unanswered says that a judge didn't
-// answer, for a reason that the author of the manifest can't have caused.
-func (s *share) release(start time.Time, unanswered bool) {
-	<-s.slots
-	if !unanswered {
-		return
-	}
-	now := time.Now()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	kept := s.unanswered[:0]
-	for _, i := range s.unanswered {
-		if now.Sub(i.end) < remembered {
-			kept = append(kept, i)
-		}
-	}
-	// Those that failed at once kept nobody waiting.
-	if s.unanswered = kept; now.Sub(start) >= remembered/1000 {
-		s.unanswered = append(s.unanswered, interval{start, now})
-	}
-}
-
-// judgesFail reports whether a request waits since then because the judges don't answer:
-// at least half of the time of the share's slots went to judgments without an answer. If
-// not, somebody sends more than their share.
-//
-// This is about one share only, and it only matters for requests that couldn't be judged
-// in time. Nobody can keep others' manifests from being judged with it, or use it more
-// than somebody whose manifests get no answer from the judges anyway.
-func (s *share) judgesFail(since time.Time) bool {
-	now := time.Now()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var lost time.Duration
-	for _, i := range s.unanswered {
-		if i.start.Before(since) {
-			i.start = since
-		}
-		lost += max(0, i.end.Sub(i.start))
-	}
-	return lost > 0 && lost >= time.Duration(cap(s.slots))*now.Sub(since)/2
-}
+func (s *share) release() { <-s.slots }
 
 // bucket limits the judgments per second. Unlike rate.Limiter it takes back what wasn't
 // used: an outage must not use up anybody's share.
@@ -205,9 +155,9 @@ func (b *bucket) refill() {
 	b.at = now
 }
 
-// take waits for a token. It returns false, at once, if there won't be one before ctx
-// ends.
-func (b *bucket) take(ctx context.Context) bool {
+// take waits for a token. It returns false if ctx ends, or at once if there won't be a
+// token before the time that until returns.
+func (b *bucket) take(ctx context.Context, until func() time.Time) bool {
 	for {
 		b.mu.Lock()
 		b.refill()
@@ -218,7 +168,7 @@ func (b *bucket) take(ctx context.Context) bool {
 		}
 		wait := time.Duration((1-b.tokens)/b.limits.Rate*float64(time.Second)) + time.Millisecond
 		b.mu.Unlock()
-		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < wait || wait < 0 {
+		if time.Until(until()) < wait || wait < 0 {
 			return false
 		}
 		select {

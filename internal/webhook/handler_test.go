@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -93,7 +94,12 @@ func hang(limit time.Duration) scorer {
 // handlerWith returns a handler without an API server.
 func handlerWith(t *testing.T, judges scorer, limits Limits, objects ...client.Object) *admissionHandler {
 	t.Helper()
-	engine, err := judge.New(judge.Config{DecisionModel: judges, LLM: judges, MaxConcurrent: 64})
+	return handlerFor(t, judge.Config{DecisionModel: judges, LLM: judges, MaxConcurrent: 64}, limits, objects...)
+}
+
+func handlerFor(t *testing.T, config judge.Config, limits Limits, objects ...client.Object) *admissionHandler {
+	t.Helper()
+	engine, err := judge.New(config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,6 +385,27 @@ func TestBothEntries(t *testing.T) {
 	expectDenial(t, "the next one", send(t, h, call{object: configMapJSON(`"a":"b"`)}.request()), http.StatusTooManyRequests, "Try again")
 }
 
+// TestManyFinalizers has an update that repeats a finalizer very often. Others wait for the
+// memory that it holds.
+func TestManyFinalizers(t *testing.T) {
+	h := handlerWith(t, complyAfter(0), Limits{4, 10, 100}, rule("r", nil, ""))
+	object := func(repeated int) string {
+		var b strings.Builder
+		for i := range 8000 {
+			fmt.Fprintf(&b, `"x/%d",`, i)
+		}
+		b.WriteString(strings.Repeat(`"x/7999",`, repeated))
+		return `{"kind":"ConfigMap","apiVersion":"v1","metadata":{"name":"x","deletionTimestamp":"2026-01-01T00:00:00Z","finalizers":[` +
+			b.String() + `"y"]}}`
+	}
+	r := call{operation: string(updateOperation), old: object(0), object: object(180_000)}.request()
+	started := time.Now()
+	expectDenial(t, "repeated", send(t, h, r), http.StatusForbidden, "too big to judge")
+	if took := time.Since(started); took > 2*time.Second { // it was four
+		t.Errorf("it takes %s", took)
+	}
+}
+
 // allocated returns the memory that a request takes, including what is garbage soon.
 func allocated(use func()) int64 {
 	var before, after runtime.MemStats
@@ -402,6 +429,16 @@ func TestMemory(t *testing.T) {
 		}
 		return b.String()
 	}
+	measure := func(name string, size int, c call) {
+		t.Helper()
+		r := c.request()
+		want := workBytes(r.ContentLength)
+		got := allocated(func() { send(t, h, r) })
+		t.Logf("%s, %d KiB: takes %d KiB, reserves %d KiB", name, size>>10, got>>10, want>>10)
+		if got > want {
+			t.Error("that is too little")
+		}
+	}
 	for _, size := range []int{1 << 10, 10 << 10, 60 << 10, 120 << 10, 255 << 10, 3 << 20} {
 		for name, data := range map[string]string{
 			"small keys":   repeat(`"k%d":""`, size),
@@ -411,52 +448,104 @@ func TestMemory(t *testing.T) {
 			"one string":   `"a":"` + strings.Repeat("x", size) + `"`,
 			"secrets":      repeat(`"password%d":"x"`, size),
 		} {
-			r := call{object: configMapJSON(data)}.request()
-			want := workBytes(r.ContentLength)
-			if got := allocated(func() { send(t, h, r) }); got > want {
-				t.Errorf("%s, %d KiB: takes %d KiB, reserves %d KiB", name, size>>10, got>>10, want>>10)
-			} else {
-				t.Logf("%s, %d KiB: takes %d KiB, reserves %d KiB", name, size>>10, got>>10, want>>10)
-			}
+			measure(name, size, call{object: configMapJSON(data)})
 		}
+		// Of both objects, as much as the API server accepts.
+		for name, format := range map[string]string{
+			"finalizers": `{"kind":"X","apiVersion":"v1","metadata":{"deletionTimestamp":"x","finalizers":["a"%s]}}`,
+			"fields":     `{"kind":"X","apiVersion":"v1"%s}`,
+			"metadata":   `{"kind":"X","apiVersion":"v1","metadata":{"name":"x"%s}}`,
+		} {
+			item := `,"%d":0`
+			if name == "finalizers" {
+				item = `,"%d"`
+			}
+			old := fmt.Sprintf(format, strings.ReplaceAll(repeat(item, size), ",,", ","))
+			measure(name, size, call{operation: string(updateOperation), old: old, object: strings.Replace(old, `"1"`, `"2"`, 1)})
+		}
+	}
+}
+
+// waitFor waits until so many wait for the pool.
+func (p *pool) waitFor(claims int) {
+	for {
+		p.mu.Lock()
+		waiting := p.waiting.Len()
+		p.mu.Unlock()
+		if waiting == claims {
+			return
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
 func TestPool(t *testing.T) {
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
-	p := newPool(10, 6)
-	jane := p.acquire(t.Context(), "jane", 100) // all of a share
-	if jane == nil || p.acquire(ended, "jane", 1) != nil {
+	p := newPool(100, 50)
+	// tryFor fails if the claim has to wait.
+	tryFor := func(user string, bytes int64) func() {
+		t.Helper()
+		if release := p.acquire(ended, user, bytes); release != nil {
+			return release
+		}
+		t.Fatalf("%s has to wait for %d", user, bytes)
+		return nil
+	}
+	jane := tryFor("jane", 1000) // all of a share
+	if p.acquire(ended, "jane", 1) != nil || p.waiting.Len() != 0 {
 		t.Fatal("jane has more than a share")
 	}
-	joe := p.acquire(t.Context(), "joe", 4)
-	if joe == nil {
-		t.Fatal("joe has to wait")
+	joe := tryFor("joe", 40)
+	if p.acquire(ended, "ann", 11) != nil {
+		t.Fatal("big claims use what is left for small ones")
 	}
-	if p.acquire(ended, "ann", 1) != nil || p.waiting.Len() != 0 {
-		t.Fatal("there was more than there is")
-	}
-	granted := make(chan func())
-	for _, user := range []string{"jane", "ann"} { // jane has to wait longer, but not ann
-		go func() { granted <- p.acquire(t.Context(), user, 3) }()
-	}
-	for {
-		p.mu.Lock()
+
+	granted := make(chan string, 10)
+	releases := map[string]func(){}
+	var mu sync.Mutex
+	wait := func(name, user string, bytes int64) {
 		waiting := p.waiting.Len()
-		p.mu.Unlock()
-		if waiting == 2 {
-			break
-		}
-		time.Sleep(time.Millisecond)
+		go func() {
+			release := p.acquire(t.Context(), user, bytes)
+			mu.Lock()
+			defer mu.Unlock()
+			releases[name] = release
+			granted <- name
+		}()
+		p.waitFor(waiting + 1)
 	}
+	expect := func(names ...string) {
+		t.Helper()
+		got := make([]string, 0, len(names))
+		for range names {
+			got = append(got, <-granted)
+		}
+		if slices.Sort(got); !slices.Equal(got, names) {
+			t.Errorf("%q have a turn, want %q", got, names)
+		}
+		if len(granted) > 0 {
+			t.Errorf("%s has a turn too", <-granted)
+		}
+	}
+	wait("big", "ann", 50)
+	small := []func(){tryFor("bob", 5), tryFor("bob", 5)} // they pass the big one
+	for i := range 3 {
+		wait(fmt.Sprint("bob ", i), "bob", 10)
+	}
+	wait("carl", "carl", 10) // last, but he has nothing yet
 	joe()
 	joe() // only counts once
-	ann := <-granted
+	expect("carl")
+	small[0]()
+	small[1]()
+	expect("bob 0") // no more small ones while the big one waits
 	jane()
-	(<-granted)()
-	ann()
-	if p.used != 0 || len(p.byUser) != 0 {
+	expect("big", "bob 1", "bob 2")
+	for _, release := range releases {
+		release()
+	}
+	if p.used != 0 || p.small != 0 || len(p.byUser) != 0 {
 		t.Errorf("%d is in use", p.used)
 	}
 }
@@ -535,8 +624,13 @@ func TestShares(t *testing.T) {
 	jane := l.join(request)
 	request.UserInfo.Username = "joe"
 	joe := l.join(request)
-	joe.bucket.take(t.Context())
+	joe.bucket.take(t.Context(), time.Now)
 	l.leave(joe)
+	l.stay(jane) // a judgment goes on without the request
+	l.leave(jane)
+	if l.sweep(); l.shares["user jane"] != jane {
+		t.Error("the share is removed although one of its judgments still runs")
+	}
 	l.leave(jane)
 	l.sweep()
 	if len(l.shares) != 2 || l.shares["user jane"] != nil {

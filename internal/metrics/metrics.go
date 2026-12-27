@@ -185,10 +185,13 @@ const (
 	AdmissionUnreviewable AdmissionReason = "Unreviewable"
 	// AdmissionTooBig means that the manifest is too big to judge.
 	AdmissionTooBig AdmissionReason = "ManifestTooBig"
-	// AdmissionTooMany means that somebody's share of the judges is used up.
+	// AdmissionTooMany means that somebody's share of the judges is used up, or that all
+	// users together have more to judge than the judges can do.
 	AdmissionTooMany AdmissionReason = "TooManyRequests"
 	// AdmissionTooShort means that the client's timeout was too short.
 	AdmissionTooShort AdmissionReason = "TimeoutTooShort"
+	// AdmissionCanceled means that the client didn't wait for the answer.
+	AdmissionCanceled AdmissionReason = "Canceled"
 	// AdmissionUnreadable means that the manifest couldn't be read, or that dot-policy
 	// failed while it worked on it.
 	AdmissionUnreadable AdmissionReason = "Unreadable"

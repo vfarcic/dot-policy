@@ -124,6 +124,7 @@ func (h *admissionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = connection.SetReadDeadline(started.Add(limit)) // not supported in some tests
 
 	request, err := readRequest(r.Body, r.ContentLength)
+	request.body.ended = ctx.Err
 	var d decision
 	switch {
 	case err == nil:

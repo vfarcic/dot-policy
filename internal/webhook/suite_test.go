@@ -68,6 +68,7 @@ const (
 	slow       = "slowly"
 	unanswered = "unlucky"
 	noReview   = "unreviewed"
+	deliberate = "deliberately" // a violation that takes the LLM a while
 )
 
 var (
@@ -168,7 +169,7 @@ func (j *judges) Score(ctx context.Context, r judge.ScoreRequest) (judge.ScoreRe
 	response := judge.ScoreResponse{Scores: map[string]float64{}}
 	for _, rule := range r.Rules {
 		response.Scores[rule.ID] = 0.9
-		for _, word := range []string{bad, overturned, refused, cutOff, noReview} {
+		for _, word := range []string{bad, overturned, refused, cutOff, noReview, deliberate} {
 			if strings.Contains(r.Manifest, word) {
 				response.Scores[rule.ID] = 0.1
 			}
@@ -181,6 +182,9 @@ func (j *judges) Review(_ context.Context, r judge.ReviewRequest) (judge.ReviewR
 	j.mu.Lock()
 	manifest := j.seen[len(j.seen)-1]
 	j.mu.Unlock()
+	if strings.Contains(manifest, deliberate) {
+		time.Sleep(time.Second)
+	}
 	for word, reason := range map[string]judge.Reason{
 		refused: judge.ReasonRefused, cutOff: judge.ReasonCutOff, noReview: judge.ReasonTimeout,
 	} {

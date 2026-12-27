@@ -88,8 +88,8 @@ func TestOutcomes(t *testing.T) {
 		{judge.ReasonTimeout, llm}:    outageAnswer,
 		{judge.ReasonTimeout, engine}: outageAnswer,
 		// The request that waited is gone.
-		{judge.ReasonCanceled, model}: always(metrics.AdmissionTooShort), {judge.ReasonCanceled, llm}: always(metrics.AdmissionTooShort),
-		{judge.ReasonCanceled, engine}:   always(metrics.AdmissionTooShort),
+		{judge.ReasonCanceled, model}: always(metrics.AdmissionCanceled), {judge.ReasonCanceled, llm}: always(metrics.AdmissionCanceled),
+		{judge.ReasonCanceled, engine}:   always(metrics.AdmissionCanceled),
 		{judge.ReasonUnavailable, model}: outageAnswer, {judge.ReasonUnavailable, llm}: outageAnswer, {judge.ReasonUnavailable, engine}: outageAnswer,
 		{judge.ReasonRejected, model}: outageAnswer, {judge.ReasonRejected, llm}: outageAnswer, {judge.ReasonRejected, engine}: outageAnswer,
 		{judge.ReasonRefused, model}: authors, {judge.ReasonRefused, llm}: authors, {judge.ReasonRefused, engine}: authors,
@@ -107,7 +107,7 @@ func TestOutcomes(t *testing.T) {
 	for _, reason := range []judge.Reason{judge.ReasonRefused, judge.ReasonCutOff, judge.ReasonInvalidAnswer, judge.ReasonInternal} { // they don't happen
 		failures[failure{reason, judge.ComponentSchemas}] = authors
 	}
-	failures[failure{judge.ReasonCanceled, judge.ComponentSchemas}] = always(metrics.AdmissionTooShort)
+	failures[failure{judge.ReasonCanceled, judge.ComponentSchemas}] = always(metrics.AdmissionCanceled)
 	failures[failure{judge.ReasonManifestTooBig, judge.ComponentSchemas}] = big
 	outcomes := map[judge.Outcome]answer{
 		judge.Passed: always(metrics.AdmissionComplies), judge.Overturned: always(metrics.AdmissionComplies),
@@ -132,7 +132,7 @@ func TestOutcomes(t *testing.T) {
 	codes := map[metrics.AdmissionReason]int32{
 		metrics.AdmissionViolated: http.StatusForbidden, metrics.AdmissionUnreviewable: http.StatusForbidden, metrics.AdmissionTooBig: http.StatusForbidden,
 		metrics.AdmissionTooShort: http.StatusGatewayTimeout, metrics.AdmissionTooMany: http.StatusTooManyRequests,
-		metrics.AdmissionBlocked: http.StatusServiceUnavailable,
+		metrics.AdmissionBlocked: http.StatusServiceUnavailable, metrics.AdmissionCanceled: http.StatusGatewayTimeout,
 	}
 	allowed := []metrics.AdmissionReason{metrics.AdmissionComplies, metrics.AdmissionUnjudged, metrics.AdmissionFlagged}
 	check := func(name string, v judge.Verdict, c circumstances, want answer) {
@@ -168,7 +168,7 @@ func TestOutcomes(t *testing.T) {
 		v := judge.Verdict{Outcome: judge.CouldNotJudge, Failure: judge.Failure{Component: f.component, Reason: f.reason, Message: "m"}}
 		check(name, v, circumstances{}, want)
 		// It had its full time, so neither the client's timeout nor a queue is the reason.
-		check(name+", in time", v, circumstances{shortTimeout: true, queued: true}, want)
+		check(name+", in time", v, circumstances{shortTimeout: true}, want)
 		flagged := v
 		flagged.Scored, flagged.Threshold = true, 0.5
 		wantFlagged := want
@@ -178,10 +178,38 @@ func TestOutcomes(t *testing.T) {
 		check(name+", flagged", flagged, circumstances{}, wantFlagged)
 		if f.reason == judge.ReasonTimeout {
 			v.Failure.Interrupted = true
-			check(name+", interrupted", v, circumstances{}, want)
+			// That time ran out is no evidence of an outage.
+			check(name+", interrupted", v, circumstances{}, always(metrics.AdmissionTooMany))
+			check(name+", interrupted, the judges are down", v, circumstances{judgesAreDown: true}, want)
 			check(name+", interrupted, short timeout", v, circumstances{shortTimeout: true}, always(metrics.AdmissionTooShort))
-			check(name+", interrupted, queued", v, circumstances{queued: true}, always(metrics.AdmissionTooMany))
+			check(name+", interrupted, short timeout, the judges are down", v, circumstances{shortTimeout: true, judgesAreDown: true},
+				always(metrics.AdmissionTooShort))
 		}
+	}
+}
+
+// TestEvidence: only the decision model can show that the judges are down for everybody.
+func TestEvidence(t *testing.T) {
+	for _, component := range constants(t, "Component") {
+		for _, reason := range constants(t, "Reason") {
+			for _, interrupted := range []bool{false, true} {
+				f := judge.Failure{Component: judge.Component(component), Reason: judge.Reason(reason), Interrupted: interrupted}
+				want := f.Component == judge.ComponentDecisionModel && !interrupted &&
+					(f.Reason == judge.ReasonTimeout || f.Reason == judge.ReasonUnavailable)
+				if f.ProvesOutage() != want {
+					t.Errorf("%+v: %v", f, !want)
+				}
+			}
+		}
+	}
+	if (judge.Failure{}).ProvesOutage() {
+		t.Error("nothing proves an outage")
+	}
+	// Whatever goes wrong, no verdict isn't a good one.
+	s := &submission{admissionHandler: newHandler(Limits{1, 1, 1}, Limits{1, 1, 1}, logr.Discard()), request: &incoming{},
+		rules: []*policyv1alpha1.Rule{rule("a", nil, "")}}
+	if d := s.decide(judge.Result{}, circumstances{}); d.allowed {
+		t.Errorf("without a verdict: %+v", d)
 	}
 }
 

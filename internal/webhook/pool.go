@@ -51,15 +51,25 @@ func workBytes(size int64) int64 {
 func heldBytes(size int64) int64 { return min(max(2*size, minHeld), maxHeld) }
 
 // pool is memory that requests share. Nobody gets more than their share of it, so that
-// one user can't keep the others' requests from being read.
+// one user can't keep the others' requests from being read. What becomes free goes to
+// those who use the least, and small requests don't wait for big ones.
 type pool struct {
 	size, perUser int64
 
-	mu      sync.Mutex
-	used    int64
-	byUser  map[string]int64
-	waiting *list.List // of *claim, first come, first served
+	mu     sync.Mutex
+	used   int64
+	small  int64 // the part of used that small claims have
+	byUser map[string]int64
+	// waiting has the *claims in the order in which they came.
+	waiting *list.List
 }
+
+// isSmall says which claims can pass big ones. There is always room left for one.
+func (p *pool) isSmall(c *claim) bool { return c.bytes <= p.size/10 }
+
+// smallWhileBigWait is what small claims get together while a big one waits, so that it
+// has a turn too: the biggest is half of the pool.
+func (p *pool) smallWhileBigWait() int64 { return p.size / 4 }
 
 type claim struct {
 	user    string
@@ -79,6 +89,16 @@ func (p *pool) acquire(ctx context.Context, user string, bytes int64) (release f
 	element := p.waiting.PushBack(c)
 	p.grant()
 	p.mu.Unlock()
+	release = sync.OnceFunc(func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.giveBack(c)
+	})
+	select {
+	case <-c.granted: // without looking at ctx, so that it doesn't depend on chance
+		return release
+	default:
+	}
 	select {
 	case <-c.granted:
 	case <-ctx.Done():
@@ -93,35 +113,60 @@ func (p *pool) acquire(ctx context.Context, user string, bytes int64) (release f
 		}
 		return nil
 	}
-	return sync.OnceFunc(func() {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		p.giveBack(c)
-	})
+	return release
 }
 
 func (p *pool) giveBack(c *claim) {
 	p.used -= c.bytes
+	if p.isSmall(c) {
+		p.small -= c.bytes
+	}
 	if p.byUser[c.user] -= c.bytes; p.byUser[c.user] == 0 {
 		delete(p.byUser, c.user)
 	}
 	p.grant()
 }
 
-// grant serves those who wait. Who waits for others has a turn before those who came
-// later, but who waits for their own share is passed by.
+// grant serves those who wait, until nothing fits any more.
 func (p *pool) grant() {
-	for element := p.waiting.Front(); element != nil; {
-		c, next := element.Value.(*claim), element.Next()
-		if p.byUser[c.user]+c.bytes <= p.perUser {
-			if p.used+c.bytes > p.size {
-				return
-			}
-			p.used += c.bytes
-			p.byUser[c.user] += c.bytes
-			p.waiting.Remove(element)
-			close(c.granted)
+	for {
+		var element *list.Element
+		small, big := p.next()
+		switch {
+		case small != nil && p.used+small.Value.(*claim).bytes <= p.size &&
+			(big == nil || p.small+small.Value.(*claim).bytes <= p.smallWhileBigWait()):
+			element = small
+		case big != nil && p.used+big.Value.(*claim).bytes <= p.size-p.size/10:
+			element = big
+		default:
+			return
 		}
-		element = next
+		c := p.waiting.Remove(element).(*claim)
+		p.used += c.bytes
+		p.byUser[c.user] += c.bytes
+		if p.isSmall(c) {
+			p.small += c.bytes
+		}
+		close(c.granted)
 	}
+}
+
+// next returns the small and the big claim whose turn it is: of the user who has the
+// least, and of those the one that came first. Users who have to wait for their own share
+// aren't in anybody's way.
+func (p *pool) next() (small, big *list.Element) {
+	for element := p.waiting.Front(); element != nil; element = element.Next() {
+		c := element.Value.(*claim)
+		if p.byUser[c.user]+c.bytes > p.perUser {
+			continue
+		}
+		best := &big
+		if p.isSmall(c) {
+			best = &small
+		}
+		if *best == nil || p.byUser[c.user] < p.byUser[(*best).Value.(*claim).user] {
+			*best = element
+		}
+	}
+	return small, big
 }

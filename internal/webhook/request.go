@@ -60,6 +60,9 @@ type stream struct {
 	front []byte
 	// exceeded says that there is more than allowed.
 	exceeded bool
+	// ended returns an error if there is no time left to read more. Others may wait for the
+	// memory.
+	ended func() error
 }
 
 func (s *stream) Read(p []byte) (int, error) {
@@ -73,6 +76,11 @@ func (s *stream) Read(p []byte) (int, error) {
 	if s.left <= 0 {
 		s.exceeded = true
 		return 0, errBodyTooBig
+	}
+	if s.ended != nil {
+		if err := s.ended(); err != nil {
+			return 0, err
+		}
 	}
 	n, err := s.body.Read(p[:min(int64(len(p)), s.left)])
 	s.left -= int64(n)
