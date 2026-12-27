@@ -203,6 +203,17 @@ const (
 	ReasonJudgeFailing = "JudgeFailing"
 	// ReasonLimitReached means that the limit on judgments per audit was reached.
 	ReasonLimitReached = "LimitReached"
+	// ReasonDailyLimitReached means that the limit on judgments per day was reached.
+	ReasonDailyLimitReached = "DailyLimitReached"
+	// ReasonAuditFailed means that the last audit failed. The numbers in the status are
+	// older.
+	ReasonAuditFailed = "AuditFailed"
+	// ReasonUnfinished goes with the status Unknown. It means that no audit of the
+	// current rule has finished, or that the last one never did. The numbers in the
+	// status are older.
+	ReasonUnfinished = "Unfinished"
+	// ReasonKindsNotAudited means that the rule names kinds that are never audited.
+	ReasonKindsNotAudited = "KindsNotAudited"
 	// ReasonKindsUnreadable means that audit couldn't read some of the kinds.
 	ReasonKindsUnreadable = "KindsUnreadable"
 	// ReasonNotJudged means that some resources couldn't be judged.
@@ -217,7 +228,8 @@ type RuleStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
 	// conditions has the condition Audited. It is false, with a reason, when
-	// something the rule covers wasn't judged.
+	// something the rule covers wasn't judged, and unknown when no audit has finished
+	// since the rule changed or the last one didn't finish.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -246,6 +258,11 @@ type RuleStatus struct {
 	// +optional
 	Pending *int32 `json:"pending,omitempty"`
 
+	// lastAuditStarted is when an audit last started. If it is later than
+	// lastAuditTime, that audit is still running or never finished.
+	// +optional
+	LastAuditStarted *metav1.Time `json:"lastAuditStarted,omitempty"`
+
 	// lastAuditTime is when the last audit finished.
 	// +optional
 	LastAuditTime *metav1.Time `json:"lastAuditTime,omitempty"`
@@ -255,8 +272,8 @@ type RuleStatus struct {
 	// +optional
 	LastAdmittedUnjudged *metav1.Time `json:"lastAdmittedUnjudged,omitempty"`
 
-	// unreadableKinds lists kinds the rule covers that audit couldn't read, with
-	// the reason. The list ends after 50 of them.
+	// unreadableKinds lists kinds the rule covers that audit couldn't read, or that
+	// it names although they are never audited, with the reason. The list ends after 50 of them.
 	// +optional
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=51

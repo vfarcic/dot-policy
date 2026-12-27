@@ -288,6 +288,10 @@ func (in *RuleStatus) DeepCopyInto(out *RuleStatus) {
 		*out = new(int32)
 		**out = **in
 	}
+	if in.LastAuditStarted != nil {
+		in, out := &in.LastAuditStarted, &out.LastAuditStarted
+		*out = (*in).DeepCopy()
+	}
 	if in.LastAuditTime != nil {
 		in, out := &in.LastAuditTime, &out.LastAuditTime
 		*out = (*in).DeepCopy()

@@ -236,7 +236,8 @@ spec:
               conditions:
                 description: |-
                   conditions has the condition Audited. It is false, with a reason, when
-                  something the rule covers wasn't judged.
+                  something the rule covers wasn't judged, and unknown when no audit has finished
+                  since the rule changed or the last one didn't finish.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -312,6 +313,12 @@ spec:
                   the judges. An audit follows soon.
                 format: date-time
                 type: string
+              lastAuditStarted:
+                description: |-
+                  lastAuditStarted is when an audit last started. If it is later than
+                  lastAuditTime, that audit is still running or never finished.
+                format: date-time
+                type: string
               lastAuditTime:
                 description: lastAuditTime is when the last audit finished.
                 format: date-time
@@ -335,8 +342,8 @@ spec:
                 type: integer
               unreadableKinds:
                 description: |-
-                  unreadableKinds lists kinds the rule covers that audit couldn't read, with
-                  the reason. The list ends after 50 of them.
+                  unreadableKinds lists kinds the rule covers that audit couldn't read, or that
+                  it names although they are never audited, with the reason. The list ends after 50 of them.
                 items:
                   type: string
                 maxItems: 51
