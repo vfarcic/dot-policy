@@ -1,0 +1,29 @@
+# The fake judges only look at the manifests, so the text doesn't matter.
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: audited
+spec:
+  rule: No ConfigMap may be bad.
+  match: {apiGroups: [""], resources: [configmaps]}
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: enforced
+spec:
+  rule: No ConfigMap may be bad, and this is enforced.
+  mode: Enforce
+  onJudgeFailure: Block
+  match: {apiGroups: [""], resources: [configmaps]}
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Exemption
+metadata:
+  name: exempted
+  namespace: team
+spec:
+  rules: [enforced]
+  resources:
+    - {apiGroup: "", resource: configmaps, name: exempted}
+  reason: To test exemptions.
