@@ -54,6 +54,7 @@ var (
 	errPageFull = errors.New("the page has more bytes than fit in memory")
 	errNoPages  = errors.New("the server doesn't split long lists into pages")
 	errTooLong  = errors.New("the server sent an object that is too big")
+	errNoObject = errors.New("the server sent an empty page, but says that there is more")
 	// errAnotherObject keeps an object from being taken for one that was judged.
 	errAnotherObject = errors.New("the server sent another object than the one that was asked for")
 )
@@ -272,7 +273,7 @@ func resumeToken(err error) string {
 func (l lister) one(ctx context.Context, k served.Kind, namespace, name string) (object *unstructured.Unstructured, err error) {
 	// Names of RBAC objects can have characters that mean something in a selector.
 	selector := fields.OneTermEqualSelector(metav1.ObjectNameField, name).String()
-	_, err = l.request(ctx, kindPath(k, namespace), parameters{"fieldSelector": selector}, 1, "",
+	next, err := l.request(ctx, kindPath(k, namespace), parameters{"fieldSelector": selector}, 1, "",
 		func(raw json.RawMessage) error {
 			found, err := decode(k, raw)
 			if err != nil {
@@ -289,6 +290,9 @@ func (l lister) one(ctx context.Context, k served.Kind, namespace, name string) 
 	}
 	if err != nil {
 		return nil, err
+	}
+	if object == nil && next != "" { // it may be on another page, so it isn't known to be deleted
+		return nil, errNoObject
 	}
 	return object, nil
 }

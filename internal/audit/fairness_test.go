@@ -83,6 +83,25 @@ func TestAnotherObject(t *testing.T) {
 	}
 }
 
+// TestEmptyPage checks a server that filters after it has made pages. Without the object,
+// but with more pages, nobody knows whether the object still exists.
+func TestEmptyPage(t *testing.T) {
+	for token, want := range map[string]error{"": nil, "more": errNoObject} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"metadata":{"continue":%q},"items":[]}`, token)
+		}))
+		l, err := newLister(&rest.Config{Host: server.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if object, err := l.one(t.Context(), configMapKind, "ns", "x"); object != nil || !errors.Is(err, want) {
+			t.Errorf("token %q: %v, %v", token, object, err)
+		}
+		server.Close()
+	}
+}
+
 // put creates or changes a ConfigMap.
 func (f *fixture) put(namespace, name, value string) {
 	f.Helper()
