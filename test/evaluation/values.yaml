@@ -1,0 +1,7 @@
+# For hack/evaluate-cluster.sh: every call goes through the meter, which forwards it over
+# https. In the evaluation's own cluster of one node, http to the meter never leaves it.
+judges:
+  allowHTTP: true
+  decisionModel: {url: "http://judge-meter.judges.svc:8080/jev"}
+  llm: {url: "http://judge-meter.judges.svc:8080/llm"}
+audit: {interval: 1m}

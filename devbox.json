@@ -28,7 +28,7 @@
     "scripts": {
       "build":        ["make build"],
       "test":         ["make test"],
-      "lint":         ["make check-versions check-config check-chart lint-config lint", "actionlint", "shellcheck hack/*.sh test/chart/*.sh"],
+      "lint":         ["make check-versions check-config check-chart lint-config lint", "actionlint", "shellcheck hack/*.sh test/chart/*.sh test/evaluation/testdata/*.sh"],
       "vulncheck":    ["make vulncheck"],
       "generate":     ["make manifests generate"],
       "agent":        ["claude"],

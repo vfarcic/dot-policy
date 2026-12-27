@@ -32,45 +32,16 @@ step=starting
 log() { step=$*; printf '\n=== %s\n' "$*"; }
 fail() { echo "::error::$*"; exit 1; }
 
-# show COMMAND...: for the log of a failure. Nothing here may print the data of a Secret.
-show() {
-  printf '\n--- %s\n' "$*"
-  timeout 30 "$@" 2>&1
-}
-
-show_everything() {
-  local kind pod
-  printf '\n=== State after the failure\n'
-  show kubectl get nodes,pods --all-namespaces --output wide
-  show kubectl get events --all-namespaces --sort-by .metadata.creationTimestamp
-  # One by one: a kind that isn't installed would hide the others.
-  for kind in rules exemptions policyreports validatingwebhookconfigurations; do
-    show kubectl get "$kind" --all-namespaces --output yaml
-  done
-  show kubectl --namespace "$namespace" get deployments,replicasets,services,endpointslices,networkpolicies,leases --output wide
-  show kubectl --namespace "$namespace" describe deployments,pods
-  if [[ ${scenario:-} == cert-manager ]]; then
-    show kubectl --namespace "$namespace" describe issuers,certificates,certificaterequests
-    show kubectl --namespace cert-manager logs --selector app.kubernetes.io/instance=cert-manager --tail 50 --prefix
-  fi
-  printf '\n--- entries of the Secrets, with their size\n'
-  timeout 30 kubectl --namespace "$namespace" get secrets --output json |
-    jq --compact-output '.items[] | {name: .metadata.name, entries: (.data // {} | map_values(length))}'
-  for pod in $(timeout 30 kubectl --namespace "$namespace" get pods --output name); do
-    show kubectl --namespace "$namespace" logs "$pod" --tail 300
-    show kubectl --namespace "$namespace" logs "$pod" --tail 100 --previous
-  done
-  show kubectl --namespace judges logs deployment/fake-judges --tail 50
-  printf '\n--- what the API server says about webhooks\n'
-  timeout 30 kubectl --namespace kube-system logs --selector component=kube-apiserver --tail 5000 | grep -i webhook | tail -n 50
-}
+kubectl=(kubectl)
+# shellcheck source=test/chart/debug.sh
+source test/chart/debug.sh
 
 finish() {
   local code=$?
   trap - ERR
   if ((code != 0)); then
     set +e
-    show_everything
+    show_everything "$namespace"
     # The reason is far above now.
     printf '\n=== Failed after %ss, in the step: %s\n' "$SECONDS" "$step"
   fi

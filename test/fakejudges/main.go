@@ -61,7 +61,7 @@ func handler() http.Handler {
 		for id := range request.Questions {
 			answers[id] = object{"type": "noul", "noul": score}
 		}
-		write(w, object{"answers": answers})
+		write(w, object{"answers": answers, "usage": object{"input_tokens": len(request.State) / 4}})
 	})
 	mux.HandleFunc("POST /chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -112,7 +112,7 @@ func handler() http.Handler {
 		content, _ := json.Marshal(object{"reviews": reviews}) // only strings
 		write(w, object{"choices": []object{{
 			"finish_reason": "stop", "message": object{"content": string(content)},
-		}}})
+		}}, "usage": object{"prompt_tokens": 1000, "completion_tokens": 100}})
 	})
 	return mux
 }

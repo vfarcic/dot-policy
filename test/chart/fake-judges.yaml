@@ -13,7 +13,7 @@ spec:
     matchLabels: {app: fake-judges}
   template:
     metadata:
-      labels: {app: fake-judges}
+      labels: {app: fake-judges, judges: "true"}
     spec:
       containers:
         - name: fake-judges

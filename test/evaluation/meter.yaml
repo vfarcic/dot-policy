@@ -1,0 +1,28 @@
+# The script replaces what is in capitals. A Pod that never restarts: a restart would forget
+# what was spent, and with it the limit.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: judge-meter
+  namespace: judges
+  labels: {app: judge-meter, judges: "true"}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  containers:
+    - name: judge-meter
+      image: METER_IMAGE
+      imagePullPolicy: Never
+      args: ["-jev=JEV_URL", "-llm=LLM_URL", "-max-calls=MAX_CALLS", "-max-cost=MAX_COST"]
+      readinessProbe:
+        tcpSocket: {port: 8080}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: judge-meter
+  namespace: judges
+spec:
+  selector: {app: judge-meter}
+  ports:
+    - port: 8080
