@@ -135,8 +135,12 @@ type Reason string
 const (
 	// ReasonTimeout means there was no answer in time.
 	ReasonTimeout Reason = "Timeout"
-	// ReasonUnavailable means the judge couldn't be reached or is overloaded.
+	// ReasonUnavailable means the judge couldn't be reached, is overloaded, or doesn't
+	// answer because the account has no credit.
 	ReasonUnavailable Reason = "Unavailable"
+	// ReasonRateLimited means the quota at the judge's provider is used up for the moment.
+	// Whoever sends many manifests can cause it, so it is no outage.
+	ReasonRateLimited Reason = "RateLimited"
 	// ReasonRejected means the judge didn't accept the request, because of a
 	// wrong API key or model name for example.
 	ReasonRejected Reason = "Rejected"

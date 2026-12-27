@@ -245,7 +245,7 @@ func isModel(c judge.Component) bool {
 // systemic reports whether the reason is likely to affect every manifest.
 func systemic(reason judge.Reason) bool {
 	switch reason {
-	case judge.ReasonUnavailable, judge.ReasonRejected, judge.ReasonTimeout:
+	case judge.ReasonUnavailable, judge.ReasonRateLimited, judge.ReasonRejected, judge.ReasonTimeout:
 		return true
 	}
 	return false

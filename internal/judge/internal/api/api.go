@@ -139,10 +139,19 @@ func (c *Client) Post(ctx context.Context, request, response any) error {
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-		_, err = c.try(ctx, body, response)
+		_, again := c.try(ctx, body, response)
+		if isReason(err, judge.ReasonRateLimited) && isReason(again, judge.ReasonTimeout) {
+			return err // the limit took the time, not the server
+		}
+		return again
 	case <-ctx.Done():
 	}
 	return err
+}
+
+func isReason(err error, reason judge.Reason) bool {
+	judgeError, ok := errors.AsType[*judge.Error](err)
+	return ok && judgeError.Reason == reason
 }
 
 // try sends the request once. retryAfter is 0 if there is no point in repeating it.
@@ -172,7 +181,11 @@ func (c *Client) try(ctx context.Context, body []byte, response any) (retryAfter
 		}
 	}
 	if status != http.StatusOK {
-		return retryAfter, c.statusError(status, data)
+		err := c.statusError(status, data)
+		if status == http.StatusTooManyRequests && !isReason(err, judge.ReasonRateLimited) {
+			retryAfter = 0 // waiting brings no credit
+		}
+		return retryAfter, err
 	}
 	if len(data) > maxResponse {
 		return 0, Invalid("the answer is too long")
@@ -215,6 +228,15 @@ var tooLong = []string{"max_tokens_exceeded", "context_length_exceeded", "maximu
 // Azure send them with HTTP status 400.
 var blocked = []string{"content_filter", "content_policy_violation", "invalid_prompt"}
 
+// noCredit are the codes, and the type, with which OpenAI says with HTTP status 429 that
+// the account can't pay or has reached a spending limit, see
+// https://developers.openai.com/api/docs/guides/rate-limits. That lasts until somebody
+// changes the account, so it is an outage. Jev documents no code for it.
+var noCredit = []string{
+	"insufficient_quota", "credit_balance_exhausted", "billing_not_active", "organization_spend_limit_exceeded",
+	"project_spend_limit_exceeded", "api_key_spend_limit_exceeded", "organization_usage_limit_exceeded",
+}
+
 func (c *Client) statusError(status int, body []byte) error {
 	var reply struct {
 		Error struct {
@@ -248,7 +270,10 @@ func (c *Client) statusError(status int, body []byte) error {
 		message = c.RemoveKey(message + " and code " + code)
 	}
 	reason := judge.ReasonRejected
-	if status == http.StatusTooManyRequests || status == http.StatusRequestTimeout || status >= 500 {
+	switch {
+	case status == http.StatusTooManyRequests && !slices.Contains(noCredit, code) && !slices.Contains(noCredit, kind):
+		reason = judge.ReasonRateLimited
+	case status == http.StatusTooManyRequests, status == http.StatusRequestTimeout, status >= 500:
 		reason = judge.ReasonUnavailable
 	}
 	return &judge.Error{Reason: reason, Message: message}

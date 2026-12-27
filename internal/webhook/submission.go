@@ -376,6 +376,8 @@ func (s *submission) decide(result judge.Result, c circumstances) decision {
 		return canceled()
 	case len(byKind[busy]) > 0:
 		return tooMany()
+	case len(byKind[limited]) > 0:
+		return rateLimited()
 	case len(blocked) > 0:
 		d = decision{reason: metrics.AdmissionBlocked, code: http.StatusServiceUnavailable, retryAfter: retryBlocked}
 	case len(unjudged) > 0:

@@ -31,7 +31,8 @@ import (
 //   - the request had to wait because the decision model didn't answer others. See
 //     judge.Failure.ProvesOutage for what counts.
 //
-// That time ran out is no evidence. TestOutcomes has every way in which a judgment can end,
+// That time ran out is no evidence, and neither is that a provider's quota is used up:
+// whoever sends enough manifests can cause it. TestOutcomes has every way in which a judgment can end,
 // and fails when there is a new one. TestGenerated tries sequences of requests.
 
 // verdictKind is what a verdict means for a request.
@@ -48,6 +49,8 @@ const (
 	tooLittleTime
 	// busy denies: other manifests took the time, the author's own or everybody's.
 	busy
+	// limited denies: the quota at a provider is used up, by the author or by others.
+	limited
 	// abandoned denies: nobody waits for the answer.
 	abandoned
 	// outage leaves it to the rule's onJudgeFailure.
@@ -65,7 +68,7 @@ type circumstances struct {
 // isUnanswered reports whether a judgment shouldn't count against its author's share.
 func isUnanswered(v judge.Verdict) bool {
 	kind := kindOf(v, circumstances{})
-	return kind == outage || kind == busy
+	return kind == outage || kind == busy || kind == limited
 }
 
 func kindOf(v judge.Verdict, c circumstances) verdictKind {
@@ -102,6 +105,8 @@ func kindOfFailure(f judge.Failure, c circumstances) verdictKind {
 		return busy
 	case judge.ReasonCanceled:
 		return abandoned
+	case judge.ReasonRateLimited:
+		return limited
 	case judge.ReasonUnavailable, judge.ReasonRejected, judge.ReasonRulesTooBig:
 		return outage
 	case judge.ReasonManifestTooBig:

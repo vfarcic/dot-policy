@@ -34,6 +34,8 @@ import (
 const (
 	keyEnv = "TEST_API_KEY"
 	key    = "test-key-value"
+
+	exampleURL = "https://example.com"
 )
 
 func TestNew(t *testing.T) {
@@ -45,7 +47,7 @@ func TestNew(t *testing.T) {
 			t.Errorf("the error repeats credentials: %v", err)
 		}
 	}
-	if _, err := New(Config{URL: "https://example.com", KeyEnv: keyEnv}); err == nil {
+	if _, err := New(Config{URL: exampleURL, KeyEnv: keyEnv}); err == nil {
 		t.Error("no timeout was accepted")
 	}
 	if c, err := New(Config{URL: "https://example.com/v1/", Path: "/x", KeyEnv: keyEnv, Timeout: time.Second}); err != nil || c.URL() != "https://example.com/v1/x" || c.HasKey() {
@@ -91,7 +93,9 @@ func TestRetry(t *testing.T) {
 		"the server says when": {[]int{429, 200}, "3", 0, 2, "", 3 * time.Second},
 		"another failure":      {[]int{503, 401}, "", 0, 2, judge.ReasonRejected, retryDelay},
 		"odd header":           {[]int{429, 200}, "soon", 0, 2, "", retryDelay},
-		"too late":             {[]int{429, 200}, "10", 0, 1, judge.ReasonUnavailable, 0},
+		"too late":             {[]int{429, 200}, "10", 0, 1, judge.ReasonRateLimited, 0},
+		"limited twice":        {[]int{429, 429, 200}, "", 0, 2, judge.ReasonRateLimited, retryDelay},
+		"limited, then down":   {[]int{429, 503}, "", 0, 2, judge.ReasonUnavailable, retryDelay},
 		"no time":              {[]int{503, 200}, "", 6 * time.Second, 1, judge.ReasonUnavailable, 6 * time.Second},
 		"not worth it":         {[]int{400, 200}, "", 0, 1, judge.ReasonRejected, 0},
 	}
@@ -100,7 +104,7 @@ func TestRetry(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				requests := 0
 				client, err := New(Config{
-					URL: "https://example.com", KeyEnv: keyEnv, Timeout: 10 * time.Second,
+					URL: exampleURL, KeyEnv: keyEnv, Timeout: 10 * time.Second,
 					Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 						if body, _ := io.ReadAll(r.Body); string(body) != `"sent"` {
 							t.Errorf("request %d has the body %q", requests, body)
@@ -131,6 +135,35 @@ func TestRetry(t *testing.T) {
 					t.Errorf("%d requests in %v, want %d in %v", requests, time.Since(started), tt.requests, tt.took)
 				}
 			})
+		})
+	}
+}
+
+// TestLimitThenTimeout: when a rate limit leaves too little time for the second attempt,
+// the limit is the reason. Whoever uses up the quota could otherwise cause an outage.
+func TestLimitThenTimeout(t *testing.T) {
+	for status, want := range map[int]judge.Reason{429: judge.ReasonRateLimited, 503: judge.ReasonTimeout} {
+		synctest.Test(t, func(t *testing.T) {
+			requests := 0
+			client, err := New(Config{URL: exampleURL, KeyEnv: keyEnv, Timeout: 10 * time.Second,
+				Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+					if requests++; requests > 1 {
+						<-r.Context().Done()
+						return nil, r.Context().Err()
+					}
+					recorder := httptest.NewRecorder()
+					recorder.Header().Set("Retry-After", "9")
+					recorder.WriteHeader(status)
+					return recorder.Result(), nil
+				})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var into map[string]any
+			checkReason(t, client.Post(t.Context(), "sent", &into), want)
+			if requests != 2 {
+				t.Errorf("%d requests", requests)
+			}
 		})
 	}
 }
@@ -185,7 +218,13 @@ func TestPost(t *testing.T) {
 		"policy":           {400, `{"error": {"code": "content_policy_violation"` + echo + `}}`, judge.ReasonRefused, filtered},
 		"invalid prompt":   {400, `{"error": {"code": "invalid_prompt"` + echo + `}}`, judge.ReasonRefused, filtered},
 		"filter as a type": {400, `{"error": {"type": "content_filter", "code": null` + echo + `}}`, judge.ReasonRefused, filtered},
-		"rate limit":       {429, ``, judge.ReasonUnavailable, "429"},
+		"rate limit":       {429, ``, judge.ReasonRateLimited, "429"},
+		"OpenAI's limit":   {429, `{"error": {"code": "rate_limit_exceeded", "type": "tokens"` + echo + `}}`, judge.ReasonRateLimited, "code rate_limit_exceeded"},
+		"too fast":         {429, `{"error": {"code": "slow_down", "type": "rate_limit_error"}}`, judge.ReasonRateLimited, "429"},
+		"only the message": {429, `{"error": {"message": "insufficient_quota"}}`, judge.ReasonRateLimited, "429"},
+		"no credit":        {429, `{"error": {"code": "credit_balance_exhausted"` + echo + `}}`, judge.ReasonUnavailable, "code credit_balance_exhausted"},
+		"no credit, type":  {429, `{"error": {"type": "insufficient_quota", "code": null}}`, judge.ReasonUnavailable, "429"},
+		"spending limit":   {429, `{"error": {"code": "project_spend_limit_exceeded"}}`, judge.ReasonUnavailable, "429"},
 		"overloaded":       {529, `<html>`, judge.ReasonUnavailable, "529"},
 		"redirect":         {307, ``, judge.ReasonRejected, "307"},
 		"not JSON":         {200, `sent ` + key, judge.ReasonInvalidAnswer, "JSON"},
@@ -207,7 +246,7 @@ func TestPost(t *testing.T) {
 				_, _ = w.Write([]byte(tt.body))
 			})
 			want := 1
-			if tt.want == judge.ReasonUnavailable {
+			if tt.want == judge.ReasonRateLimited || tt.want == judge.ReasonUnavailable && tt.status != http.StatusTooManyRequests {
 				want = 2 // see TestRetry
 			}
 			if requests != want {

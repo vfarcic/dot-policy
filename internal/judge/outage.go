@@ -31,7 +31,8 @@ const (
 // ProvesOutage reports whether the failure shows that the judges are down for everybody.
 // Only the decision model can show it, because no manifest influences how long it takes.
 // A manifest can make the LLM think until it runs out of time. A judge that was
-// interrupted, because others used up the time, shows nothing either.
+// interrupted, because others used up the time, shows nothing either, and a rate limit only
+// shows that somebody sent a lot.
 func (f Failure) ProvesOutage() bool {
 	return f.Component == ComponentDecisionModel && !f.Interrupted && (f.Reason == ReasonTimeout || f.Reason == ReasonUnavailable)
 }

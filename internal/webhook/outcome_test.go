@@ -77,6 +77,7 @@ func TestOutcomes(t *testing.T) {
 		outageAnswer = answer{metrics.AdmissionUnjudged, metrics.AdmissionBlocked}
 		authors      = always(metrics.AdmissionUnreviewable)
 		big          = always(metrics.AdmissionTooBig)
+		again        = always(metrics.AdmissionRateLimited)
 	)
 	type failure struct {
 		reason    judge.Reason
@@ -91,6 +92,8 @@ func TestOutcomes(t *testing.T) {
 		{judge.ReasonCanceled, model}: always(metrics.AdmissionCanceled), {judge.ReasonCanceled, llm}: always(metrics.AdmissionCanceled),
 		{judge.ReasonCanceled, engine}:   always(metrics.AdmissionCanceled),
 		{judge.ReasonUnavailable, model}: outageAnswer, {judge.ReasonUnavailable, llm}: outageAnswer, {judge.ReasonUnavailable, engine}: outageAnswer,
+		// Whoever sends enough can use up the quota.
+		{judge.ReasonRateLimited, model}: again, {judge.ReasonRateLimited, llm}: again, {judge.ReasonRateLimited, engine}: again,
 		{judge.ReasonRejected, model}: outageAnswer, {judge.ReasonRejected, llm}: outageAnswer, {judge.ReasonRejected, engine}: outageAnswer,
 		{judge.ReasonRefused, model}: authors, {judge.ReasonRefused, llm}: authors, {judge.ReasonRefused, engine}: authors,
 		{judge.ReasonCutOff, model}: authors, {judge.ReasonCutOff, llm}: authors, {judge.ReasonCutOff, engine}: authors,
@@ -109,6 +112,7 @@ func TestOutcomes(t *testing.T) {
 	}
 	failures[failure{judge.ReasonCanceled, judge.ComponentSchemas}] = always(metrics.AdmissionCanceled)
 	failures[failure{judge.ReasonManifestTooBig, judge.ComponentSchemas}] = big
+	failures[failure{judge.ReasonRateLimited, judge.ComponentSchemas}] = again
 	outcomes := map[judge.Outcome]answer{
 		judge.Passed: always(metrics.AdmissionComplies), judge.Overturned: always(metrics.AdmissionComplies),
 		judge.Violated: always(metrics.AdmissionViolated), judge.ManifestTooBig: big, judge.RulesTooBig: outageAnswer,
@@ -132,7 +136,8 @@ func TestOutcomes(t *testing.T) {
 	codes := map[metrics.AdmissionReason]int32{
 		metrics.AdmissionViolated: http.StatusForbidden, metrics.AdmissionUnreviewable: http.StatusForbidden, metrics.AdmissionTooBig: http.StatusForbidden,
 		metrics.AdmissionTooShort: http.StatusGatewayTimeout, metrics.AdmissionTooMany: http.StatusTooManyRequests,
-		metrics.AdmissionBlocked: http.StatusServiceUnavailable, metrics.AdmissionCanceled: http.StatusGatewayTimeout,
+		metrics.AdmissionRateLimited: http.StatusTooManyRequests,
+		metrics.AdmissionBlocked:     http.StatusServiceUnavailable, metrics.AdmissionCanceled: http.StatusGatewayTimeout,
 	}
 	allowed := []metrics.AdmissionReason{metrics.AdmissionComplies, metrics.AdmissionUnjudged, metrics.AdmissionFlagged}
 	check := func(name string, v judge.Verdict, c circumstances, want answer) {

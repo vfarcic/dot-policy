@@ -188,6 +188,8 @@ const (
 	// AdmissionTooMany means that somebody's share of the judges is used up, or that all
 	// users together have more to judge than the judges can do.
 	AdmissionTooMany AdmissionReason = "TooManyRequests"
+	// AdmissionRateLimited means that the quota at a judge's provider is used up.
+	AdmissionRateLimited AdmissionReason = "JudgeRateLimited"
 	// AdmissionTooShort means that the client's timeout was too short.
 	AdmissionTooShort AdmissionReason = "TimeoutTooShort"
 	// AdmissionCanceled means that the client didn't wait for the answer.

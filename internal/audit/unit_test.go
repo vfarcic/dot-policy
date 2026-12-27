@@ -387,6 +387,7 @@ func TestRetryDelay(t *testing.T) {
 		{judge.ReasonRefused, 3, 4 * time.Minute},
 		{judge.ReasonRefused, 1000, maxRetryDelay},
 		{judge.ReasonUnavailable, 1000, 30 * time.Minute},
+		{judge.ReasonRateLimited, 1000, 30 * time.Minute},
 	} {
 		if got := retryDelay(string(test.reason), test.attempts, time.Hour); got != test.want {
 			t.Errorf("%s after %d attempts: %s, want %s", test.reason, test.attempts, got, test.want)

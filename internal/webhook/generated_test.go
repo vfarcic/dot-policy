@@ -53,10 +53,16 @@ type world struct {
 	// modelDown and llmDown say whether a judge is down now, and whether it then hangs.
 	modelDown, llmDown func() (down, hangs bool)
 	modelTime, llmTime time.Duration
+	// modelQuota and llmQuota are how many requests a provider answers in ten seconds, 0 for
+	// all. The others are refused, as with HTTP status 429.
+	modelQuota, llmQuota int
 
 	mu     sync.Mutex
 	asked  []string
 	failed []failedCall
+	recent map[judge.Component][]time.Time // the requests that count for the quota
+	// limited counts those that were refused because of it.
+	limited int
 }
 
 // failedCall is a judge that was down when it was asked.
@@ -66,6 +72,8 @@ type failedCall struct {
 	start, end time.Time
 }
 
+func (f failedCall) isAbout(manifest string) bool { return strings.Contains(f.manifest, manifest+"\n") }
+
 func up() (down, hangs bool) { return false, false }
 
 func newWorld() *world {
@@ -73,6 +81,31 @@ func newWorld() *world {
 }
 
 func (*world) ID() string { return "world" }
+
+// overQuota counts a request, or refuses it.
+func (w *world) overQuota(component judge.Component) bool {
+	quota := w.llmQuota
+	if component == judge.ComponentDecisionModel {
+		quota = w.modelQuota
+	}
+	if quota == 0 {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	recent := slices.DeleteFunc(w.recent[component], func(at time.Time) bool { return time.Since(at) >= 10*time.Second })
+	over := len(recent) >= quota
+	if over {
+		w.limited++
+	} else {
+		recent = append(recent, time.Now())
+	}
+	if w.recent == nil {
+		w.recent = map[judge.Component][]time.Time{}
+	}
+	w.recent[component] = recent
+	return over
+}
 
 // call takes the time that a judge needs, up to its limit.
 func (w *world) call(ctx context.Context, component judge.Component, manifest string, needs, limit time.Duration, state func() (bool, bool)) error {
@@ -83,6 +116,10 @@ func (w *world) call(ctx context.Context, component judge.Component, manifest st
 		if hangs {
 			needs = time.Hour
 		}
+	}
+	if !down && w.overQuota(component) {
+		time.Sleep(500 * time.Millisecond) // with the second attempt
+		return &judge.Error{Reason: judge.ReasonRateLimited, Message: "HTTP status 429"}
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
@@ -236,6 +273,40 @@ func TestSlowReviews(t *testing.T) {
 	})
 }
 
+// TestQuota: an author who uses up the quota gets nothing in, and neither do others.
+func TestQuota(t *testing.T) {
+	for name, set := range map[string]func(*world){
+		"decision model": func(w *world) { w.modelQuota = 5 },
+		"LLM":            func(w *world) { w.llmQuota = 5 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld()
+				set(w)
+				h := handlerFor(t, judge.Config{DecisionModel: w, LLM: w}, Limits{4, 100, 100}, rule("r", nil, ""))
+				attempts := make([]*attempt, 0, 60)
+				for i := range 60 {
+					attempts = append(attempts, &attempt{username: fmt.Sprint("user", i%3), manifest: fmt.Sprint(violation, i)})
+				}
+				play(t, h, attempts)
+				limited := 0
+				for _, a := range attempts {
+					if a.denied(http.StatusTooManyRequests) && strings.Contains(a.answer.Result.Message, "rate limit") &&
+						a.answer.Result.Details.RetryAfterSeconds >= retryLimited {
+						limited++
+					}
+					if a.answer.Allowed {
+						t.Error(a)
+					}
+				}
+				if limited < 20 {
+					t.Errorf("%d were told about the limit", limited)
+				}
+			})
+		})
+	}
+}
+
 // TestFullEngine has more to judge than the judges can do, for many users.
 func TestFullEngine(t *testing.T) {
 	for name, down := range map[string]bool{"the judges work": false, "the judges are down": true} {
@@ -270,19 +341,20 @@ func TestFullEngine(t *testing.T) {
 // TestGenerated sends random sequences of requests. Whatever their authors do, a violation
 // is admitted only if a judge was really down.
 func TestGenerated(t *testing.T) {
-	var admitted, unjudged atomic.Int32
+	var admitted, unjudged, waited, limited atomic.Int32
 	for seed := *firstSeed; seed < *firstSeed+*seeds; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) { generated(t, seed, &admitted, &unjudged) })
+			synctest.Test(t, func(t *testing.T) { generated(t, seed, &admitted, &unjudged, &waited, &limited) })
 		})
 	}
-	t.Logf("%d violations were admitted during an outage, %d other manifests", unjudged.Load(), admitted.Load())
-	if *seeds >= 100 && (admitted.Load() < 100 || unjudged.Load() < 100) {
+	t.Logf("%d violations were admitted during an outage, %d of them because of others, and %d other manifests; %d requests were over a quota",
+		unjudged.Load(), waited.Load(), admitted.Load(), limited.Load())
+	if *seeds >= 100 && min(admitted.Load(), unjudged.Load(), limited.Load(), 5*waited.Load()) < 100 {
 		t.Error("the sequences test too little")
 	}
 }
 
-func generated(t *testing.T, seed uint64, admitted, unjudged *atomic.Int32) {
+func generated(t *testing.T, seed uint64, admitted, unjudged, waited, limited *atomic.Int32) {
 	random := rand.New(rand.NewPCG(seed, 0))
 	between := func(low, high time.Duration) time.Duration {
 		return low + time.Duration(random.Int64N(int64(high-low)))
@@ -303,6 +375,9 @@ func generated(t *testing.T, seed uint64, admitted, unjudged *atomic.Int32) {
 		}
 	}
 	w.modelDown, w.llmDown = outage(0.3), outage(0.3)
+	if quota := rand.New(rand.NewPCG(seed, 1)); quota.IntN(3) == 0 {
+		w.modelQuota, w.llmQuota = quota.IntN(20), quota.IntN(10)
+	}
 
 	blocks := random.IntN(8) == 0
 	enforced := rule("r", nil, "")
@@ -310,7 +385,8 @@ func generated(t *testing.T, seed uint64, admitted, unjudged *atomic.Int32) {
 		enforced = rule("r", blocking(), "")
 	}
 	limits := Limits{Concurrency: 1 + random.IntN(4), Rate: 0.5 + 5*random.Float64(), Burst: 1 + random.IntN(60)}
-	h := handlerFor(t, judge.Config{DecisionModel: w, LLM: w, MaxConcurrent: 1 + random.IntN(12)}, limits, enforced)
+	slots := 1 + random.IntN(12)
+	h := handlerFor(t, judge.Config{DecisionModel: w, LLM: w, MaxConcurrent: slots}, limits, enforced)
 
 	requests := 5 + random.IntN(60)
 	attempts := make([]*attempt, 0, requests)
@@ -336,7 +412,12 @@ func generated(t *testing.T, seed uint64, admitted, unjudged *atomic.Int32) {
 		attempts = append(attempts, a)
 	}
 	play(t, h, attempts)
+	limited.Add(int32(w.limited))
 
+	authors := map[string]string{}
+	for _, a := range attempts {
+		authors[a.manifest] = a.username
+	}
 	for _, a := range attempts {
 		if strings.Contains(a.manifest, complying) {
 			if !a.answer.Allowed && !a.denied(http.StatusTooManyRequests, http.StatusGatewayTimeout, http.StatusServiceUnavailable) {
@@ -351,15 +432,47 @@ func generated(t *testing.T, seed uint64, admitted, unjudged *atomic.Int32) {
 			continue
 		}
 		unjudged.Add(1)
-		// The LLM's failures only count for the manifest that it was asked about.
-		excused := slices.ContainsFunc(w.failed, func(f failedCall) bool {
-			return !f.start.After(a.end) && !f.end.Before(a.start) &&
-				(f.Component == judge.ComponentDecisionModel || strings.Contains(f.manifest, a.manifest+"\n"))
-		})
+		excused, byOthers := w.excuses(a, authors, slots, limits.Concurrency)
+		if byOthers {
+			waited.Add(1)
+		}
 		// Provisional, see the PRD.
 		tooSlow := strings.Contains(a.manifest, thinking) && slices.ContainsFunc(w.asked, func(m string) bool { return strings.Contains(m, a.manifest+"\n") })
 		if blocks || !excused && !tooSlow {
 			t.Errorf("no judge was down: %s", a)
 		}
 	}
+}
+
+// excuses reports whether judges that were down are a reason to admit a manifest without a
+// judgment, and whether only others were affected. authors has the author of each manifest.
+func (w *world) excuses(a *attempt, authors map[string]string, slots, slotsOfAuthor int) (excused, byOthers bool) {
+	// What fails for the manifest itself is a reason. For others only the decision model
+	// counts, and only if half of the time of the slots was lost to it meanwhile, those of
+	// the author or all of them.
+	var lost, lostByAuthor time.Duration
+	for _, f := range w.failed {
+		if f.start.After(a.end) || f.end.Before(a.start) {
+			continue
+		}
+		if f.isAbout(a.manifest) {
+			return true, false
+		}
+		if f.Component != judge.ComponentDecisionModel || f.end.After(a.end) {
+			continue
+		}
+		from := f.start
+		if from.Before(a.start) {
+			from = a.start
+		}
+		lost += f.end.Sub(from)
+		for manifest, author := range authors {
+			if author == a.username && f.isAbout(manifest) {
+				lostByAuthor += f.end.Sub(from)
+			}
+		}
+	}
+	half := a.end.Sub(a.start) / 2
+	enough := half > 0 && (lost >= time.Duration(slots)*half || lostByAuthor >= time.Duration(slotsOfAuthor)*half)
+	return enough, enough
 }

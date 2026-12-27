@@ -47,6 +47,7 @@ const (
 const (
 	retryShort   = 2
 	retryQueued  = 3
+	retryLimited = 5
 	retrySpread  = 5 // is added at random, so that not all come back at once
 	retryBlocked = 5
 )
@@ -88,6 +89,15 @@ func tooMany() decision {
 		reason: metrics.AdmissionTooMany, code: http.StatusTooManyRequests, retryAfter: retryQueued + rand.Int32N(retrySpread),
 		message: "dot-policy hasn't judged it: too many manifests, yours or those of others, are waiting for the judges. " +
 			"Nothing is wrong with this one. Try again in a moment.",
+	}
+}
+
+// rateLimited doesn't say that nothing is wrong: the decision model may have flagged it.
+func rateLimited() decision {
+	return decision{
+		reason: metrics.AdmissionRateLimited, code: http.StatusTooManyRequests, retryAfter: retryLimited + rand.Int32N(retrySpread),
+		message: "dot-policy hasn't judged it: the models that judge manifests have reached their rate limit. " +
+			"Try again in a minute. If it happens often, ask those who maintain dot-policy for a higher limit.",
 	}
 }
 
