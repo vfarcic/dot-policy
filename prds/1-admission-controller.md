@@ -269,6 +269,9 @@ For the Helm chart milestone. **These are provisional choices by the orchestrato
 - **A ValidatingAdmissionPolicy lets dot-policy's webhook configuration point only at its own Service.** It limits what is written, not who writes: a list of users would have to know Helm, Argo CD, cert-manager and administrators. It ignores deletions, so it can't lock anybody out.
 - **The version is counted up from the latest published chart.** `feat` raises the minor version, a breaking change the major one, or the minor one before 1.0.0. 1.0.0 is a decision: the `version` in `Chart.yaml` is the lowest one that is published next. To change it: `bump` in `hack/release.sh`.
 - **The chart is pushed after the image,** so it marks a release as complete. A run that failed in between can be repeated. If another merge comes first, that one takes the next version and the image stays without a chart.
+- **Somebody confirms the first release by hand.** ghcr.io gives the same answer for a package that doesn't exist and one that can't be read. Counting that as "nothing published" could overwrite versions, so it stops the publishing.
+- **The publishing job doesn't use devbox,** because devbox's installers aren't pinned. It installs only Helm, by checksum. The price: Renovate can't update that one.
+- **Only the subjects of commits decide the version.** `BREAKING CHANGE:` in the text doesn't count, because it can be a quote from a dependency's release notes.
 - **All checks run again on `main` before publishing,** because two pull requests can break each other. govulncheck isn't among them: a vulnerability published overnight must not stop fixes.
 - **The chart is `ghcr.io/vfarcic/charts/dot-policy`,** because under the image's name both would have the same tag.
 - **Image and chart get GitHub's signed provenance attestations.** That needs no keys, only two more permissions for the publishing job (`id-token`, `attestations`).
@@ -352,6 +355,9 @@ A simulation on 2026-12-26: 6 plain-English rules, 115 manifests valid against r
 | Jev or the LLM unavailable | Admit by default, visibly; blocking is opt-in per rule. See [When a judge can't answer](#when-a-judge-cant-answer) |
 | Manifests contain secrets outside `Secret` objects | Rule scope limits what is sent, best-effort redaction, self-hosted models |
 | GitOps tools apply related objects in one sync | Rejections must read well in Argo CD and Flux sync status |
+| Renovate merges updates by itself, and every merge that changes the image or the chart is published. A malicious or broken update of what only `publish.yml` uses (login, Buildx, BuildKit, attest) isn't noticed by any check on the PR; a malicious Go module or base image gets into the image | To be decided by the user. Recommended: no automatic merge for what only `publish.yml` uses, and a waiting period (`minimumReleaseAge`) of some days for everything else |
+| Anyone who can push to `main` can publish: the branch isn't protected | To be decided by the user. Recommended: a ruleset that requires pull requests and their checks |
+| With `serviceMonitor.enabled`, Prometheus sends its token without checking the certificate of the metrics, which the manager makes at every start | Off by default. Possible later: with cert-manager, a certificate that Prometheus can check |
 | Not a compliance guarantee | Document it as a guardrail; exact rules where they're possible |
 
 ## Milestones

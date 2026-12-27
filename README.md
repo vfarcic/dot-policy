@@ -29,10 +29,14 @@ In development: a [CLI tests rules](#testing-rules), [audit mode](#audit) report
 
 You need Kubernetes 1.30 or newer, Helm, and API keys for [Jev](https://typesafe.ai) and OpenAI (or [other models](#how-manifests-are-judged)).
 
+**Manifests leave your cluster:** those that your rules cover are sent to these providers, without the secrets that dot-policy recognizes. Read [What is sent to the judges](#what-is-sent-to-the-judges) before you write a rule.
+
+Put the keys into a file, so that they don't end up in your shell's history, and delete it afterwards. `judges.env` has two lines, `TYPESAFE_API_KEY=...` and `OPENAI_API_KEY=...`:
+
 ```sh
 kubectl create namespace dot-policy-system
 kubectl -n dot-policy-system create secret generic dot-policy-judges \
-  --from-literal=TYPESAFE_API_KEY=... --from-literal=OPENAI_API_KEY=...
+  --from-env-file=judges.env
 helm install dot-policy oci://ghcr.io/vfarcic/charts/dot-policy \
   --namespace dot-policy-system --set policyReports.installCRDs=true
 ```
@@ -44,7 +48,14 @@ helm install dot-policy oci://ghcr.io/vfarcic/charts/dot-policy \
 
 Then write a [rule](#rules) in mode `Audit`, look at [what it reports](#results), and only then set `mode: Enforce`.
 
-To check where the image or the chart was built, use `gh attestation verify oci://ghcr.io/vfarcic/charts/dot-policy:<version> --repo vfarcic/dot-policy`, or `oci://ghcr.io/vfarcic/dot-policy:<version>` for the image.
+To check that the chart was published by this repository's workflow from `main`:
+
+```sh
+gh attestation verify oci://ghcr.io/vfarcic/charts/dot-policy:<version> --repo vfarcic/dot-policy \
+  --signer-workflow vfarcic/dot-policy/.github/workflows/publish.yml --source-ref refs/heads/main
+```
+
+For the image, use `oci://ghcr.io/vfarcic/dot-policy:<version>`. Without the last two options, any workflow on any branch would do.
 
 ### Chart values
 
@@ -75,7 +86,10 @@ All values, with comments, are in [`values.yaml`](charts/dot-policy/values.yaml)
 - the policy reports and their CRDs. `kubectl delete policyreports --all-namespaces --field-selector metadata.name=dot-policy` deletes the first report of every namespace; big ones have [more](#results)
 - the Secret with your API keys, and the namespace
 
-If you install it again into another namespace, or after `kubectl apply -k config/default`, add `--take-ownership`, because Helm otherwise refuses to use objects that exist.
+Helm refuses to use objects that exist and belong to something else:
+
+- If you install it again into another namespace or with another release name, add `--take-ownership`.
+- If you installed it with `kubectl apply -k config/default`, run `helm install` for the same namespace with `--take-ownership --force-conflicts` (Helm 4). Rules, certificate, and audit's key and count are kept.
 
 ### Argo CD and Flux
 
@@ -363,7 +377,7 @@ Get limits that are hard to use up for one user. These are estimates for the wor
 - **A [rate limit](#rate-limits-of-the-providers) is different:** while it is reached, these exceptions don't hold. What an enforced rule covers and has to be judged is rejected with "try again", whatever the rule's `onJudgeFailure`. That includes nodes, and Pods that Kubernetes creates for an owner that the rule doesn't cover. It normally ends within minutes. If it doesn't, set `mode: Audit` in the rules that cover them, or delete the webhook configuration as shown below.
 - `Block` can't be combined with the API group `*`, so nobody blocks a kind without naming its group.
 - No rule covers dot-policy's namespace, its own CRDs or the rules themselves.
-- Deleting dot-policy's namespace also deletes the webhook configuration, unless [Argo CD](#argo-cd-and-flux) manages it. Uninstalling the chart deletes it too.
+- Deleting dot-policy's namespace also deletes the webhook configuration, unless [Argo CD](#argo-cd-and-flux) manages it. The manager assumes that if the configuration has Argo CD's annotation or the label `app.kubernetes.io/instance`. If you set that label yourself, for example with Kustomize, delete the configuration together with the namespace. Uninstalling the chart deletes it too.
 
 **What `Block` needs.** While no replica of dot-policy answers, everything that rules with `Block` cover is rejected, except for the list above. The chart runs two replicas, on different nodes if possible, with a PodDisruptionBudget. Before you use `Block`, make that certain and keep other Pods from taking their place. (`config/` runs one replica and has none of this.)
 
@@ -748,9 +762,11 @@ The latest results are in [research/2026-12-judge-engine](research/2026-12-judge
 
 A merge to `main` publishes the image and the chart with one version if something in either changed, after all checks have passed again. Documentation, tests and the command-line tools don't count. `hack/release.sh` decides it from what is in the registry:
 
-- Every release is at least a patch version, whatever the commits say, so that updates of dependencies are published. `feat:` raises the minor version, and `!` or `BREAKING CHANGE:` the major one, or the minor one before 1.0.0. Only commits that changed the image or the chart count.
+- Every release is at least a patch version, whatever the commits say, so that updates of dependencies are published. `feat:` raises the minor version, and `!` after the type the major one, or the minor one before 1.0.0. Only the subjects of commits that changed the image or the chart count, not `BREAKING CHANGE:` in the text, which can be a quote from a dependency's release notes.
 - To jump ahead, for example to 1.0.0, set `version` in `charts/dot-policy/Chart.yaml`. Otherwise leave it alone.
-- Published versions are never overwritten. A failed run can be repeated: it goes on with the image it has already published, unless a later merge was released since.
+- Published versions are never overwritten: `hack/release.sh` checks it again right before each push, and a registry that can't be read stops the run. A failed run can be repeated: it goes on with the image it has already published, unless a later merge was released since.
+- **The first release has to be confirmed,** because ghcr.io doesn't say whether a package is missing or can't be read. Until then every run on `main` fails in "Decide what to publish". Run it once by hand: `gh workflow run publish.yml --ref main -f first_release=true`. If that run fails after the image, repeat it.
+- **Then make both packages public,** `dot-policy` and `charts/dot-policy`, in their settings on GitHub. New packages are private: nobody else can install them, and CI skips the upgrade test with a warning.
 - Releases have no Git tags. The chart says which commit it is from: `helm show chart oci://ghcr.io/vfarcic/charts/dot-policy | grep revision`.
 - Images are for amd64 and arm64. Image and chart have a signed provenance attestation.
 
@@ -762,6 +778,7 @@ Renovate doesn't track these pinned versions, so check them for updates by hand:
 
 - `KUSTOMIZE_VERSION`, `CONTROLLER_TOOLS_VERSION` (controller-gen) and `GOVULNCHECK_VERSION` in `Makefile`
 - the logcheck plugin (`sigs.k8s.io/logtools`) in `.custom-gcl.yml`
+- Helm for the publishing job, with its checksum, in `hack/install-helm.sh`
 - the Kyverno CLI and its nixpkgs revision in `kyverno/flake.nix`
 
 `internal/kinds/builtin.txt` lists the kinds Kubernetes serves. The tests fail when a new Kubernetes minor changes them: run `make kinds` and commit the result. They also fail when it adds or removes a controller: update the list in `internal/match/kubernetes.go`.
