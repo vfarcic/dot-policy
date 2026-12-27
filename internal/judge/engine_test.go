@@ -570,30 +570,28 @@ func TestManifestsThatFit(t *testing.T) {
 	}
 }
 
-// TestWaitingWithoutSchema: schemas can take megabytes, so manifests that wait to be prepared
-// don't hold them.
+// TestWaitingWithoutSchema: schemas can take megabytes, so only a few manifests have one, and
+// those that wait don't.
 func TestWaitingWithoutSchema(t *testing.T) {
+	const slots, waiting = 4, 5
 	var mu sync.Mutex
 	var given []weak.Pointer[apiextensionsv1.JSONSchemaProps]
 	lookups := map[string]int{}
-	busy, proceed := make(chan struct{}), make(chan struct{})
+	busy, proceed := make(chan struct{}, slots+waiting), make(chan struct{})
 	engine := newEngine(t, scores(map[string]float64{"a": 1}), reviews(), func(c *judge.Config) {
 		c.Schemas = schemaFunc(func(kind schema.GroupVersionKind) (*apiextensionsv1.JSONSchemaProps, error) {
 			mu.Lock()
 			lookups[kind.Kind]++
 			again := lookups[kind.Kind] > 1
 			mu.Unlock()
-			if strings.HasPrefix(kind.Kind, "Busy") {
-				if again { // it has a slot now
-					busy <- struct{}{}
-					<-proceed
-				}
-				return nil, nil
+			if again { // it has a slot now
+				busy <- struct{}{}
+				<-proceed
 			}
 			s := &apiextensionsv1.JSONSchemaProps{Description: kind.Kind}
 			mu.Lock()
+			defer mu.Unlock()
 			given = append(given, weak.Make(s))
-			mu.Unlock()
 			return s, nil
 		})
 	})
@@ -605,7 +603,7 @@ func TestWaitingWithoutSchema(t *testing.T) {
 			}
 		})
 	}
-	for i := range runtime.GOMAXPROCS(0) {
+	for i := range slots {
 		start(fmt.Sprint("Busy", i))
 		select {
 		case <-busy:
@@ -613,7 +611,6 @@ func TestWaitingWithoutSchema(t *testing.T) {
 			t.Fatal("schemas are read before there is a slot, and kept")
 		}
 	}
-	const waiting = 5
 	for i := range waiting {
 		start(fmt.Sprint("Big", i))
 	}
@@ -621,7 +618,7 @@ func TestWaitingWithoutSchema(t *testing.T) {
 	for deadline := time.Now().Add(5 * time.Second); held > 0 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		runtime.GC()
 		mu.Lock()
-		held = waiting - len(given)
+		held = slots + waiting - len(given)
 		for _, s := range given {
 			if s.Value() != nil {
 				held++
@@ -631,6 +628,9 @@ func TestWaitingWithoutSchema(t *testing.T) {
 	}
 	if held > 0 {
 		t.Errorf("%d manifests that wait hold a schema", held)
+	}
+	if len(busy) > 0 {
+		t.Errorf("%d more manifests than there are slots can have a schema", len(busy))
 	}
 	close(proceed)
 	wg.Wait()
@@ -655,6 +655,41 @@ func TestSlowSchemasDontBlockOthers(t *testing.T) {
 			})
 		}
 		synctest.Wait()
+		started := time.Now()
+		if v := mustJudge(t, engine, configMap, rules("a")).Verdicts[0]; v.Outcome != judge.Passed || time.Since(started) != 0 {
+			t.Errorf("got %+v after %v", v, time.Since(started))
+		}
+		wg.Wait()
+	})
+}
+
+// TestSchemasReadAgain: when the cache has lost a schema, reading it again keeps only custom
+// kinds waiting, however many there are.
+func TestSchemasReadAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var reads atomic.Int32
+		engine := newEngine(t, scores(map[string]float64{"a": 1}), reviews(), func(c *judge.Config) {
+			c.Schemas = schemaFunc(func(kind schema.GroupVersionKind) (*apiextensionsv1.JSONSchemaProps, error) {
+				if kind.Kind != "Slow" {
+					return nil, nil
+				}
+				time.Sleep(time.Second)
+				reads.Add(1)
+				return &apiextensionsv1.JSONSchemaProps{}, nil
+			})
+		})
+		var wg sync.WaitGroup
+		slow := 3 * max(4, runtime.GOMAXPROCS(0))
+		for i := range slow {
+			wg.Go(func() {
+				mustJudge(t, engine, fmt.Sprintf(`{apiVersion: x/v1, kind: Slow, metadata: {name: a%d}}`, i), rules("a"))
+			})
+		}
+		time.Sleep(1500 * time.Millisecond)
+		synctest.Wait()
+		if n := int(reads.Load()); n != slow {
+			t.Errorf("%d reads, want every schema once and some being read again", n)
+		}
 		started := time.Now()
 		if v := mustJudge(t, engine, configMap, rules("a")).Verdicts[0]; v.Outcome != judge.Passed || time.Since(started) != 0 {
 			t.Errorf("got %+v after %v", v, time.Since(started))

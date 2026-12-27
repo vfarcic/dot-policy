@@ -55,6 +55,9 @@ const (
 
 	maxExplanation = 1000 // characters
 
+	// maxWithSchema is how many manifests can have their CRD's schema at the same time.
+	maxWithSchema = 4
+
 	// noExplanation is for a violation that the LLM confirmed without saying why. It
 	// still counts: the manifest can ask for an empty explanation.
 	noExplanation = "The model found a violation, but gave no explanation."
@@ -116,6 +119,8 @@ type Engine struct {
 	// preparing limits how many manifests are redacted at the same time, which
 	// takes CPU and memory but no judge.
 	preparing chan struct{}
+	// withSchema limits how many of them have a schema, which can take megabytes, or read it.
+	withSchema chan struct{}
 	// outages is about the slots of MaxConcurrent.
 	outages *Outages
 	// hashKey makes cache keys useless for guessing what a manifest contained.
@@ -143,11 +148,12 @@ func New(config Config) (*Engine, error) {
 		return nil, errors.New("limits must be positive")
 	}
 	e := &Engine{
-		config:    config,
-		cache:     newCache(max(config.CacheSize, 0), config.CacheBytes, config.MaxConcurrent),
-		preparing: make(chan struct{}, runtime.GOMAXPROCS(0)),
-		outages:   NewOutages(config.MaxConcurrent),
-		hashKey:   make([]byte, sha256.Size),
+		config:     config,
+		cache:      newCache(max(config.CacheSize, 0), config.CacheBytes, config.MaxConcurrent),
+		preparing:  make(chan struct{}, runtime.GOMAXPROCS(0)),
+		withSchema: make(chan struct{}, maxWithSchema),
+		outages:    NewOutages(config.MaxConcurrent),
+		hashKey:    make([]byte, sha256.Size),
 	}
 	for _, path := range config.RedactPaths {
 		parsed, err := redact.ParsePath(path)
@@ -403,19 +409,24 @@ func waitFailure(err error, message string) Failure {
 func (e *Engine) prepare(ctx context.Context, object map[string]any, rules []orderedRule) (judgment, []Verdict) {
 	j := judgment{resource: resourceOf(object), rules: rules}
 	const interrupted = "there was no time left to prepare the manifest"
-	// The slots are for work that takes CPU. A lookup can wait for the API server, so
-	// it doesn't hold one. The schema isn't kept while waiting for a slot, because it can take
-	// megabytes: the source has it in its cache, or else reads it again.
-	_, schemaErr := e.schema(ctx, object)
+	// The slots of preparing are for work that takes CPU. A lookup can wait for the API server,
+	// so it never holds one: kinds without a CRD would wait too. A schema isn't kept while
+	// waiting for a slot of withSchema. The source then has it in its cache, or reads it again.
+	schema, schemaErr := e.schema(ctx, object)
+	if schema != nil {
+		select {
+		case e.withSchema <- struct{}{}:
+			defer func() { <-e.withSchema }()
+		case <-ctx.Done():
+			return j, e.failAll(j, waitFailure(ctx.Err(), interrupted))
+		}
+		schema, schemaErr = e.schema(ctx, object)
+	}
 	select {
 	case e.preparing <- struct{}{}:
 		defer func() { <-e.preparing }()
 	case <-ctx.Done():
 		return j, e.failAll(j, waitFailure(ctx.Err(), interrupted))
-	}
-	var schema *apiextensionsv1.JSONSchemaProps
-	if schemaErr == nil {
-		schema, schemaErr = e.schema(ctx, object)
 	}
 
 	// Before anything whose cost depends on what is in the manifest.
