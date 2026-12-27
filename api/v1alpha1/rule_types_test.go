@@ -36,6 +36,7 @@ import (
 
 	"github.com/vfarcic/dot-policy/api/v1alpha1"
 	rulematch "github.com/vfarcic/dot-policy/internal/match"
+	"github.com/vfarcic/dot-policy/internal/rulefile"
 )
 
 var (
@@ -89,7 +90,36 @@ func create(t *testing.T, spec string) (*unstructured.Unstructured, error) {
 	if err := yaml.Unmarshal([]byte(manifest), &obj.Object); err != nil {
 		t.Fatal(err)
 	}
-	return obj, k8s.Create(t.Context(), obj)
+	offline := obj.DeepCopy()
+	offline.SetName("test")
+	err := k8s.Create(t.Context(), obj)
+	compareOffline(t, offline.Object, obj, err)
+	return obj, err
+}
+
+// compareOffline checks that rulefile, which validates rules without a cluster,
+// agrees with the API server: on validity, on the reason, and on the defaults.
+func compareOffline(t *testing.T, offline map[string]any, created *unstructured.Unstructured, createErr error) {
+	t.Helper()
+	rule, err := rulefile.Validate(t.Context(), offline)
+	if (err == nil) != (createErr == nil) {
+		t.Errorf("rulefile says %v, the API server %v", err, createErr)
+		return
+	}
+	if err != nil {
+		// The API server may add that it skipped some checks.
+		if !strings.Contains(createErr.Error(), strings.TrimSuffix(err.Error(), "]")) {
+			t.Errorf("rulefile says %v, the API server %v", err, createErr)
+		}
+		return
+	}
+	var want v1alpha1.Rule
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(created.Object, &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(rule.Spec, want.Spec) {
+		t.Errorf("rulefile sets %+v, the API server %+v", rule.Spec, want.Spec)
+	}
 }
 
 func TestDefaults(t *testing.T) {

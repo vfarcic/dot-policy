@@ -24,6 +24,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/yaml"
+
+	"github.com/vfarcic/dot-policy/internal/kinds"
 )
 
 const group = "example.com"
@@ -91,6 +93,46 @@ func TestReadFiles(t *testing.T) {
 	}
 	if _, err := ReadFiles(filepath.Join(t.TempDir(), "missing")); err == nil {
 		t.Error("a missing directory was accepted")
+	}
+}
+
+func TestKind(t *testing.T) {
+	const cache = "Cache"
+	const more = `
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+spec:
+  group: example.com
+  scope: Namespaced
+  names: {kind: Cache, plural: caches}
+  versions:
+  - {name: v1, served: true, subresources: {status: {}}, schema: {openAPIV3Schema: {type: object}}}
+  - {name: v2, served: true, schema: {openAPIV3Schema: {type: object}}}
+  - {name: v0, served: false, schema: {openAPIV3Schema: {type: object}}}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+spec: {group: example.com, scope: Cluster, names: {kind: Zone, plural: zones}, versions: [{name: v1, served: true}]}
+`
+	files, err := read(t, definition+more)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for gvk, want := range map[schema.GroupVersionKind]kinds.Kind{
+		{Group: group, Version: "v1", Kind: cache}:  {Resource: "caches", Namespaced: true, HasStatus: true},
+		{Group: group, Version: "v2", Kind: cache}:  {Resource: "caches", Namespaced: true},
+		{Group: group, Version: "v1", Kind: "Zone"}: {Resource: "zones"},
+	} {
+		if got, ok := files.Kind(gvk); !ok || got != want {
+			t.Errorf("%s = %+v, %v", gvk, got, ok)
+		}
+	}
+	if got, ok := files.Kind(schema.GroupVersionKind{Group: group, Version: "v0", Kind: cache}); ok {
+		t.Errorf("a version that isn't served = %+v", got)
+	}
+	if _, err := read(t, definition+"\n---\n{kind: Pod}"); err == nil {
+		t.Error("another kind after a CRD was accepted")
 	}
 }
 
