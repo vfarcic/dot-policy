@@ -49,6 +49,7 @@ import (
 	"github.com/vfarcic/dot-policy/internal/crd"
 	"github.com/vfarcic/dot-policy/internal/judge"
 	"github.com/vfarcic/dot-policy/internal/match"
+	"github.com/vfarcic/dot-policy/internal/served"
 )
 
 var (
@@ -92,6 +93,8 @@ func runTests(m *testing.M) (code int) {
 	}
 	return m.Run()
 }
+
+const configMapResource = "configmaps"
 
 // bad in a manifest makes it violate every rule.
 const bad = "violating"
@@ -574,7 +577,7 @@ func TestMissingReportCRDs(t *testing.T) {
 	waitForReports := func(want bool) {
 		t.Helper()
 		for range 100 {
-			kinds, err := discoverKinds(f.auditor.discovery)
+			kinds, err := served.Discover(f.auditor.discovery)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -703,19 +706,21 @@ func TestRoleCoversBuiltInKinds(t *testing.T) {
 		}
 		for _, group := range rule.APIGroups {
 			for _, resource := range rule.Resources {
-				allowed[resource+"."+group] = slices.Contains(rule.Verbs, "list")
+				if slices.Contains(rule.Verbs, "list") && len(rule.ResourceNames) == 0 {
+					allowed[resource+"."+group] = true
+				}
 			}
 		}
 	}
-	kinds, err := discoverKinds(discovery.NewDiscoveryClientForConfigOrDie(config))
+	kinds, err := served.Discover(discovery.NewDiscoveryClientForConfigOrDie(config))
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := &Auditor{}
 	everything := &policyv1alpha1.Rule{Spec: policyv1alpha1.RuleSpec{Match: policyv1alpha1.RuleMatch{APIGroups: []string{"*"}}}}
-	for _, k := range kinds.kinds {
-		if a.coversKind(everything, k) && k.resource.Group != "example.com" && !allowed[k.resource.Resource+"."+k.resource.Group] {
-			t.Errorf("audit may not list %s", k.resource)
+	for _, k := range kinds.Kinds {
+		if a.coversKind(everything, k) && k.Resource.Group != "example.com" && !allowed[k.Resource.Resource+"."+k.Resource.Group] {
+			t.Errorf("audit may not list %s", k.Resource)
 		}
 	}
 }
@@ -755,6 +760,97 @@ func TestOwners(t *testing.T) {
 		if _, got := results[key]; got != want {
 			t.Errorf("%s is reported: %v, want %v", key, got, want)
 		}
+	}
+}
+
+func TestExemptions(t *testing.T) {
+	f := newFixture(t)
+	f.rule("r", "configmaps")
+	f.rule("other", "configmaps")
+	f.configMap("exempted", bad)
+	f.configMap("bad", bad)
+	f.runAsking(2, "without exemptions")
+
+	exemption := &policyv1alpha1.Exemption{Name: "e", Namespace: f.namespace, Spec: policyv1alpha1.ExemptionSpec{
+		Rules: []string{"r"}, Resources: []policyv1alpha1.ExemptedResource{{Resource: configMapResource, Name: "exempted"}},
+		Reason: "Until the migration ends.", ExpiresAt: new(metav1.NewTime(time.Now().Add(10 * time.Minute))),
+	}}
+	f.create(exemption)
+	elsewhere := exemption.DeepCopy()
+	elsewhere.ObjectMeta = metav1.ObjectMeta{Name: "elsewhere", Namespace: "default"}
+	elsewhere.Spec.Resources[0].Name = "bad"
+	f.create(elsewhere)
+
+	if next := f.run(); next > 10*time.Minute+time.Second || next < 9*time.Minute {
+		t.Errorf("the next audit is in %s, but the exemption expires before", next)
+	}
+	status := f.expect("r", 2, 1, 0, 0, policyv1alpha1.ReasonComplete)
+	if *status.Exempted != 1 || !strings.Contains(status.Conditions[0].Message, "1 exempted") {
+		t.Errorf("status = %+v", status)
+	}
+	results := f.results(f.namespace)
+	skipped := results["exempted r"]
+	if skipped.Result != resultSkip || skipped.Message != "Exempted: Until the migration ends." ||
+		skipped.Properties[propertyExemption] != "e" || skipped.Properties[propertyExpires] == "" {
+		t.Errorf("exempted: %+v", skipped)
+	}
+	for _, key := range []string{"exempted other", "bad r", "bad other"} {
+		if results[key].Result != resultFail {
+			t.Errorf("%s: %+v", key, results[key])
+		}
+	}
+	f.runAsking(0, "nothing changed")
+	if again := f.results(f.namespace)["exempted r"]; again.Timestamp != skipped.Timestamp {
+		t.Errorf("the time changed from %v to %v", skipped.Timestamp, again.Timestamp)
+	}
+
+	f.offset += 11 * time.Minute
+	f.runAsking(0, "after it expired") // the verdict is still in the cache
+	f.expect("r", 2, 2, 0, 0, policyv1alpha1.ReasonComplete)
+	if results := f.results(f.namespace); results["exempted r"].Result != resultFail {
+		t.Errorf("after it expired: %+v", results["exempted r"])
+	}
+}
+
+func TestOnlyExempted(t *testing.T) {
+	f := newFixture(t)
+	f.rule("r", "configmaps")
+	cm := f.configMap("exempted", bad)
+	f.create(&policyv1alpha1.Exemption{Name: "e", Namespace: f.namespace, Spec: policyv1alpha1.ExemptionSpec{
+		Rules: []string{"r"}, Resources: []policyv1alpha1.ExemptedResource{{Resource: configMapResource, Name: "exempted"}}, Reason: "r",
+	}})
+	f.runAsking(0, "everything is exempted")
+	if results := f.results(f.namespace); len(results) != 1 || results["exempted r"].Result != resultSkip {
+		t.Errorf("results = %+v", results)
+	}
+	if err := k8s.Delete(t.Context(), cm); err != nil {
+		t.Fatal(err)
+	}
+	f.run()
+	if results := f.results(f.namespace); len(results) != 0 {
+		t.Errorf("after it was deleted: %+v", results)
+	}
+}
+
+// TestFollowUp checks that what the webhook writes survives an audit, and that audit
+// notices it.
+func TestFollowUp(t *testing.T) {
+	f := newFixture(t)
+	rule := f.rule("r", "configmaps")
+	before := rule.DeepCopy()
+	rule.Status.LastAdmittedUnjudged = new(metav1.NewTime(time.Now().Truncate(time.Second)))
+	if !admittedUnjudged(before, rule) || admittedUnjudged(rule, rule.DeepCopy()) {
+		t.Error("the change isn't noticed, or something else is")
+	}
+	if err := k8s.Status().Patch(t.Context(), rule, client.MergeFrom(before)); err != nil {
+		t.Fatal(err)
+	}
+	f.run()
+	if status := f.status("r"); status.LastAdmittedUnjudged == nil || status.LastAuditTime == nil {
+		t.Errorf("status = %+v", status)
+	}
+	if wait := f.auditor.followUp(); wait != followUpTime {
+		t.Errorf("the audit follows after %s", wait)
 	}
 }
 

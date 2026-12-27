@@ -1,0 +1,141 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: exemptions.policy.devopstoolkit.ai
+spec:
+  group: policy.devopstoolkit.ai
+  names:
+    kind: Exemption
+    listKind: ExemptionList
+    plural: exemptions
+    singular: exemption
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.rules
+      name: Rules
+      type: string
+    - jsonPath: .spec.resources[*].name
+      name: Resources
+      type: string
+    - jsonPath: .spec.expiresAt
+      name: Expires
+      type: string
+    - jsonPath: .spec.reason
+      name: Reason
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Exemption keeps rules from being applied to specific resources in its own
+          namespace, at admission and in audits.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec says which rules don't apply to which resources, and
+              why
+            properties:
+              expiresAt:
+                description: |-
+                  expiresAt is when the exemption ends, as in "2027-03-31T00:00:00Z". Without it
+                  the exemption is valid until it is deleted.
+                format: date-time
+                type: string
+              reason:
+                description: |-
+                  reason says why, for those who review exemptions. It is shown in policy
+                  reports.
+                maxLength: 1000
+                minLength: 1
+                pattern: \S
+                type: string
+              resources:
+                description: |-
+                  resources lists the exempted resources one by one. They are always in the
+                  exemption's own namespace, so cluster-scoped resources can't be exempted. What
+                  their controllers create, such as the Pods of a Deployment, isn't exempted,
+                  except from rules that cover both: those judge only the owner.
+                items:
+                  description: ExemptedResource names one resource in the exemption's
+                    namespace.
+                  properties:
+                    apiGroup:
+                      description: |-
+                        apiGroup is the exact API group, such as "apps". The core group is the empty
+                        string (""), which has to be written.
+                      maxLength: 253
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
+                      type: string
+                    name:
+                      description: name is the exact name of the resource. There are
+                        no wildcards.
+                      maxLength: 253
+                      minLength: 1
+                      pattern: ^[^*\s/]+$
+                      type: string
+                    resource:
+                      description: resource is the lowercase plural name, such as
+                        "deployments".
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                  required:
+                  - apiGroup
+                  - name
+                  - resource
+                  type: object
+                maxItems: 100
+                minItems: 1
+                type: array
+                x-kubernetes-list-map-keys:
+                - apiGroup
+                - resource
+                - name
+                x-kubernetes-list-type: map
+              rules:
+                description: rules lists the names of the rules that don't apply.
+                  There are no wildcards.
+                items:
+                  maxLength: 253
+                  minLength: 1
+                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                  type: string
+                maxItems: 50
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: set
+            required:
+            - reason
+            - resources
+            - rules
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

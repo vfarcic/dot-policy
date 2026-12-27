@@ -58,9 +58,12 @@ func (r *run) report(ctx context.Context) error {
 			Covered:            new(r.covered[rule.Name]),
 			Violations:         new(violations[rule.Name]),
 			NotJudged:          new(notJudged[rule.Name]),
+			Exempted:           new(r.exempted[rule.Name]),
 			Pending:            new(r.pending[rule.Name]),
 			LastAuditTime:      new(metav1.NewTime(r.now())),
 			UnreadableKinds:    r.unreadableKinds(rule),
+			// The webhook writes it.
+			LastAdmittedUnjudged: rule.Status.LastAdmittedUnjudged,
 		}
 		reason, message := r.outcome(status)
 		errs = append(errs, r.writeStatus(ctx, rule, status, reason, message))
@@ -71,11 +74,11 @@ func (r *run) report(ctx context.Context) error {
 func (r *run) unreadableKinds(rule *policyv1alpha1.Rule) []string {
 	var list []string
 	for resource, reason := range r.unreadable {
-		if k, ok := r.kinds.find(resource); ok && r.coversKind(rule, k) {
+		if k, ok := r.kinds.Find(resource); ok && r.coversKind(rule, k) {
 			list = append(list, resource.String()+": "+reason)
 		}
 	}
-	for group := range r.kinds.failed {
+	for group := range r.kinds.Failed {
 		if r.coversGroup(rule, group) {
 			list = append(list, "*."+group+": the API group couldn't be discovered")
 		}
@@ -95,6 +98,9 @@ func (r *run) outcome(status policyv1alpha1.RuleStatus) (reason, message string)
 	}
 	if *status.Pending > 0 {
 		message += fmt.Sprintf(", %d still have to be judged", *status.Pending)
+	}
+	if *status.Exempted > 0 {
+		message += fmt.Sprintf(", %d exempted", *status.Exempted)
 	}
 	message += "."
 	incomplete := *status.NotJudged > 0 || *status.Pending > 0

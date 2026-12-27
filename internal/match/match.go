@@ -21,7 +21,10 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	policyv1alpha1 "github.com/vfarcic/dot-policy/api/v1alpha1"
+	"github.com/vfarcic/dot-policy/internal/kinds"
 )
 
 const wildcard = "*"
@@ -45,11 +48,11 @@ type Resource struct {
 // DefaultExcludedNamespaces returns the system namespaces no rule covers unless
 // the user changes the list. ownNamespace is the one dot-policy runs in.
 func DefaultExcludedNamespaces(ownNamespace string) []string {
-	namespaces := []string{"kube-system", "kube-public", "kube-node-lease"}
+	excluded := []string{systemNamespace, "kube-public", "kube-node-lease"}
 	if ownNamespace != "" {
-		namespaces = append(namespaces, ownNamespace)
+		excluded = append(excluded, ownNamespace)
 	}
-	return namespaces
+	return excluded
 }
 
 // Covers reports whether a rule with the given match applies to the resource.
@@ -77,44 +80,69 @@ func Covers(m policyv1alpha1.RuleMatch, r Resource, excludedNamespaces []string)
 		!slices.ContainsFunc(m.Namespaces.Exclude, excluded)
 }
 
-// neverCovered holds the exclusions no rule can override. The CEL validation on
-// RuleMatch rejects rules that select nothing else; change them together.
-func neverCovered(r Resource) bool {
-	if r.Subresource != "" && !carriesPod(r) {
-		return true
-	}
-	switch r.Group {
-	case "authentication.k8s.io", "authorization.k8s.io":
-		// Queries, not stored objects. A TokenReview holds a live bearer token.
-		return true
-	case policyv1alpha1.SchemeGroupVersion.Group:
-		// A badly worded rule could otherwise reject the edit that fixes it.
-		return true
-	case "wgpolicyk8s.io", "openreports.io":
-		// Policy reports: audit would otherwise judge its own output.
-		return true
-	case "":
-		return r.Resource == "secrets" || r.Resource == "events"
-	case "events.k8s.io":
-		return r.Resource == "events"
-	case "coordination.k8s.io":
-		return r.Resource == "leases"
-	}
-	return false
+// Never lists what no rule can cover. The resource "*" stands for the whole group. The
+// CEL validation on RuleMatch rejects rules that select nothing else; change them
+// together.
+var Never = []schema.GroupResource{
+	// Queries, not stored objects. A TokenReview holds a live bearer token.
+	{Group: "authentication.k8s.io", Resource: wildcard},
+	{Group: "authorization.k8s.io", Resource: wildcard},
+	// A badly worded rule could otherwise reject the edit that fixes it.
+	{Group: policyv1alpha1.SchemeGroupVersion.Group, Resource: wildcard},
+	// Policy reports: audit would otherwise judge its own output.
+	{Group: "wgpolicyk8s.io", Resource: wildcard},
+	{Group: "openreports.io", Resource: wildcard},
+	{Resource: "secrets"},
+	{Resource: "events"},
+	{Group: "events.k8s.io", Resource: "events"},
+	{Group: "coordination.k8s.io", Resource: "leases"},
 }
 
-// carriesPod reports whether the subresource's requests contain the whole Pod, so
-// that rules on pods apply to them. Otherwise `kubectl debug`, for example, could
-// add a container no rule sees.
+func neverCovered(r Resource) bool {
+	if r.Subresource != "" && !carriesObject(r) {
+		return true
+	}
+	return slices.ContainsFunc(Never, func(n schema.GroupResource) bool {
+		return n.Group == r.Group && (n.Resource == wildcard || n.Resource == r.Resource)
+	})
+}
+
+// StatusSubresource is the subresource that Kubernetes' controllers write.
+const StatusSubresource = "status"
+
+// Subresources are those other than status whose requests carry the whole object and
+// can change what a rule may be about, so that the rules on the resource apply to
+// them. Otherwise `kubectl debug`, for example, could add a container no rule sees.
 //
-// Most other subresources, such as scale or exec, don't carry the manifest. status
-// and namespaces/finalize do, and for some built-in kinds such requests can also
-// change labels or annotations, which no rule sees. The PRD keeps open whether the
-// webhook should judge those (prds/1-admission-controller.md, "What counts as a
-// change").
-func carriesPod(r Resource) bool {
-	return r.Group == "" && r.Resource == "pods" &&
-		(r.Subresource == "ephemeralcontainers" || r.Subresource == "resize")
+// Most other subresources, such as scale or exec, don't carry the object.
+var Subresources = map[schema.GroupResource][]string{
+	{Resource: pods}:       {"ephemeralcontainers", "resize"},
+	{Resource: namespaces}: {"finalize"},
+	{Group: certificatesGroup, Resource: "certificatesigningrequests"}: {"approval"},
+}
+
+// StatusCarriesObject reports whether requests to status can also change metadata,
+// as they can for most kinds built into Kubernetes. For custom resources the API
+// server drops such changes.
+func StatusCarriesObject(group string) bool { return kinds.IsBuiltInGroup(group) }
+
+func carriesObject(r Resource) bool {
+	return r.Subresource == StatusSubresource && StatusCarriesObject(r.Group) ||
+		slices.Contains(Subresources[schema.GroupResource{Group: r.Group, Resource: r.Resource}], r.Subresource)
+}
+
+// ExpandGroups returns those of the groups that a rule's patterns select, without the
+// ones no rule can cover, sorted.
+func ExpandGroups(patterns, groups []string) []string {
+	var expanded []string
+	for _, group := range groups {
+		never := slices.Contains(Never, schema.GroupResource{Group: group, Resource: wildcard})
+		if !never && slices.ContainsFunc(patterns, func(pattern string) bool { return groupMatches(pattern, group) }) {
+			expanded = append(expanded, group)
+		}
+	}
+	slices.Sort(expanded)
+	return slices.Compact(expanded)
 }
 
 func groupMatches(pattern, group string) bool {

@@ -1,0 +1,140 @@
+/*
+Copyright The dot-policy Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package match
+
+import (
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	policyv1alpha1 "github.com/vfarcic/dot-policy/api/v1alpha1"
+)
+
+const deployments = "deployments"
+
+func TestExemption(t *testing.T) {
+	now := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
+	at := func(offset time.Duration) *metav1.Time { return new(metav1.NewTime(now.Add(offset))) }
+	exemption := func(name string, expires *metav1.Time) policyv1alpha1.Exemption {
+		return policyv1alpha1.Exemption{Name: name, Namespace: prodNS, Spec: policyv1alpha1.ExemptionSpec{
+			Rules: []string{"r"}, ExpiresAt: expires,
+			Resources: []policyv1alpha1.ExemptedResource{{APIGroup: appsGroup, Resource: deployments, Name: "x"}},
+		}}
+	}
+	deleted := exemption("deleted", nil)
+	deleted.DeletionTimestamp = at(0)
+	deployment := Resource{Group: appsGroup, Resource: deployments, Namespaced: true, Namespace: prodNS}
+	with := func(change func(*Resource)) Resource {
+		r := deployment
+		change(&r)
+		return r
+	}
+	tests := map[string]struct {
+		exemptions []policyv1alpha1.Exemption
+		rule, name string
+		resource   Resource
+		want       string
+	}{
+		"valid":             {[]policyv1alpha1.Exemption{exemption("e", nil)}, "r", "x", deployment, "e"},
+		"another rule":      {[]policyv1alpha1.Exemption{exemption("e", nil)}, "s", "x", deployment, ""},
+		"another name":      {[]policyv1alpha1.Exemption{exemption("e", nil)}, "r", "y", deployment, ""},
+		"no name":           {[]policyv1alpha1.Exemption{exemption("e", nil)}, "r", "", deployment, ""},
+		"another namespace": {[]policyv1alpha1.Exemption{exemption("e", nil)}, "r", "x", with(func(r *Resource) { r.Namespace = "other" }), ""},
+		"another group":     {[]policyv1alpha1.Exemption{exemption("e", nil)}, "r", "x", with(func(r *Resource) { r.Group = "" }), ""},
+		"cluster-scoped":    {[]policyv1alpha1.Exemption{exemption("e", nil)}, "r", "x", with(func(r *Resource) { r.Namespaced = false }), ""},
+		"not expired":       {[]policyv1alpha1.Exemption{exemption("e", at(1))}, "r", "x", deployment, "e"},
+		"expires now":       {[]policyv1alpha1.Exemption{exemption("e", at(0))}, "r", "x", deployment, ""},
+		"being deleted":     {[]policyv1alpha1.Exemption{deleted}, "r", "x", deployment, ""},
+		"the last one ends": {[]policyv1alpha1.Exemption{exemption("a", at(1)), exemption("b", at(3)), exemption("c", at(2))}, "r", "x", deployment, "b"},
+		"one has no end":    {[]policyv1alpha1.Exemption{exemption("a", at(1)), exemption("b", nil), exemption("c", at(2))}, "r", "x", deployment, "b"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := ""
+			if e := Exemption(tt.exemptions, tt.rule, tt.resource, tt.name, now); e != nil {
+				got = e.Name
+			}
+			if got != tt.want {
+				t.Errorf("Exemption = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNeededToRecover(t *testing.T) {
+	for name, tt := range map[string]struct {
+		resource Resource
+		want     bool
+	}{
+		"nodes":            {Resource{Resource: "nodes"}, true},
+		"RBAC":             {Resource{Group: "rbac.authorization.k8s.io", Resource: "clusterroles"}, true},
+		"Karpenter":        {Resource{Group: "x.karpenter.sh", Resource: "y"}, true},
+		"Cluster API":      {Resource{Group: "infrastructure.cluster.x-k8s.io", Resource: "y", Namespaced: true, Namespace: prodNS}, true},
+		"own namespace":    {Resource{Group: appsGroup, Resource: deployments, Namespaced: true, Namespace: ownNS}, true},
+		"system namespace": {Resource{Group: appsGroup, Resource: deployments, Namespaced: true, Namespace: systemNamespace}, true},
+		"Deployment":       {Resource{Group: appsGroup, Resource: deployments, Namespaced: true, Namespace: prodNS}, false},
+		"Namespace object": {Resource{Resource: namespaces, Namespace: prodNS}, false},
+	} {
+		if got := NeededToRecover(tt.resource, ownNS); got != tt.want {
+			t.Errorf("%s: %v, want %v", name, got, tt.want)
+		}
+	}
+}
+
+func TestExpandGroups(t *testing.T) {
+	const otherGroup = "x.devopstoolkit.ai"
+	groups := []string{"", appsGroup, "authentication.k8s.io", "policy.devopstoolkit.ai", "s3.aws.m.upbound.io", otherGroup, appsGroup}
+	for name, tt := range map[string]struct{ patterns, want []string }{
+		"all":        {[]string{"*"}, []string{"", appsGroup, "s3.aws.m.upbound.io", otherGroup}},
+		"suffix":     {[]string{"*.devopstoolkit.ai"}, []string{otherGroup}},
+		"not served": {[]string{"example.com"}, nil},
+		"exact":      {[]string{appsGroup, ""}, []string{"", appsGroup}},
+	} {
+		got := ExpandGroups(tt.patterns, groups)
+		if len(got) != len(tt.want) {
+			t.Errorf("%s: %q, want %q", name, got, tt.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != tt.want[i] {
+				t.Errorf("%s: %q, want %q", name, got, tt.want)
+			}
+		}
+	}
+}
+
+func TestIsKubernetes(t *testing.T) {
+	for username, want := range map[string]bool{
+		"system:kube-controller-manager":                            true,
+		"system:serviceaccount:kube-system:replicaset-controller":   true,
+		"system:serviceaccount:default:replicaset-controller":       false,
+		"system:serviceaccount:kube-system:some-operator":           false,
+		"system:serviceaccount:kube-system:replicaset-controller:x": false,
+		"replicaset-controller":                                     false,
+		"":                                                          false,
+	} {
+		if got := IsKubernetes(username); got != want {
+			t.Errorf("IsKubernetes(%q) = %v", username, got)
+		}
+	}
+	if !IsCreatedWithoutOwner(schema.GroupResource{Resource: "serviceaccounts"}, "default") ||
+		IsCreatedWithoutOwner(schema.GroupResource{Resource: "serviceaccounts"}, "other") {
+		t.Error("wrong ServiceAccounts")
+	}
+}

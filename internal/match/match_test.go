@@ -41,7 +41,7 @@ func TestCovers(t *testing.T) {
 		return policyv1alpha1.RuleMatch{APIGroups: []string{"*"}, Scope: s}
 	}
 	resources := func(r ...string) policyv1alpha1.RuleMatch {
-		return policyv1alpha1.RuleMatch{APIGroups: []string{"apps"}, Resources: r}
+		return policyv1alpha1.RuleMatch{APIGroups: []string{appsGroup}, Resources: r}
 	}
 	pods := policyv1alpha1.RuleMatch{APIGroups: []string{""}, Resources: []string{"pods"}}
 	in := func(group, resource, namespace string) Resource {
@@ -58,15 +58,15 @@ func TestCovers(t *testing.T) {
 		excluded []string // nil means the default list
 		want     bool
 	}{
-		"exact group":                        {match: groups("apps"), resource: in("apps", "deployments", prodNS), want: true},
-		"another group":                      {match: groups("apps"), resource: in("batch", "jobs", prodNS)},
+		"exact group":                        {match: groups(appsGroup), resource: in(appsGroup, "deployments", prodNS), want: true},
+		"another group":                      {match: groups(appsGroup), resource: in("batch", "jobs", prodNS)},
 		"exact group is not a suffix":        {match: groups("upbound.io"), resource: in(s3Group, "buckets", prodNS)},
-		"second group in the list":           {match: groups("apps", "batch"), resource: in("batch", "jobs", prodNS), want: true},
-		"no groups cover nothing":            {match: groups(), resource: in("apps", "deployments", prodNS)},
+		"second group in the list":           {match: groups(appsGroup, "batch"), resource: in("batch", "jobs", prodNS), want: true},
+		"no groups cover nothing":            {match: groups(), resource: in(appsGroup, "deployments", prodNS)},
 		"all groups":                         {match: groups("*"), resource: in(s3Group, "buckets", prodNS), want: true},
 		"all groups include core":            {match: groups("*"), resource: in("", "pods", prodNS), want: true},
 		"core group":                         {match: groups(""), resource: in("", "pods", prodNS), want: true},
-		"core group is only core":            {match: groups(""), resource: in("apps", "deployments", prodNS)},
+		"core group is only core":            {match: groups(""), resource: in(appsGroup, "deployments", prodNS)},
 		"group wildcard, one label":          {match: groups(awsWildcard), resource: in(s3Group, "buckets", prodNS), want: true},
 		"group wildcard, several labels":     {match: groups(awsWildcard), resource: in("a.b.aws.m.upbound.io", "x", prodNS), want: true},
 		"group wildcard, bare suffix":        {match: groups(awsWildcard), resource: in("aws.m.upbound.io", "x", prodNS)},
@@ -74,35 +74,35 @@ func TestCovers(t *testing.T) {
 		"group wildcard, suffix in middle":   {match: groups(awsWildcard), resource: in(s3Group+".evil.io", "x", prodNS)},
 		"group wildcard does not cover core": {match: groups(awsWildcard), resource: in("", "pods", prodNS)},
 
-		"listed resource":   {match: resources("deployments"), resource: in("apps", "deployments", prodNS), want: true},
-		"unlisted resource": {match: resources("deployments"), resource: in("apps", "statefulsets", prodNS)},
-		"all resources":     {match: resources("*"), resource: in("apps", "statefulsets", prodNS), want: true},
+		"listed resource":   {match: resources("deployments"), resource: in(appsGroup, "deployments", prodNS), want: true},
+		"unlisted resource": {match: resources("deployments"), resource: in(appsGroup, "statefulsets", prodNS)},
+		"all resources":     {match: resources("*"), resource: in(appsGroup, "statefulsets", prodNS), want: true},
 
-		"scope *, namespaced":          {match: scoped("*"), resource: in("apps", "deployments", prodNS), want: true},
+		"scope *, namespaced":          {match: scoped("*"), resource: in(appsGroup, "deployments", prodNS), want: true},
 		"scope *, cluster":             {match: scoped("*"), resource: cluster("", "nodes"), want: true},
-		"scope Namespaced, namespaced": {match: scoped("Namespaced"), resource: in("apps", "deployments", prodNS), want: true},
+		"scope Namespaced, namespaced": {match: scoped("Namespaced"), resource: in(appsGroup, "deployments", prodNS), want: true},
 		"scope Namespaced, cluster":    {match: scoped("Namespaced"), resource: cluster("", "nodes")},
-		"scope Cluster, namespaced":    {match: scoped("Cluster"), resource: in("apps", "deployments", prodNS)},
+		"scope Cluster, namespaced":    {match: scoped("Cluster"), resource: in(appsGroup, "deployments", prodNS)},
 		"scope Cluster, cluster":       {match: scoped("Cluster"), resource: cluster("", "nodes"), want: true},
 		"unknown scope":                {match: scoped("cluster"), resource: cluster("", "nodes")},
 
-		"kube-system":              {match: groups("*"), resource: in("apps", "deployments", "kube-system")},
+		"system namespace":         {match: groups("*"), resource: in(appsGroup, "deployments", systemNamespace)},
 		"kube-public":              {match: groups("*"), resource: in("", "configmaps", "kube-public")},
 		"kube-node-lease":          {match: groups("*"), resource: in("", "configmaps", "kube-node-lease")},
-		"dot-policy's own":         {match: groups("*"), resource: in("apps", "deployments", ownNS)},
-		"user emptied the list":    {match: groups("*"), resource: in("apps", "deployments", "kube-system"), excluded: []string{}, want: true},
-		"user's list":              {match: groups("*"), resource: in("apps", "deployments", "infra"), excluded: []string{"infra"}},
-		"wildcard in user's list":  {match: groups("*"), resource: in("apps", "deployments", "kube-x"), excluded: []string{"kube-*"}},
-		"rule excludes":            {match: excluding("legacy"), resource: in("apps", "deployments", "legacy")},
-		"rule excludes, other ns":  {match: excluding("legacy"), resource: in("apps", "deployments", "legacy-2"), want: true},
-		"rule excludes a wildcard": {match: excluding("sandbox-*"), resource: in("apps", "deployments", "sandbox-joe")},
+		"dot-policy's own":         {match: groups("*"), resource: in(appsGroup, "deployments", ownNS)},
+		"user emptied the list":    {match: groups("*"), resource: in(appsGroup, "deployments", systemNamespace), excluded: []string{}, want: true},
+		"user's list":              {match: groups("*"), resource: in(appsGroup, "deployments", "infra"), excluded: []string{"infra"}},
+		"wildcard in user's list":  {match: groups("*"), resource: in(appsGroup, "deployments", "kube-x"), excluded: []string{"kube-*"}},
+		"rule excludes":            {match: excluding("legacy"), resource: in(appsGroup, "deployments", "legacy")},
+		"rule excludes, other ns":  {match: excluding("legacy"), resource: in(appsGroup, "deployments", "legacy-2"), want: true},
+		"rule excludes a wildcard": {match: excluding("sandbox-*"), resource: in(appsGroup, "deployments", "sandbox-joe")},
 		"rule adds to the system namespaces": {
-			match: excluding("sandbox-*"), resource: in("apps", "deployments", "kube-system"),
+			match: excluding("sandbox-*"), resource: in(appsGroup, "deployments", systemNamespace),
 		},
 		"namespaces ignored for cluster-scoped": {match: excluding("*"), resource: cluster("", "nodes"), want: true},
 		"Namespace object named like an excluded one": {
 			match:    excluding("sandbox-*"),
-			resource: Resource{Resource: "namespaces", Namespace: "sandbox-joe"},
+			resource: Resource{Resource: namespaces, Namespace: "sandbox-joe"},
 			want:     true,
 		},
 
@@ -112,9 +112,13 @@ func TestCovers(t *testing.T) {
 		"core Event":                   {match: groups("*"), resource: in("", "events", prodNS)},
 		"events.k8s.io Event":          {match: groups("events.k8s.io"), resource: in("events.k8s.io", "events", prodNS)},
 		"Lease":                        {match: groups("*"), resource: in("coordination.k8s.io", "leases", prodNS)},
-		"status update":                {match: groups("*"), resource: sub("apps", "deployments", "status")},
-		"status update, exact match":   {match: resources("deployments"), resource: sub("apps", "deployments", "status")},
-		"other subresource":            {match: groups("*"), resource: sub("apps", "deployments", "scale")},
+		"status update":                {match: groups("*"), resource: sub(appsGroup, "deployments", "status"), want: true},
+		"status update, exact match":   {match: resources("deployments"), resource: sub(appsGroup, "deployments", "status"), want: true},
+		"status update, not covered":   {match: resources("deployments"), resource: sub(appsGroup, "statefulsets", "status")},
+		"status of a custom resource":  {match: groups("*"), resource: sub("example.com", "widgets", "status")},
+		"finalize":                     {match: groups("*"), resource: Resource{Resource: namespaces, Subresource: "finalize"}, want: true},
+		"approval":                     {match: groups("*"), resource: Resource{Group: certificatesGroup, Resource: "certificatesigningrequests", Subresource: "approval"}, want: true},
+		"other subresource":            {match: groups("*"), resource: sub(appsGroup, "deployments", "scale")},
 		"token request":                {match: groups("*"), resource: sub("", "serviceaccounts", "token")},
 		"never covered, no namespaces": {match: groups("*"), resource: in("", "secrets", prodNS), excluded: []string{}},
 
@@ -125,7 +129,7 @@ func TestCovers(t *testing.T) {
 			match: excluding(prodNS), resource: sub("", "pods", "ephemeralcontainers"),
 		},
 		"Pod resize":               {match: pods, resource: sub("", "pods", "resize"), want: true},
-		"Pod status":               {match: pods, resource: sub("", "pods", "status")},
+		"Pod status":               {match: pods, resource: sub("", "pods", "status"), want: true},
 		"Pod exec":                 {match: pods, resource: sub("", "pods", "exec")},
 		"resize of something else": {match: groups("*"), resource: sub("", "services", "resize")},
 		"resize of pods in a CRD":  {match: groups("*"), resource: sub("example.com", "pods", "resize")},

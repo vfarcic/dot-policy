@@ -3,6 +3,7 @@
 # It should be run by config/default
 resources:
 - bases/policy.devopstoolkit.ai_rules.yaml
+- bases/policy.devopstoolkit.ai_exemptions.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

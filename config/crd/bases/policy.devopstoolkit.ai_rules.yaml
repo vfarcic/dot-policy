@@ -45,6 +45,10 @@ spec:
       name: Not Judged
       priority: 1
       type: integer
+    - jsonPath: .status.exempted
+      name: Exempted
+      priority: 1
+      type: integer
     - jsonPath: .status.pending
       name: Pending
       priority: 1
@@ -87,9 +91,10 @@ spec:
                   judged, whatever is selected here: Secrets, Events, Leases, everything in
                   the groups authentication.k8s.io, authorization.k8s.io,
                   policy.devopstoolkit.ai, wgpolicyk8s.io and openreports.io, and every
-                  subresource (status and scale, for example) except pods/ephemeralcontainers
-                  and pods/resize, which are judged as pods. A rule that names nothing but
-                  such kinds or groups is rejected.
+                  subresource (scale and exec, for example) except those whose requests carry
+                  the whole object: pods/ephemeralcontainers and pods/resize, and status,
+                  finalize and approval of built-in kinds if something other than the status
+                  changes. A rule that names nothing but such kinds or groups is rejected.
                 properties:
                   apiGroups:
                     description: |-
@@ -128,8 +133,8 @@ spec:
                     description: |-
                       resources the rule covers, as lowercase plural names ("deployments"), or
                       "*" for all of them. Subresources can't be listed: "pods" includes
-                      pods/ephemeralcontainers and pods/resize, and no others are judged. A rule
-                      about replica counts therefore doesn't see `kubectl scale`.
+                      pods/ephemeralcontainers and pods/resize, for example. A rule about replica
+                      counts doesn't see `kubectl scale`, whose requests don't carry the object.
                     items:
                       maxLength: 63
                       pattern: ^(\*|[a-z]([-a-z0-9]*[a-z0-9])?)$
@@ -174,8 +179,12 @@ spec:
                 description: |-
                   onJudgeFailure is what happens at admission when the decision model or the
                   LLM can't answer, because it is down for example. Admit lets the manifest
-                  through with a warning. Block rejects it until it can be judged. It has no
-                  effect in Audit mode, which never blocks.
+                  through with a warning. Block rejects it until it can be judged, also when
+                  dot-policy itself is down. It has no effect in Audit mode, which never blocks.
+
+                  Block can't be combined with the API group "*", and it never keeps out what a
+                  cluster needs to recover: nodes, RBAC, CRDs, what Kubernetes' own controllers
+                  create, and the namespaces of Kubernetes and dot-policy, for example.
                 enum:
                 - Admit
                 - Block
@@ -215,8 +224,14 @@ spec:
             - match
             - rule
             type: object
+            x-kubernetes-validations:
+            - message: 'onJudgeFailure: Block can''t be combined with the API group
+                "*", because it could then block what the cluster needs to recover;
+                name the groups'
+              rule: self.onJudgeFailure != 'Block' || !self.match.apiGroups.exists(g,
+                g == '*')
           status:
-            description: status is written by audit
+            description: status is written by dot-policy
             properties:
               conditions:
                 description: |-
@@ -285,6 +300,18 @@ spec:
                   audit could read.
                 format: int32
                 type: integer
+              exempted:
+                description: |-
+                  exempted counts the resources that an Exemption exempts from the rule. covered
+                  includes them.
+                format: int32
+                type: integer
+              lastAdmittedUnjudged:
+                description: |-
+                  lastAdmittedUnjudged is when a resource was last admitted without an answer from
+                  the judges. An audit follows soon.
+                format: date-time
+                type: string
               lastAuditTime:
                 description: lastAuditTime is when the last audit finished.
                 format: date-time

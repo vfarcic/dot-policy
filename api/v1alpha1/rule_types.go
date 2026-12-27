@@ -70,6 +70,7 @@ const (
 )
 
 // RuleSpec is a policy written in plain English and the resources it covers.
+// +kubebuilder:validation:XValidation:message="onJudgeFailure: Block can't be combined with the API group \"*\", because it could then block what the cluster needs to recover; name the groups",rule="self.onJudgeFailure != 'Block' || !self.match.apiGroups.exists(g, g == '*')"
 type RuleSpec struct {
 	// rule is the policy in plain English, for example
 	// "AWS resources must be created in US regions only."
@@ -83,9 +84,10 @@ type RuleSpec struct {
 	// judged, whatever is selected here: Secrets, Events, Leases, everything in
 	// the groups authentication.k8s.io, authorization.k8s.io,
 	// policy.devopstoolkit.ai, wgpolicyk8s.io and openreports.io, and every
-	// subresource (status and scale, for example) except pods/ephemeralcontainers
-	// and pods/resize, which are judged as pods. A rule that names nothing but
-	// such kinds or groups is rejected.
+	// subresource (scale and exec, for example) except those whose requests carry
+	// the whole object: pods/ephemeralcontainers and pods/resize, and status,
+	// finalize and approval of built-in kinds if something other than the status
+	// changes. A rule that names nothing but such kinds or groups is rejected.
 	// +required
 	Match RuleMatch `json:"match"`
 
@@ -115,8 +117,12 @@ type RuleSpec struct {
 
 	// onJudgeFailure is what happens at admission when the decision model or the
 	// LLM can't answer, because it is down for example. Admit lets the manifest
-	// through with a warning. Block rejects it until it can be judged. It has no
-	// effect in Audit mode, which never blocks.
+	// through with a warning. Block rejects it until it can be judged, also when
+	// dot-policy itself is down. It has no effect in Audit mode, which never blocks.
+	//
+	// Block can't be combined with the API group "*", and it never keeps out what a
+	// cluster needs to recover: nodes, RBAC, CRDs, what Kubernetes' own controllers
+	// create, and the namespaces of Kubernetes and dot-policy, for example.
 	// +optional
 	// +kubebuilder:default=Admit
 	OnJudgeFailure JudgeFailureAction `json:"onJudgeFailure,omitempty"`
@@ -141,8 +147,8 @@ type RuleMatch struct {
 
 	// resources the rule covers, as lowercase plural names ("deployments"), or
 	// "*" for all of them. Subresources can't be listed: "pods" includes
-	// pods/ephemeralcontainers and pods/resize, and no others are judged. A rule
-	// about replica counts therefore doesn't see `kubectl scale`.
+	// pods/ephemeralcontainers and pods/resize, for example. A rule about replica
+	// counts doesn't see `kubectl scale`, whose requests don't carry the object.
 	// +optional
 	// +listType=set
 	// +kubebuilder:default={"*"}
@@ -203,7 +209,8 @@ const (
 	ReasonNotJudged = "NotJudged"
 )
 
-// RuleStatus is what audit found out. Violations are described in policy reports.
+// RuleStatus is what audit found out, and when admission last had to do without the
+// judges. Violations are described in policy reports.
 type RuleStatus struct {
 	// observedGeneration is the generation of the rule that was audited last.
 	// +optional
@@ -229,6 +236,11 @@ type RuleStatus struct {
 	// +optional
 	NotJudged *int32 `json:"notJudged,omitempty"`
 
+	// exempted counts the resources that an Exemption exempts from the rule. covered
+	// includes them.
+	// +optional
+	Exempted *int32 `json:"exempted,omitempty"`
+
 	// pending counts the resources that are new or changed and still have to be
 	// judged. violations can include some of them, with an older judgment.
 	// +optional
@@ -237,6 +249,11 @@ type RuleStatus struct {
 	// lastAuditTime is when the last audit finished.
 	// +optional
 	LastAuditTime *metav1.Time `json:"lastAuditTime,omitempty"`
+
+	// lastAdmittedUnjudged is when a resource was last admitted without an answer from
+	// the judges. An audit follows soon.
+	// +optional
+	LastAdmittedUnjudged *metav1.Time `json:"lastAdmittedUnjudged,omitempty"`
 
 	// unreadableKinds lists kinds the rule covers that audit couldn't read, with
 	// the reason. The list ends after 50 of them.
@@ -258,6 +275,7 @@ type RuleStatus struct {
 // +kubebuilder:printcolumn:name="Resources",type=string,JSONPath=`.spec.match.resources`,priority=1
 // +kubebuilder:printcolumn:name="Scope",type=string,JSONPath=`.spec.match.scope`,priority=1
 // +kubebuilder:printcolumn:name="Not Judged",type=integer,JSONPath=`.status.notJudged`,priority=1
+// +kubebuilder:printcolumn:name="Exempted",type=integer,JSONPath=`.status.exempted`,priority=1
 // +kubebuilder:printcolumn:name="Pending",type=integer,JSONPath=`.status.pending`,priority=1
 // +kubebuilder:printcolumn:name="Last Audit",type=date,JSONPath=`.status.lastAuditTime`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
@@ -274,7 +292,7 @@ type Rule struct {
 	// +required
 	Spec RuleSpec `json:"spec"`
 
-	// status is written by audit
+	// status is written by dot-policy
 	// +optional
 	Status RuleStatus `json:"status,omitzero"`
 }

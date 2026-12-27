@@ -218,7 +218,8 @@ func TestValidation(t *testing.T) {
 		"threshold: fraction": {with(`thresholdPercent: 0.7`), false},
 
 		"onJudgeFailure: Admit":   {with(`onJudgeFailure: Admit`), true},
-		"onJudgeFailure: Block":   {with(`onJudgeFailure: Block`), true},
+		"onJudgeFailure: Block":   {`spec: {rule: r, match: {apiGroups: [apps, "*.upbound.io"]}, onJudgeFailure: Block}`, true},
+		"onJudgeFailure: Block *": {with(`onJudgeFailure: Block`), false},
 		"onJudgeFailure: unknown": {with(`onJudgeFailure: Ignore`), false},
 		"onJudgeFailure: empty":   {with(`onJudgeFailure: ""`), false},
 
@@ -306,6 +307,65 @@ func TestNeverMatchingRules(t *testing.T) {
 				t.Errorf("rulematch.Covers can match = %v, want %v", covers, tt.valid)
 			}
 		})
+	}
+}
+
+func TestExemptionValidation(t *testing.T) {
+	const resources = `resources: [{apiGroup: apps, resource: deployments, name: x}]`
+	resource := func(fields string) string { return `{rules: [r], reason: because, resources: [{` + fields + `}]}` }
+	tests := map[string]struct {
+		spec  string
+		valid bool
+	}{
+		"all fields": {`{rules: [r, s.t], reason: because, expiresAt: "2027-01-01T00:00:00Z", ` + resources + `}`, true},
+		"core group": {resource(`apiGroup: "", resource: pods, name: x`), true},
+		"RBAC name":  {resource(`apiGroup: rbac.authorization.k8s.io, resource: roles, name: "a:b"`), true},
+
+		"no rules":            {`{reason: because, ` + resources + `}`, false},
+		"empty rules":         {`{rules: [], reason: because, ` + resources + `}`, false},
+		"all rules":           {`{rules: ["*"], reason: because, ` + resources + `}`, false},
+		"no resources":        {`{rules: [r], reason: because}`, false},
+		"empty resources":     {`{rules: [r], reason: because, resources: []}`, false},
+		"no reason":           {`{rules: [r], ` + resources + `}`, false},
+		"blank reason":        {`{rules: [r], reason: "  ", ` + resources + `}`, false},
+		"expiry isn't a time": {`{rules: [r], reason: because, expiresAt: tomorrow, ` + resources + `}`, false},
+		"no group":            {resource(`resource: pods, name: x`), false},
+		"group wildcard":      {resource(`apiGroup: "*", resource: pods, name: x`), false},
+		"group with version":  {resource(`apiGroup: apps/v1, resource: deployments, name: x`), false},
+		"kind":                {resource(`apiGroup: apps, resource: Deployment, name: x`), false},
+		"resource wildcard":   {resource(`apiGroup: apps, resource: "*", name: x`), false},
+		"no name":             {resource(`apiGroup: apps, resource: deployments`), false},
+		"name wildcard":       {resource(`apiGroup: apps, resource: deployments, name: "x-*"`), false},
+		"other namespace":     {resource(`apiGroup: apps, resource: deployments, name: x, namespace: y`), false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			obj := &unstructured.Unstructured{}
+			manifest := "apiVersion: policy.devopstoolkit.ai/v1alpha1\nkind: Exemption\n" +
+				"metadata: {generateName: test-, namespace: default}\nspec: " + tt.spec
+			if err := yaml.Unmarshal([]byte(manifest), &obj.Object); err != nil {
+				t.Fatal(err)
+			}
+			err := client.WithFieldValidation(k8s, metav1.FieldValidationStrict).Create(t.Context(), obj)
+			if (err == nil) != tt.valid {
+				t.Errorf("err = %v, want valid = %v", err, tt.valid)
+			}
+		})
+	}
+}
+
+func TestSampleExemptionIsValid(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "samples", "policy_v1alpha1_exemption.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exemption v1alpha1.Exemption
+	if err := yaml.UnmarshalStrict(data, &exemption); err != nil {
+		t.Fatal(err)
+	}
+	exemption.Namespace = "default"
+	if err := k8s.Create(t.Context(), &exemption); err != nil {
+		t.Error(err)
 	}
 }
 

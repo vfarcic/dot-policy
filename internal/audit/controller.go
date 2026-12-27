@@ -23,6 +23,7 @@ import (
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -38,7 +39,7 @@ import (
 // TestRoleCoversBuiltInKinds compares them with what Kubernetes serves. Users give
 // access to custom resources with the aggregated role in config/rbac.
 //
-// +kubebuilder:rbac:groups=policy.devopstoolkit.ai,resources=rules,verbs=get;list;watch
+// +kubebuilder:rbac:groups=policy.devopstoolkit.ai,resources=rules;exemptions,verbs=get;list;watch
 // +kubebuilder:rbac:groups=policy.devopstoolkit.ai,resources=rules/status,verbs=patch
 // +kubebuilder:rbac:groups=wgpolicyk8s.io,resources=policyreports;clusterpolicyreports,verbs=get;list;create;update;delete
 // +kubebuilder:rbac:groups="",resources=configmaps;limitranges;namespaces;nodes;persistentvolumeclaims;persistentvolumes;pods;podtemplates;replicationcontrollers;resourcequotas;serviceaccounts;services,verbs=list
@@ -62,6 +63,10 @@ import (
 const (
 	// settleTime lets several changes of rules cause one audit.
 	settleTime = 5 * time.Second
+	// followUpTime is when an audit follows after something was admitted without an
+	// answer from the judges, or after an exemption changed. Many of those cause one
+	// audit, and people without access to rules can't cause more than one a minute.
+	followUpTime = time.Minute
 	// The pause after an audit that failed as a whole.
 	minRetry = 10 * time.Second
 	maxRetry = 15 * time.Minute
@@ -71,17 +76,47 @@ const (
 // they are judged together.
 var everythingRequest = reconcile.Request{Name: "audit"}
 
-// SetupWithManager audits when the manager starts, when rules change, and at every
-// interval. Only the leader does it.
+// followUp returns the time until the next audit after something was admitted unjudged
+// or an exemption changed. While the
+// judges keep failing, there is no point in asking them again before the pause ends.
+func (a *Auditor) followUp() time.Duration {
+	return max(followUpTime, a.breaker.pause(a.now())+time.Second)
+}
+
+func admittedUnjudged(before, after client.Object) bool {
+	x, ok := before.(*policyv1alpha1.Rule)
+	y, same := after.(*policyv1alpha1.Rule)
+	return ok && same && !y.Status.LastAdmittedUnjudged.Equal(x.Status.LastAdmittedUnjudged)
+}
+
+// SetupWithManager audits when the manager starts, when rules or exemptions change,
+// after something was admitted unjudged, and at every interval. Only the leader does
+// it.
 func (a *Auditor) SetupWithManager(mgr ctrl.Manager) error {
 	type queue = workqueue.TypedRateLimitingInterface[reconcile.Request]
 	soon := func(q queue) { q.AddAfter(everythingRequest, settleTime) }
+	later := func(q queue) { q.AddAfter(everythingRequest, a.followUp()) }
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("audit").
 		Watches(&policyv1alpha1.Rule{}, handler.Funcs{
 			CreateFunc: func(_ context.Context, _ event.CreateEvent, q queue) { soon(q) },
-			UpdateFunc: func(_ context.Context, _ event.UpdateEvent, q queue) { soon(q) },
+			UpdateFunc: func(_ context.Context, e event.UpdateEvent, q queue) {
+				if e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
+					soon(q)
+				} else if admittedUnjudged(e.ObjectOld, e.ObjectNew) {
+					later(q)
+				}
+			},
 			DeleteFunc: func(_ context.Context, _ event.DeleteEvent, q queue) { soon(q) },
+		}).
+		Watches(&policyv1alpha1.Exemption{}, handler.Funcs{
+			CreateFunc: func(_ context.Context, e event.CreateEvent, q queue) {
+				if !e.IsInInitialList { // the first audit sees those
+					later(q)
+				}
+			},
+			UpdateFunc: func(_ context.Context, _ event.UpdateEvent, q queue) { later(q) },
+			DeleteFunc: func(_ context.Context, _ event.DeleteEvent, q queue) { later(q) },
 		}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		// Without any rule there is no event, but there may be reports to delete.
 		WatchesRawSource(source.Func(func(_ context.Context, q queue) error {

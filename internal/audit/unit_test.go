@@ -27,9 +27,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/discovery"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/vfarcic/dot-policy/internal/judge"
@@ -39,7 +37,7 @@ import (
 // nothing is lost when they are read back.
 func TestReportSizes(t *testing.T) {
 	c := newContents()
-	configMaps := schema.GroupResource{Resource: "configmaps"}
+	configMaps := schema.GroupResource{Resource: configMapResource}
 	number := func(i int) (f fingerprint) {
 		copy(f[:], fmt.Sprintf("%016d", i))
 		return f
@@ -181,49 +179,6 @@ func TestExpiredPages(t *testing.T) {
 	err := eachPage(t.Context(), reader, &corev1.PodList{}, 1, func() error { pages++; return nil })
 	if err != nil || pages != 2 || !reflect.DeepEqual(reader.requests, []string{"", "old", "new"}) {
 		t.Errorf("err = %v, %d pages, requests %q", err, pages, reader.requests)
-	}
-}
-
-type fakeDiscovery struct{ discovery.DiscoveryInterface }
-
-func (fakeDiscovery) ServerGroupsAndResources() ([]*metav1.APIGroup, []*metav1.APIResourceList, error) {
-	version := func(gv string) metav1.GroupVersionForDiscovery {
-		parsed, _ := schema.ParseGroupVersion(gv)
-		return metav1.GroupVersionForDiscovery{GroupVersion: gv, Version: parsed.Version}
-	}
-	group := func(name string, versions ...string) *metav1.APIGroup {
-		g := &metav1.APIGroup{Name: name}
-		for _, v := range versions {
-			g.Versions = append(g.Versions, version(name+"/"+v))
-		}
-		g.PreferredVersion = g.Versions[0]
-		return g
-	}
-	list := func(gv string, names ...string) *metav1.APIResourceList {
-		l := &metav1.APIResourceList{GroupVersion: gv}
-		for _, name := range names {
-			l.APIResources = append(l.APIResources, metav1.APIResource{Name: name, Kind: strings.ToUpper(name), Verbs: []string{"list"}})
-		}
-		return l
-	}
-	return []*metav1.APIGroup{group("a", "v2", "v1"), group("b", "v2", "v1")},
-		[]*metav1.APIResourceList{list("a/v1", "x", "x/status", "y"), list("a/v2", "x"), list("b/v1", "z")},
-		&discovery.ErrGroupDiscoveryFailed{Groups: map[schema.GroupVersion]error{{Group: "b", Version: "v2"}: fmt.Errorf("down")}}
-}
-
-// TestDiscovery checks that every kind is used in one version, and that a group of
-// which a version failed is left out.
-func TestDiscovery(t *testing.T) {
-	found, err := discoverKinds(fakeDiscovery{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []kind{
-		{gvk: schema.GroupVersionKind{Group: "a", Version: "v2", Kind: "X"}, resource: schema.GroupResource{Group: "a", Resource: "x"}},
-		{gvk: schema.GroupVersionKind{Group: "a", Version: "v1", Kind: "Y"}, resource: schema.GroupResource{Group: "a", Resource: "y"}},
-	}
-	if !reflect.DeepEqual(found.kinds, want) || found.failed["b"] == nil || len(found.failed) != 1 {
-		t.Errorf("found = %+v", found)
 	}
 }
 

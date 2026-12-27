@@ -1,0 +1,23 @@
+# dot-policy itself doesn't use this role.
+# It is provided to allow the cluster admin to help manage permissions for users.
+#
+# Grants read-only access to policy.devopstoolkit.ai resources.
+# This role is intended for users who need visibility into these resources
+# without permissions to modify them. It is ideal for monitoring purposes and limited-access viewing.
+
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: dot-policy
+    app.kubernetes.io/managed-by: kustomize
+  name: exemption-viewer-role
+rules:
+- apiGroups:
+  - policy.devopstoolkit.ai
+  resources:
+  - exemptions
+  verbs:
+  - get
+  - list
+  - watch

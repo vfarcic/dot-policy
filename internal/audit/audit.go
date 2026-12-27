@@ -44,6 +44,7 @@ import (
 	"github.com/vfarcic/dot-policy/internal/judge"
 	"github.com/vfarcic/dot-policy/internal/match"
 	"github.com/vfarcic/dot-policy/internal/metrics"
+	"github.com/vfarcic/dot-policy/internal/served"
 )
 
 const (
@@ -101,7 +102,7 @@ func (c *Config) Validate() error {
 type Auditor struct {
 	config    Config
 	client    client.Client // must not cache what it reads
-	rules     client.Reader // may cache
+	rules     client.Reader // may cache; also for exemptions
 	discovery discovery.DiscoveryInterface
 	engine    *judge.Engine
 	noEngine  string
@@ -116,7 +117,7 @@ type Options struct {
 	// Client reads resources and writes reports and the status of rules. It must not
 	// have a cache, which would keep every resource in memory.
 	Client client.Client
-	// Rules reads the rules. It may have a cache.
+	// Rules reads the rules and the exemptions. It may have a cache.
 	Rules     client.Reader
 	Discovery discovery.DiscoveryInterface
 	// Engine is nil if there are no judges. NoEngine then says why.
@@ -155,7 +156,11 @@ func (a *Auditor) Run(ctx context.Context) (next time.Duration, err error) {
 		log.FromContext(ctx).Info("Can't audit: there are no judges", "reason", a.noEngine)
 		return a.config.Interval, a.refuse(ctx, rules, policyv1alpha1.ReasonJudgesNotConfigured, a.noEngine)
 	}
-	kinds, err := discoverKinds(a.discovery)
+	exemptions, err := a.listExemptions(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("listing the exemptions: %w", err)
+	}
+	kinds, err := served.Discover(a.discovery)
 	if err != nil {
 		return 0, fmt.Errorf("discovering the kinds: %w", err)
 	}
@@ -169,10 +174,10 @@ func (a *Auditor) Run(ctx context.Context) (next time.Duration, err error) {
 	}
 
 	r := &run{
-		Auditor: a, rules: rules, kinds: kinds, namespaces: reports,
+		Auditor: a, rules: rules, exemptions: exemptions, started: started, kinds: kinds, namespaces: reports,
 		owners: &owners{client: a.client, kinds: kinds, known: map[schema.GroupResource]func() map[string]struct{}{}},
 		kept:   map[schema.GroupResource]bool{}, unreadable: map[schema.GroupResource]string{},
-		covered: map[string]int32{}, pending: map[string]int32{},
+		covered: map[string]int32{}, exempted: map[string]int32{}, pending: map[string]int32{},
 	}
 	err = r.everything(ctx)
 	if errors.Is(err, errRulesChanged) || ctx.Err() != nil {
@@ -193,11 +198,38 @@ func (a *Auditor) Run(ctx context.Context) (next time.Duration, err error) {
 	}
 	result = metrics.AuditFinished
 	log.FromContext(ctx).Info("Audit finished", "rules", len(rules), "judgments", r.judgments,
-		"pending", r.pendingObjects, "unreadableKinds", len(r.unreadable)+len(kinds.failed), "stopped", r.stopMessage)
+		"pending", r.pendingObjects, "unreadableKinds", len(r.unreadable)+len(kinds.Failed), "stopped", r.stopMessage)
 	if r.stopReason == policyv1alpha1.ReasonJudgeFailing {
 		return min(a.config.Interval, max(a.breaker.pause(a.now()), time.Second)), nil
 	}
-	return a.config.Interval, nil
+	return min(a.config.Interval, r.untilExpiry()), nil
+}
+
+// listExemptions returns the exemptions by namespace.
+func (a *Auditor) listExemptions(ctx context.Context) (map[string][]policyv1alpha1.Exemption, error) {
+	var list policyv1alpha1.ExemptionList
+	if err := a.rules.List(ctx, &list); err != nil {
+		return nil, err
+	}
+	exemptions := map[string][]policyv1alpha1.Exemption{}
+	for _, exemption := range list.Items {
+		exemptions[exemption.Namespace] = append(exemptions[exemption.Namespace], exemption)
+	}
+	return exemptions, nil
+}
+
+// untilExpiry returns the time until the next exemption ends, after which what it
+// covers has to be judged.
+func (r *run) untilExpiry() time.Duration {
+	next, now := r.config.Interval, r.now()
+	for _, exemptions := range r.exemptions {
+		for i := range exemptions {
+			if e := &exemptions[i]; e.Spec.ExpiresAt != nil && match.InEffect(e, r.started) {
+				next = min(next, max(e.Spec.ExpiresAt.Sub(now), 0)+time.Second)
+			}
+		}
+	}
+	return max(next, minRetry)
 }
 
 // listRules returns the rules sorted by name.
@@ -217,13 +249,13 @@ func (a *Auditor) listRules(ctx context.Context) ([]*policyv1alpha1.Rule, error)
 }
 
 // loadReports returns a problem if there is no place for results.
-func (a *Auditor) loadReports(ctx context.Context, kinds clusterKinds) (map[string]*namespaceReports, string, error) {
-	if err := kinds.failed[reportVersion.Group]; err != nil {
+func (a *Auditor) loadReports(ctx context.Context, kinds served.Kinds) (map[string]*namespaceReports, string, error) {
+	if err := kinds.Failed[reportVersion.Group]; err != nil {
 		return nil, "", err
 	}
 	for _, name := range []string{"policyreports", "clusterpolicyreports"} {
-		k, ok := kinds.find(schema.GroupResource{Group: reportVersion.Group, Resource: name})
-		if !ok || k.gvk.Version != reportVersion.Version {
+		k, ok := kinds.Find(schema.GroupResource{Group: reportVersion.Group, Resource: name})
+		if !ok || k.GVK.Version != reportVersion.Version {
 			return nil, fmt.Sprintf("the CustomResourceDefinition %s.%s with the version %s isn't installed",
 				name, reportVersion.Group, reportVersion.Version), nil
 		}
@@ -238,9 +270,12 @@ func (a *Auditor) loadReports(ctx context.Context, kinds clusterKinds) (map[stri
 // run is one audit.
 type run struct {
 	*Auditor
-	rules  []*policyv1alpha1.Rule
-	kinds  clusterKinds
-	owners *owners
+	rules []*policyv1alpha1.Rule
+	// exemptions by namespace. started decides which have expired.
+	exemptions map[string][]policyv1alpha1.Exemption
+	started    time.Time
+	kinds      served.Kinds
+	owners     *owners
 
 	mu         sync.Mutex
 	namespaces map[string]*namespaceReports
@@ -249,6 +284,7 @@ type run struct {
 	kept       map[schema.GroupResource]bool
 	unreadable map[schema.GroupResource]string
 	covered    map[string]int32 // by rule
+	exempted   map[string]int32 // by rule
 	pending    map[string]int32 // by rule
 
 	pendingObjects int
@@ -261,12 +297,12 @@ type run struct {
 
 // everything looks at every object that a rule can cover.
 func (r *run) everything(ctx context.Context) error {
-	for _, k := range r.kinds.kinds {
+	for _, k := range r.kinds.Kinds {
 		if !slices.ContainsFunc(r.rules, func(rule *policyv1alpha1.Rule) bool { return r.coversKind(rule, k) }) {
 			continue
 		}
 		list := &unstructured.UnstructuredList{}
-		list.SetGroupVersionKind(k.gvk.GroupVersion().WithKind(k.gvk.Kind + "List"))
+		list.SetGroupVersionKind(k.GVK.GroupVersion().WithKind(k.GVK.Kind + "List"))
 		err := eachPage(ctx, r.client, list, pageSize, func() error {
 			r.page(ctx, k, list.Items)
 			if ctx.Err() != nil {
@@ -284,12 +320,12 @@ func (r *run) everything(ctx context.Context) error {
 			return err
 		case apierrors.IsNotFound(err): // removed since discovery
 		case err != nil:
-			log.FromContext(ctx).Info("Could not read a kind that rules cover", "resource", k.resource.String(), "error", err.Error())
+			log.FromContext(ctx).Info("Could not read a kind that rules cover", "resource", k.Resource.String(), "error", err.Error())
 			reason := "could not be listed"
 			if apierrors.IsForbidden(err) {
 				reason = "forbidden"
 			}
-			r.unreadable[k.resource], r.kept[k.resource] = reason, true
+			r.unreadable[k.Resource], r.kept[k.Resource] = reason, true
 		}
 	}
 	return r.checkRules(ctx)
@@ -310,7 +346,7 @@ func (r *run) checkRules(ctx context.Context) error {
 	return nil
 }
 
-func (r *run) page(ctx context.Context, k kind, objects []unstructured.Unstructured) {
+func (r *run) page(ctx context.Context, k served.Kind, objects []unstructured.Unstructured) {
 	slots := make(chan struct{}, r.config.Concurrency)
 	var wg sync.WaitGroup
 	for i := range objects {
@@ -325,15 +361,19 @@ func (r *run) page(ctx context.Context, k kind, objects []unstructured.Unstructu
 	wg.Wait()
 }
 
-// covering returns the rules the object has to be judged against.
-//
-// Exemptions belong here once they exist: leave out the rules that the object is
-// exempt from. It is the only place where audit decides what a rule applies to.
-func (r *run) covering(ctx context.Context, k kind, object *unstructured.Unstructured) []*policyv1alpha1.Rule {
+// covering returns the rules the object has to be judged against, and the exemptions
+// that keep other rules from applying to it. It is the only place where audit decides
+// what a rule applies to.
+func (r *run) covering(ctx context.Context, k served.Kind, object *unstructured.Unstructured) ([]*policyv1alpha1.Rule, []exempted) {
+	if match.IsRestored(k.Resource, object.GetName()) {
+		return nil, nil
+	}
 	var rules []*policyv1alpha1.Rule
-	ownerResource, reference, created := r.owners.find(k, object)
+	var exemptions []exempted
+	resource := k.In(object.GetNamespace())
+	ownerResource, reference, created := match.OwnerOf(k.Resource, object)
 	for _, rule := range r.rules {
-		if !match.Covers(rule.Spec.Match, k.in(object.GetNamespace()), r.config.ExcludedNamespaces) {
+		if !match.Covers(rule.Spec.Match, resource, r.config.ExcludedNamespaces) {
 			continue
 		}
 		// The owner is judged instead, by this rule.
@@ -342,18 +382,25 @@ func (r *run) covering(ctx context.Context, k kind, object *unstructured.Unstruc
 		}, r.config.ExcludedNamespaces) && r.owners.exists(ctx, ownerResource, object.GetNamespace(), reference) {
 			continue
 		}
+		if e := match.Exemption(r.exemptions[object.GetNamespace()], rule.Name, resource, object.GetName(), r.started); e != nil {
+			exemptions = append(exemptions, exempted{rule, e})
+			continue
+		}
 		rules = append(rules, rule)
 	}
-	return rules
+	return rules, exemptions
 }
 
 // object judges an object unless the answer is known.
-func (r *run) object(ctx context.Context, k kind, object *unstructured.Unstructured) {
-	rules := r.covering(ctx, k, object)
+func (r *run) object(ctx context.Context, k served.Kind, object *unstructured.Unstructured) {
+	rules, exemptions := r.covering(ctx, k, object)
+	if len(exemptions) > 0 {
+		r.exempt(k, object, exemptions)
+	}
 	if len(rules) == 0 {
 		return
 	}
-	input := judge.Input{Object: object.Object, HasStatusSubresource: k.hasStatus}
+	input := judge.Input{Object: object.Object, HasStatusSubresource: k.HasStatus}
 	for _, rule := range rules {
 		input.Rules = append(input.Rules, judge.RuleFrom(rule))
 	}
@@ -396,6 +443,44 @@ func (r *run) object(ctx context.Context, k kind, object *unstructured.Unstructu
 	metrics.Judged(result.Verdicts)
 	r.breaker.observe(result.Verdicts, r.now())
 	s.judged(result)
+}
+
+// exempted is a rule that an exemption keeps from being applied to an object.
+type exempted struct {
+	rule      *policyv1alpha1.Rule
+	exemption *policyv1alpha1.Exemption
+}
+
+// exempt reports the rules that weren't applied.
+func (r *run) exempt(k served.Kind, object *unstructured.Unstructured, exemptions []exempted) {
+	reports := r.reportsOf(object.GetNamespace())
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := objectKey{k.Resource, object.GetName()}
+	previous := reports.skipped[key]
+	current := &skippedObject{
+		apiVersion: object.GetAPIVersion(), kind: object.GetKind(), uid: string(object.GetUID()), seen: true,
+	}
+	for _, e := range exemptions {
+		r.covered[e.rule.Name]++
+		r.exempted[e.rule.Name]++
+		s := skip{
+			rule: e.rule.Name, severity: e.rule.Spec.Severity, mode: e.rule.Spec.Mode, exemption: e.exemption.Name,
+			message: "Exempted: " + e.exemption.Spec.Reason, seconds: r.now().Unix(),
+		}
+		if e.exemption.Spec.ExpiresAt != nil {
+			s.expires = e.exemption.Spec.ExpiresAt.UTC().Format(time.RFC3339)
+		}
+		if previous != nil {
+			for _, p := range previous.rules {
+				if p.rule == s.rule && p.exemption == s.exemption {
+					s.seconds = p.seconds // since when it has been exempted
+				}
+			}
+		}
+		current.rules = append(current.rules, s)
+	}
+	reports.skipped[key] = current
 }
 
 func (r *run) reportsOf(namespace string) *namespaceReports {
@@ -543,6 +628,11 @@ func (r *run) prune() {
 				delete(n.findings, key)
 			}
 		}
+		for key, object := range n.skipped {
+			if !object.seen && !r.keep(key.resource) {
+				delete(n.skipped, key)
+			}
+		}
 		for resource, objects := range n.compliant {
 			for f, object := range objects {
 				if !object.seen && !r.keep(resource) {
@@ -554,5 +644,5 @@ func (r *run) prune() {
 }
 
 func (r *run) keep(resource schema.GroupResource) bool {
-	return r.kept[resource] || r.kinds.failed[resource.Group] != nil
+	return r.kept[resource] || r.kinds.Failed[resource.Group] != nil
 }

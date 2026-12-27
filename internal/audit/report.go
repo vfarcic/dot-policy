@@ -60,6 +60,7 @@ const (
 
 	resultFail  = "fail"
 	resultError = "error"
+	resultSkip  = "skip"
 
 	modelPrefix = "Written by a model: "
 )
@@ -76,6 +77,8 @@ const (
 	propertyMode        = "mode"
 	propertyRedacted    = "redactedFields"
 	propertyOutdated    = "outdated"
+	propertyExemption   = "exemption"
+	propertyExpires     = "expiresAt"
 
 	writtenByModel = "model"
 	propertyTrue   = "true"
@@ -151,6 +154,10 @@ func compareResources(a, b schema.GroupResource) int {
 	return cmp.Or(strings.Compare(a.Group, b.Group), strings.Compare(a.Resource, b.Resource))
 }
 
+func compareKeys(a, b objectKey) int {
+	return cmp.Or(compareResources(a.resource, b.resource), strings.Compare(a.name, b.name))
+}
+
 // finding is a rule that an object violates or couldn't be judged against.
 type finding struct {
 	rule     string
@@ -187,14 +194,54 @@ type compliant struct {
 	seen  bool
 }
 
+// skippedObject is an object that rules aren't applied to because of an exemption. Every
+// audit finds this out again, so it isn't needed to remember anything.
+type skippedObject struct {
+	apiVersion string
+	kind       string
+	uid        string
+	rules      []skip
+	seen       bool // in this audit
+}
+
+type skip struct {
+	rule      string
+	severity  policyv1alpha1.Severity
+	mode      policyv1alpha1.RuleMode
+	exemption string // name
+	expires   string
+	message   string
+	seconds   int64 // when it was noticed
+}
+
+func (o *skippedObject) results(namespace string, key objectKey) []reportResult {
+	results := make([]reportResult, 0, len(o.rules))
+	for _, s := range o.rules {
+		properties := map[string]string{
+			propertyResource: key.resource.String(), propertyMode: string(s.mode), propertyExemption: s.exemption,
+		}
+		if s.expires != "" {
+			properties[propertyExpires] = s.expires
+		}
+		results = append(results, reportResult{
+			Source: reportSource, Policy: s.rule, Severity: string(s.severity), Result: resultSkip, Scored: false, Message: s.message,
+			Timestamp:  reportTime{Seconds: s.seconds},
+			Resources:  []reportResource{{o.apiVersion, o.kind, namespace, key.name, o.uid}},
+			Properties: properties,
+		})
+	}
+	return results
+}
+
 // contents is what the reports of one namespace say.
 type contents struct {
+	skipped   map[objectKey]*skippedObject
 	findings  map[objectKey]*record
 	compliant map[schema.GroupResource]map[fingerprint]compliant
 }
 
 func newContents() contents {
-	return contents{findings: map[objectKey]*record{}, compliant: map[schema.GroupResource]map[fingerprint]compliant{}}
+	return contents{skipped: map[objectKey]*skippedObject{}, findings: map[objectKey]*record{}, compliant: map[schema.GroupResource]map[fingerprint]compliant{}}
 }
 
 func (c contents) addCompliant(r schema.GroupResource, f fingerprint, value compliant) {
@@ -265,23 +312,27 @@ func (c contents) reports(namespace string) ([]*policyReport, error) {
 		return nil
 	}
 
-	keys := slices.SortedFunc(maps.Keys(c.findings), func(a, b objectKey) int {
-		return cmp.Or(compareResources(a.resource, b.resource), strings.Compare(a.name, b.name))
-	})
-	for _, key := range keys {
-		r := c.findings[key]
-		results := c.results(namespace, key, r)
+	add := func(results []reportResult) error {
 		encoded, err := json.Marshal(results)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if current == nil || len(current.Results) > 0 && len(encoded) > bytesLeft {
 			if err := next(); err != nil {
-				return nil, err
+				return err
 			}
 		}
 		bytesLeft -= len(encoded)
 		current.Results = append(current.Results, results...)
+		return nil
+	}
+
+	for _, key := range slices.SortedFunc(maps.Keys(c.findings), compareKeys) {
+		r := c.findings[key]
+		results := c.results(namespace, key, r)
+		if err := add(results); err != nil {
+			return nil, err
+		}
 		current.Summary.Pass += int64(r.passed)
 		for _, result := range results {
 			if result.Result == resultFail {
@@ -290,6 +341,14 @@ func (c contents) reports(namespace string) ([]*policyReport, error) {
 				current.Summary.Error++
 			}
 		}
+	}
+
+	for _, key := range slices.SortedFunc(maps.Keys(c.skipped), compareKeys) {
+		results := c.skipped[key].results(namespace, key)
+		if err := add(results); err != nil {
+			return nil, err
+		}
+		current.Summary.Skip += int64(len(results))
 	}
 
 	// The resources' names can take more than the marks if there are many kinds with
@@ -361,6 +420,10 @@ func (c contents) readResult(result reportResult) {
 		return
 	}
 	object := result.Resources[0]
+	if result.Result == resultSkip {
+		c.readSkipped(result)
+		return
+	}
 	r := &record{
 		apiVersion: object.APIVersion, kind: object.Kind, uid: object.UID,
 		redacted: result.Properties[propertyRedacted], outdated: result.Properties[propertyOutdated] == propertyTrue,
@@ -385,6 +448,20 @@ func (c contents) readResult(result reportResult) {
 		rule: result.Policy, severity: policyv1alpha1.Severity(result.Severity),
 		mode:    policyv1alpha1.RuleMode(result.Properties[propertyMode]),
 		outcome: judge.Outcome(result.Properties[propertyOutcome]), reason: result.Properties[propertyReason],
+		message: result.Message, seconds: result.Timestamp.Seconds,
+	})
+}
+
+func (c contents) readSkipped(result reportResult) {
+	object := result.Resources[0]
+	key := objectKey{schema.ParseGroupResource(result.Properties[propertyResource]), object.Name}
+	if c.skipped[key] == nil {
+		c.skipped[key] = &skippedObject{apiVersion: object.APIVersion, kind: object.Kind, uid: object.UID}
+	}
+	c.skipped[key].rules = append(c.skipped[key].rules, skip{
+		rule: result.Policy, severity: policyv1alpha1.Severity(result.Severity),
+		mode:      policyv1alpha1.RuleMode(result.Properties[propertyMode]),
+		exemption: result.Properties[propertyExemption], expires: result.Properties[propertyExpires],
 		message: result.Message, seconds: result.Timestamp.Seconds,
 	})
 }

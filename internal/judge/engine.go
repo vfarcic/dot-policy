@@ -219,6 +219,12 @@ func (p *Prepared) Fingerprint() (Fingerprint, bool) {
 	return p.fingerprint, p.verdicts == nil
 }
 
+// Free reports whether Judge would answer without asking the judges, because the
+// verdicts are known or because they are being asked already.
+func (p *Prepared) Free() bool {
+	return p.verdicts != nil || len(p.judgment.rules) == 0 || p.engine.cache.has(p.judgment.key)
+}
+
 // Judge asks the judges. The time limit starts now.
 func (p *Prepared) Judge(ctx context.Context) Result {
 	return p.judgeUntil(ctx, time.Now().Add(p.engine.config.Timeout))
@@ -321,7 +327,7 @@ func trim(input Input) (map[string]any, error) {
 	if apiVersion == "" || kind == "" {
 		return nil, fmt.Errorf("%w: the object has no apiVersion or kind", ErrInvalidInput)
 	}
-	if metadata, ok := object["metadata"].(map[string]any); ok {
+	if metadata, ok := object[metadataField].(map[string]any); ok {
 		for _, field := range maintainedMetadata {
 			delete(metadata, field)
 		}
@@ -333,7 +339,7 @@ func trim(input Input) (map[string]any, error) {
 		}
 	}
 	if input.HasStatusSubresource {
-		delete(object, "status")
+		delete(object, statusField)
 	}
 	return object, nil
 }

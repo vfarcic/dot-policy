@@ -122,6 +122,15 @@ func (c *cache) join(ctx context.Context, key cacheKey, deadline time.Time, judg
 	}
 }
 
+// has reports whether the verdicts are known or being worked on.
+func (c *cache) has(key cacheKey) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, known := c.entries[key]
+	_, flying := c.flights[key]
+	return known || flying
+}
+
 func (c *cache) fly(ctx context.Context, key cacheKey, f *flight, judge func(context.Context) []Verdict) {
 	defer close(f.done)
 	defer f.abandon()

@@ -16,4 +16,12 @@ resources:
   kind: Rule
   path: github.com/vfarcic/dot-policy/api/v1alpha1
   version: v1alpha1
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: devopstoolkit.ai
+  group: policy
+  kind: Exemption
+  path: github.com/vfarcic/dot-policy/api/v1alpha1
+  version: v1alpha1
 version: "3"

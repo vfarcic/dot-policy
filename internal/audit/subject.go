@@ -23,19 +23,20 @@ import (
 
 	policyv1alpha1 "github.com/vfarcic/dot-policy/api/v1alpha1"
 	"github.com/vfarcic/dot-policy/internal/judge"
+	"github.com/vfarcic/dot-policy/internal/served"
 )
 
 // subject is an object that is being audited.
 type subject struct {
 	run         *run
-	kind        kind
+	kind        served.Kind
 	object      *unstructured.Unstructured
 	rules       []*policyv1alpha1.Rule
 	reports     *namespaceReports
 	fingerprint fingerprint // zero if there is none
 }
 
-func (s *subject) key() objectKey { return objectKey{s.kind.resource, s.object.GetName()} }
+func (s *subject) key() objectKey { return objectKey{s.kind.Resource, s.object.GetName()} }
 
 // known reports whether the object was judged before, exactly as it is now and by
 // the same rules, and it isn't time to ask again. It then marks the object as seen.
@@ -49,9 +50,9 @@ func (s *subject) known() bool {
 		s.refresh(r)
 		return true
 	}
-	if known, ok := s.reports.compliant[s.kind.resource][s.fingerprint]; ok {
+	if known, ok := s.reports.compliant[s.kind.Resource][s.fingerprint]; ok {
 		known.seen = true
-		s.reports.addCompliant(s.kind.resource, s.fingerprint, known)
+		s.reports.addCompliant(s.kind.Resource, s.fingerprint, known)
 		delete(s.reports.findings, s.key())
 		return true
 	}
@@ -129,7 +130,7 @@ func (s *subject) failed(failure judge.Failure) {
 // forgetting them would cost another judgment.
 func (s *subject) transient(result judge.Result) {
 	s.run.mu.Lock()
-	s.run.kept[s.kind.resource] = true
+	s.run.kept[s.kind.Resource] = true
 	_, known := s.reports.findings[s.key()]
 	s.run.mu.Unlock()
 	if known {
@@ -169,7 +170,7 @@ func (s *subject) judged(result judge.Result) {
 	}
 	if len(r.findings) == 0 {
 		delete(s.reports.findings, s.key())
-		s.reports.addCompliant(s.kind.resource, s.fingerprint, compliant{rules: uint16(min(r.passed, 1<<16-1)), seen: true})
+		s.reports.addCompliant(s.kind.Resource, s.fingerprint, compliant{rules: uint16(min(r.passed, 1<<16-1)), seen: true})
 		return
 	}
 	if r.failed() {

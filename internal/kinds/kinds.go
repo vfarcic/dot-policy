@@ -69,6 +69,18 @@ var builtInGroupKinds = sync.OnceValue(func() map[schema.GroupKind]bool {
 	return kinds
 })
 
+var builtInGroups = sync.OnceValue(func() map[string]bool {
+	groups := map[string]bool{}
+	for gvk := range builtIn() {
+		groups[gvk.Group] = true
+	}
+	return groups
+})
+
+// IsBuiltInGroup reports whether Kubernetes serves the group, which is empty for the
+// core group.
+func IsBuiltInGroup(group string) bool { return builtInGroups()[group] }
+
 // IsBuiltIn reports whether Kubernetes serves the kind in any version.
 func IsBuiltIn(kind schema.GroupKind) bool { return builtInGroupKinds()[kind] }
 
