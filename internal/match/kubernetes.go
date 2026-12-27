@@ -84,7 +84,7 @@ var kubernetesUsernames = KubernetesUsernames()
 // components.
 func IsKubernetes(username string) bool { return slices.Contains(kubernetesUsernames, username) }
 
-// maintained are kinds that Kubernetes writes itself and that no person can fix.
+// maintained are kinds that Kubernetes or its drivers write and that no person can fix.
 var maintained = []schema.GroupResource{
 	{Resource: "endpoints"},
 	{Resource: "componentstatuses"},
@@ -93,6 +93,9 @@ var maintained = []schema.GroupResource{
 	{Group: certificatesGroup, Resource: "podcertificaterequests"},
 	{Group: "networking.k8s.io", Resource: "ipaddresses"},
 	{Group: "internal.apiserver.k8s.io", Resource: "storageversions"},
+	// Drivers write these, whenever capacity or devices change.
+	{Group: "storage.k8s.io", Resource: "csistoragecapacities"},
+	{Group: "resource.k8s.io", Resource: "resourceslices"},
 }
 
 // IsMaintainedKind reports whether Kubernetes writes the objects of a kind. Many of

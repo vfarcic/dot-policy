@@ -145,7 +145,6 @@ rules:
   - resourceclaims
   - resourceclaimtemplates
   - resourcepoolstatusrequests
-  - resourceslices
   verbs:
   - list
 - apiGroups:
@@ -159,7 +158,6 @@ rules:
   resources:
   - csidrivers
   - csinodes
-  - csistoragecapacities
   - storageclasses
   - volumeattachments
   - volumeattributesclasses
