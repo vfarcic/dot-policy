@@ -39,6 +39,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/yaml"
@@ -239,6 +240,21 @@ func TestPermissions(t *testing.T) {
 	if entries := f.configuration().Webhooks; len(entries) != 2 {
 		t.Errorf("%d entries", len(entries))
 	}
+	watching := rest.CopyConfig(config)
+	watching.Impersonate = rest.ImpersonationConfig{UserName: managerName}
+	watcher, err := client.NewWithWatch(watching, client.Options{Scheme: scheme, Mapper: k8s.RESTMapper()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	noticed := false
+	r.watch(ctx, watcher, func() { noticed = true; cancel() })
+	if !noticed {
+		t.Error("it can't watch the configuration")
+	}
+	if _, err := watcher.Watch(t.Context(), &admissionregistrationv1.ValidatingWebhookConfigurationList{}); !apierrors.IsForbidden(err) {
+		t.Errorf("watching all configurations: %v", err)
+	}
 	// Renewing needs an update of the Secret.
 	r.now = func() time.Time { return time.Now().Add(certificateLifetime) }
 	if _, err := r.reconcile(t.Context()); err != nil {
@@ -362,6 +378,59 @@ func TestEnforcedCondition(t *testing.T) {
 		t.Errorf("audit's part is lost: %+v", enforced.Status)
 	}
 
+	// Somebody changes it, and it can't be repaired. What was true before doesn't count.
+	good := f.configuration().Webhooks
+	set := func(entries []admissionregistrationv1.ValidatingWebhook) {
+		t.Helper()
+		c := f.configuration()
+		c.Webhooks = entries
+		if err := k8s.Update(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	forbidden := apierrors.NewForbidden(admissionregistrationv1.Resource("x"), "x", errors.New("not today"))
+	r.Client = interceptor.NewClient(k8s.(client.WithWatch), interceptor.Funcs{
+		Update: func(context.Context, client.WithWatch, client.Object, ...client.UpdateOption) error { return forbidden },
+	})
+	for name, change := range map[string]func(*admissionregistrationv1.ValidatingWebhook){
+		"no entries":       nil,
+		"another resource": func(w *admissionregistrationv1.ValidatingWebhook) { w.Rules[0].Resources = []string{"services"} },
+		"only creations":   func(w *admissionregistrationv1.ValidatingWebhook) { w.Rules[0].Operations = w.Rules[0].Operations[:1] },
+		"another namespace": func(w *admissionregistrationv1.ValidatingWebhook) {
+			w.NamespaceSelector.MatchLabels = map[string]string{"a": "b"}
+		},
+		"another address": func(w *admissionregistrationv1.ValidatingWebhook) { w.ClientConfig.URL = new("https://127.0.0.1:1/x") },
+	} {
+		if change == nil {
+			set(nil)
+		} else {
+			changed := good[0].DeepCopy()
+			change(changed)
+			set([]admissionregistrationv1.ValidatingWebhook{*changed})
+		}
+		reconcile("not today")
+		if reason, status := f.enforcement("enforced"); reason != policyv1alpha1.ReasonConfigurationNotUpdated || status != metav1.ConditionFalse {
+			t.Errorf("%s: %s because of %s", name, status, reason)
+		}
+		// It is noticed when it is repaired.
+		set(good)
+		repaired := r.Client
+		r.Client = k8s
+		reconcile("")
+		r.Client = repaired
+		f.expectEnforcement("enforced", policyv1alpha1.ReasonActive, metav1.ConditionTrue)
+	}
+	r.Client = interceptor.NewClient(k8s.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, object client.Object, o ...client.GetOption) error {
+			if _, ok := object.(*admissionregistrationv1.ValidatingWebhookConfiguration); ok {
+				return forbidden
+			}
+			return c.Get(ctx, key, object, o...)
+		},
+	})
+	reconcile("not today")
+	f.expectEnforcement("enforced", policyv1alpha1.ReasonConfigurationNotUpdated, metav1.ConditionUnknown)
+
 	// The API server refuses an update for another reason than its content.
 	refuse := apierrors.NewForbidden(admissionregistrationv1.Resource("x"), "x", errors.New("not today"))
 	r.Client = interceptor.NewClient(k8s.(client.WithWatch), interceptor.Funcs{
@@ -391,6 +460,24 @@ func TestEnforcedCondition(t *testing.T) {
 	}
 	reconcile("")
 	f.expectEnforcement("enforced", "", "")
+}
+
+// TestChangedConfiguration: what somebody else does to the configuration is undone at once.
+func TestChangedConfiguration(t *testing.T) {
+	f := start(t, nil)
+	f.enforce(rule("r", on("configmaps"), ""))
+	for range 2 {
+		c := f.configuration()
+		c.Webhooks = nil
+		if err := k8s.Update(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		started := time.Now()
+		f.waitForConfiguration(1)
+		if took := time.Since(started); took > 5*time.Second {
+			t.Errorf("it takes %s", took)
+		}
+	}
 }
 
 // TestOldKubernetes has an API server that drops the conditions, as before 1.30.
@@ -620,6 +707,39 @@ func TestWebhooks(t *testing.T) {
 	if values := got[1].NamespaceSelector.MatchExpressions[0].Values; !slices.Contains(values, "kube-system") {
 		t.Errorf("excluded from blocking: %q", values)
 	}
+}
+
+// TestInEffect: a rule with wildcards isn't enforced for a group that is new.
+func TestInEffect(t *testing.T) {
+	r := rule("r", blocking("a", "b"), "*.example.com")
+	other := rule("other", nil, "apps")
+	address := func(string) admissionregistrationv1.WebhookClientConfig {
+		return admissionregistrationv1.WebhookClientConfig{URL: new("https://x")}
+	}
+	s := scope{ownNamespace: ownNamespace, rules: []*policyv1alpha1.Rule{r, other}, groups: []string{"x.example.com", appsv1.GroupName}}
+	s.current, _ = s.webhooks()
+	for i := range s.current {
+		s.current[i].ClientConfig = address("")
+		s.current[i].ClientConfig.CABundle = []byte("x")
+	}
+	check := func(what string, r *policyv1alpha1.Rule, entry string, want bool) {
+		t.Helper()
+		if got := s.inEffect(entry, r, address); got != want {
+			t.Errorf("%s, %s: %v", what, entry, got)
+		}
+	}
+	for _, entry := range []string{rulesEntry, blockingEntry} {
+		check("as written", r, entry, true)
+	}
+	check("doesn't block", other, blockingEntry, false)
+	check("all resources", rule("r", blocking(), "*.example.com"), rulesEntry, false)
+	s.groups = append(s.groups, "y.example.com")
+	for _, entry := range []string{rulesEntry, blockingEntry} {
+		check("a new group", r, entry, false)
+	}
+	check("a new group for others", other, rulesEntry, true)
+	s.groups = nil
+	check("without discovery", r, rulesEntry, true)
 }
 
 func TestConfig(t *testing.T) {

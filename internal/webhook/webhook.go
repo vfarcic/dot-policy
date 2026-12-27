@@ -219,13 +219,23 @@ func (r *reconciler) setup(mgr ctrl.Manager) error {
 	enqueue := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request { return request })
 	definition := &metav1.PartialObjectMetadata{}
 	definition.SetGroupVersionKind(crdVersion.WithKind("CustomResourceDefinition"))
+	var watching client.WithWatch
+	if r.ConfigurationName != "" {
+		var err error
+		if watching, err = client.NewWithWatch(mgr.GetConfig(), client.Options{Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper()}); err != nil {
+			return err
+		}
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("webhook").
 		Watches(&policyv1alpha1.Rule{}, enqueue, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		WatchesMetadata(definition, enqueue, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		// Without rules and CRDs there is no event.
-		WatchesRawSource(source.Func(func(_ context.Context, q queue) error {
+		WatchesRawSource(source.Func(func(ctx context.Context, q queue) error {
 			q.Add(request[0])
+			if watching != nil {
+				go r.watch(ctx, watching, func() { q.Add(request[0]) })
+			}
 			return nil
 		})).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1, RateLimiter: workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](

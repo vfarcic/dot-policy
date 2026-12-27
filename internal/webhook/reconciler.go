@@ -44,7 +44,7 @@ import (
 // wildcards stand for. The permission for the Secret is in
 // config/rbac/webhook_certificate_role.yaml, because it is limited to one namespace.
 //
-// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingwebhookconfigurations,resourceNames=dot-policy-webhook,verbs=get;update
+// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingwebhookconfigurations,resourceNames=dot-policy-webhook,verbs=get;update;watch
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;list;watch
 
 // reconciler keeps the webhook configuration and the certificate up to date, and says in
@@ -60,6 +60,10 @@ type reconciler struct {
 	// tooOld is the version of an API server that doesn't know conditions.
 	tooOld string
 }
+
+// watchInterval is how long to wait before watching the configuration again. The API
+// server ends every watch after a while.
+const watchInterval = 5 * time.Second
 
 // activationTime is how long API servers may take to notice a new configuration.
 const activationTime = 5 * time.Second
@@ -120,6 +124,7 @@ func (r *reconciler) update(ctx context.Context, s *scope) (notBlocking []string
 		}
 		return nil, notUpdated(err)
 	}
+	s.current, s.isRead = current.Webhooks, true
 	var errs []error
 	bundle, err := r.bundle(ctx, current)
 	if err != nil {
@@ -157,6 +162,7 @@ func (r *reconciler) update(ctx context.Context, s *scope) (notBlocking []string
 	for i, candidate := range candidates {
 		err := r.write(ctx, current, candidate)
 		if err == nil {
+			s.current = candidate.Webhooks
 			if i > 0 && i < len(candidates)-1 {
 				// All rules are enforced, so this isn't an enforcementError.
 				errs = []error{errors.New(errors.Join(errs...).Error())}
@@ -228,7 +234,8 @@ func (r *reconciler) report(ctx context.Context, s scope, notBlocking []string, 
 		var condition *metav1.Condition
 		if isEnforced(rule) {
 			condition = r.enforcement(s, rule, slices.Contains(notBlocking, rule.Name), err)
-			if condition.Status == metav1.ConditionFalse || condition.Reason == policyv1alpha1.ReasonActiveWithoutBlocking {
+			if condition.Status == metav1.ConditionFalse || condition.Reason == policyv1alpha1.ReasonActiveWithoutBlocking ||
+				condition.Reason == policyv1alpha1.ReasonConfigurationNotUpdated {
 				missing[condition.Reason]++
 			}
 		}
@@ -266,8 +273,14 @@ func (r *reconciler) enforcement(s scope, rule *policyv1alpha1.Rule, notBlocking
 		c.Reason, c.Message = policyv1alpha1.ReasonJudgesNotConfigured, "There are no judges: "+r.NoEngine+"."
 	case s.groups != nil && !s.isServed(rule):
 		c.Reason, c.Message = policyv1alpha1.ReasonGroupsNotServed, "The cluster has none of the rule's API groups."
-	case ok && !notBlocking && !isKnown:
-		c.Reason, c.Message = p.reason, "The webhook configuration couldn't be updated, so this version of the rule may not be enforced: "+message(p)
+	case ok && !s.isRead:
+		c.Status, c.Reason, c.Message = metav1.ConditionUnknown, p.reason, "The webhook configuration couldn't be read: "+message(p)
+	// What was true before doesn't count: somebody may have changed the configuration.
+	case ok && !s.inEffect(rulesEntry, rule, r.address):
+		c.Reason, c.Message = p.reason, "The webhook configuration doesn't cover this version of the rule and couldn't be updated: "+message(p)
+	case ok && blocksOnFailure(rule) && !s.inEffect(blockingEntry, rule, r.address):
+		c.Status, c.Reason, c.Message = metav1.ConditionTrue, policyv1alpha1.ReasonActiveWithoutBlocking,
+			"Violations are rejected, but nothing is blocked while dot-policy is down, because the webhook configuration couldn't be updated: "+message(p)
 	case !isKnown && r.now().Sub(r.updated) < activationTime:
 		c.Status, c.Reason, c.Message = metav1.ConditionUnknown, policyv1alpha1.ReasonActivating,
 			"The API servers were told about the rule a moment ago."
@@ -373,6 +386,27 @@ func (r *reconciler) readGroups(ctx context.Context, s *scope) error {
 		}
 	}
 	return nil
+}
+
+// watch calls changed whenever somebody changes the webhook configuration, and when it
+// starts to watch. It isn't needed for anything to work, only to notice changes at once.
+func (r *reconciler) watch(ctx context.Context, c client.WithWatch, changed func()) {
+	for ctx.Err() == nil {
+		watcher, err := c.Watch(ctx, &admissionregistrationv1.ValidatingWebhookConfigurationList{},
+			client.MatchingFields{"metadata.name": r.ConfigurationName})
+		if err != nil {
+			log.FromContext(ctx).Info("Can't watch the webhook configuration, so changes are noticed later", "error", err.Error())
+		} else {
+			for range watcher.ResultChan() {
+				changed()
+			}
+			watcher.Stop()
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(watchInterval):
+		}
+	}
 }
 
 func newCRDList() *metav1.PartialObjectMetadataList {

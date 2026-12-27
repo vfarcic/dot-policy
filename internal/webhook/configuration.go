@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -60,6 +61,10 @@ type scope struct {
 	// excludedNamespaces may contain wildcards.
 	excludedNamespaces []string
 	ownNamespace       string
+	// current are the entries that the API server has now. isRead is false if that isn't
+	// known.
+	current []admissionregistrationv1.ValidatingWebhook
+	isRead  bool
 }
 
 const (
@@ -87,25 +92,97 @@ func (s scope) webhooks() (entries []admissionregistrationv1.ValidatingWebhook, 
 		}
 	}
 	if rules := s.operations(enforced); len(rules) > 0 {
-		entries = append(entries, entry(rulesEntry, admissionregistrationv1.Ignore, rules, s.excludedNamespaces,
-			condition("not-an-update-by-kubernetes", fmt.Sprintf(
-				`!(has(request.userInfo.username) && (request.userInfo.username == %s || request.operation == 'UPDATE' && request.userInfo.username in %s))`,
-				quote(match.APIServer), quote(match.KubernetesUsernames()))),
-		))
+		entries = append(entries, s.enforcing(rules))
 	}
 	// Rules without a group in this cluster would take the place of others.
 	blocking = slices.DeleteFunc(blocking, func(rule *policyv1alpha1.Rule) bool { return !s.isServed(rule) })
 	covered, blocking, notBlocking := s.coveredByBlocking(blocking)
 	if rules := s.operations(blocking); len(rules) > 0 {
-		excluded := slices.Concat(s.excludedNamespaces, match.RecoveryNamespaces(s.ownNamespace))
-		entries = append(entries, entry(blockingEntry, admissionregistrationv1.Fail, rules, excluded,
-			condition("not-by-kubernetes", fmt.Sprintf(
-				`!(has(request.userInfo.username) && request.userInfo.username in %s)`, quote(match.KubernetesUsernames()))),
-			condition("not-needed-to-recover", neededToRecover()),
-			condition("not-excluded", covered),
-		))
+		entries = append(entries, s.blocking(rules, covered))
 	}
 	return entries, notBlocking
+}
+
+func (s scope) enforcing(rules []admissionregistrationv1.RuleWithOperations) admissionregistrationv1.ValidatingWebhook {
+	return entry(rulesEntry, admissionregistrationv1.Ignore, rules, s.excludedNamespaces,
+		condition("not-an-update-by-kubernetes", fmt.Sprintf(
+			`!(has(request.userInfo.username) && (request.userInfo.username == %s || request.operation == 'UPDATE' && request.userInfo.username in %s))`,
+			quote(match.APIServer), quote(match.KubernetesUsernames()))),
+	)
+}
+
+const notExcluded = "not-excluded"
+
+func (s scope) blocking(rules []admissionregistrationv1.RuleWithOperations, covered string) admissionregistrationv1.ValidatingWebhook {
+	excluded := slices.Concat(s.excludedNamespaces, match.RecoveryNamespaces(s.ownNamespace))
+	return entry(blockingEntry, admissionregistrationv1.Fail, rules, excluded,
+		condition("not-by-kubernetes", fmt.Sprintf(
+			`!(has(request.userInfo.username) && request.userInfo.username in %s)`, quote(match.KubernetesUsernames()))),
+		condition("not-needed-to-recover", neededToRecover()),
+		condition(notExcluded, covered),
+	)
+}
+
+// inEffect reports whether an entry that the API server has now does for the rule what
+// webhooks wants it to do: if it covers the rule and nobody changed it. address returns
+// where requests have to be sent. It says nothing about the certificate, except that there
+// has to be one.
+func (s scope) inEffect(name string, rule *policyv1alpha1.Rule, address func(entry string) admissionregistrationv1.WebhookClientConfig) bool {
+	i := slices.IndexFunc(s.current, func(w admissionregistrationv1.ValidatingWebhook) bool { return w.Name == name })
+	if i < 0 || len(s.current[i].ClientConfig.CABundle) == 0 {
+		return false
+	}
+	current := s.current[i].DeepCopy()
+	wanted := s.enforcing(nil)
+	if name == blockingEntry {
+		expression := ""
+		for _, c := range current.MatchConditions {
+			if c.Name == notExcluded {
+				expression = c.Expression
+			}
+		}
+		if !strings.Contains(expression, covers(rule.Spec.Match)) {
+			return false
+		}
+		wanted = s.blocking(nil, expression)
+	}
+	wanted.ClientConfig = address(name)
+	covered := current.Rules
+	current.Rules, current.ClientConfig.CABundle = nil, nil
+	if !equality.Semantic.DeepEqual(*current, wanted) {
+		return false
+	}
+	if s.groups == nil { // what is covered is all that is known
+		for _, o := range covered {
+			s.groups = append(s.groups, o.APIGroups...)
+		}
+	}
+	operations := s.covered(rule)
+	return len(operations) > 0 && !slices.ContainsFunc(operations, func(o admissionregistrationv1.RuleWithOperations) bool {
+		return !includes(covered, o)
+	})
+}
+
+// includes reports whether all that o has is somewhere in covered.
+func includes(covered []admissionregistrationv1.RuleWithOperations, o admissionregistrationv1.RuleWithOperations) bool {
+	for _, operation := range o.Operations {
+		for _, resource := range o.Resources {
+			groups := map[string]bool{}
+			for _, c := range covered {
+				if slices.Contains(c.Operations, operation) && slices.Contains(c.APIVersions, all) &&
+					(slices.Contains(c.Resources, resource) || slices.Contains(c.Resources, wildcardOf(resource))) &&
+					(*c.Scope == admissionregistrationv1.AllScopes || *c.Scope == *o.Scope) {
+					for _, group := range c.APIGroups {
+						groups[group] = true
+					}
+				}
+			}
+			if slices.ContainsFunc(o.APIGroups, func(group string) bool { return !groups[group] }) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (s scope) isServed(rule *policyv1alpha1.Rule) bool {
@@ -341,13 +418,17 @@ func union(a, b []string) []string {
 // doesn't accept next to it.
 func withoutCovered(resources []string) []string {
 	return slices.DeleteFunc(slices.Clone(resources), func(resource string) bool {
-		name, subresource, ok := strings.Cut(resource, "/")
-		wildcard := all
-		if ok {
-			wildcard += "/" + subresource
-		}
-		return name != all && slices.Contains(resources, wildcard)
+		wildcard := wildcardOf(resource)
+		return resource != wildcard && slices.Contains(resources, wildcard)
 	})
+}
+
+// wildcardOf returns what stands for all resources, or for a subresource of all.
+func wildcardOf(resource string) string {
+	if _, subresource, ok := strings.Cut(resource, "/"); ok {
+		return all + "/" + subresource
+	}
+	return all
 }
 
 // covered returns what one rule covers.
