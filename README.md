@@ -292,7 +292,7 @@ Nobody can use up the judges for the others. The service accounts of a namespace
 | `-admission-burst-per-user` | `500` | Judgments that somebody can cause at once |
 | `-admission-rate-per-user` | `2` | Judgments per second after that |
 
-A manifest that waits too long is rejected, not admitted. Otherwise flooding dot-policy would be a way around the rules. A tool that applies more than 500 new manifests at once may have to retry, as Argo CD and Flux do.
+Requests over 256 KiB also share a limit on memory, for all users together. A manifest that waits too long is rejected, not admitted. Otherwise flooding dot-policy would be a way around the rules. A tool that applies more than 500 new manifests at once may have to retry, as Argo CD and Flux do.
 
 The webhook can't tell the API server from another client. Whoever can reach its port can send it manifests under any username and cause paid calls. Limit access with a network policy if your cluster's network allows it.
 

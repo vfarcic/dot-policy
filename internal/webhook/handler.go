@@ -58,6 +58,8 @@ const (
 	// otherwise bring dot-policy down, after which everything is admitted.
 	largeBody = 256 << 10
 	maxLarge  = 2 * maxBody
+	// startOfBody has the ID of a request.
+	startOfBody = 4 << 10
 )
 
 // decision is the answer to a request.
@@ -112,8 +114,18 @@ func (h *admissionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if size < 0 || size > maxBody {
 			size = maxBody
 		}
-		if h.large.Acquire(ctx, size) != nil {
-			fail(http.StatusServiceUnavailable, errors.New("there are too many large requests"))
+		waiting, cancel := context.WithTimeout(ctx, maxWait)
+		defer cancel()
+		if h.large.Acquire(waiting, size) != nil {
+			// An error would admit it, and flooding would be a way around the rules. The
+			// answer needs only the ID at the start of the request.
+			start, _ := io.ReadAll(io.LimitReader(r.Body, startOfBody))
+			uid, ok := requestID(start)
+			if !ok {
+				fail(http.StatusServiceUnavailable, errors.New("there are too many large requests"))
+				return
+			}
+			h.respond(w, r, started, &admissionv1.AdmissionRequest{UID: uid}, tooMany())
 			return
 		}
 		defer h.large.Release(size)
@@ -144,14 +156,19 @@ func (h *admissionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, err)
 		return
 	}
+	h.respond(w, r, started, review.Request, d)
+}
+
+func (h *admissionHandler) respond(w http.ResponseWriter, r *http.Request, started time.Time,
+	request *admissionv1.AdmissionRequest, d decision) {
 	if r.URL.Path == blockingPath {
 		d.warnings = nil // the other entry has them
 	} else {
 		metrics.Admission(d.allowed, d.reason, time.Since(started))
-		h.record(review.Request, d)
+		h.record(request, d)
 	}
 
-	response := &admissionv1.AdmissionResponse{UID: review.Request.UID, Allowed: d.allowed, Warnings: d.warnings}
+	response := &admissionv1.AdmissionResponse{UID: request.UID, Allowed: d.allowed, Warnings: d.warnings}
 	if !d.allowed {
 		response.Result = &metav1.Status{
 			Status: metav1.StatusFailure, Code: d.code, Reason: statusReason(d.code), Message: d.message,

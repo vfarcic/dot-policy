@@ -133,6 +133,7 @@ spec:
 - **Blocking has a fixed list of exceptions** (`match.Recovery*`): what nodes, networking and dot-policy itself need after an outage. For these, no answer means admitted, although the rule says `Block`. The README lists them. Users have to exclude network and storage components outside `kube-system` themselves.
 - **Changes to the CRDs of `policy.devopstoolkit.ai` are never judged,** so that dot-policy can be repaired.
 - **One share of the judges per user** (4 at a time, 500 at once, then 2 per second), and one per namespace for service accounts. Above it a request is denied with "try again". Admitting would make flooding a way around the rules.
+- **Requests over 256 KiB share 14 MiB of memory,** so that nobody can bring dot-policy down with many large manifests. One that waits over 10 s is denied with "try again".
 - **No circuit breaker,** unlike audit. Whoever can make the judges fail would otherwise switch off the rules for everybody.
 - **Requests are answered within 27 s,** with `timeoutSeconds: 30`. If a judge or the wait takes longer, that is a judge failure.
 - **What was admitted without an answer is audited about a minute later.** The webhook sets `status.lastAdmittedUnjudged` in the rule, because only the leader audits. What is admitted while dot-policy is down is found by the next regular audit; the audit at its start finds it if all replicas were down.

@@ -66,7 +66,19 @@ func TestRequests(t *testing.T) {
 		t.Errorf("response = %+v", r)
 	}
 	if !h.large.TryAcquire(maxLarge) {
-		t.Error("the memory of large requests isn't given back")
+		t.Fatal("the memory of large requests isn't given back")
+	}
+
+	// While others use all of it, a large request must not be admitted.
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, rulesPath+"?timeout=1s",
+		strings.NewReader(`{"request": {"uid": "u", "object": "`+strings.Repeat("x", largeBody)+`"}}`)))
+	review = admissionv1.AdmissionReview{}
+	if err := json.Unmarshal(w.Body.Bytes(), &review); err != nil {
+		t.Fatalf("%v: %d %s", err, w.Code, w.Body)
+	}
+	if r := review.Response; r.UID != "u" || r.Allowed || r.Result.Code != http.StatusTooManyRequests {
+		t.Errorf("response = %+v", r)
 	}
 }
 
