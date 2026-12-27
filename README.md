@@ -240,7 +240,8 @@ What redaction guarantees:
 What it doesn't guarantee:
 
 - **It can't find every secret.** A password in a field called `note` is sent, and so is a private key that is compressed, encoded in base64 twice, URL-encoded (`%0A` between the lines) or split over several fields. In `["--token", "x"]`, `x` is sent if the list's name doesn't suggest a command line, or if the list has no name because a string holds nothing else. If you can't accept that, use self-hosted models.
-- The last line of a private key stays visible if it is under 20 characters and could be a name. The other lines are hidden. Conversely, random base64 of 40 characters or more shortly after a `BEGIN` line, such as a checksum, is hidden like a line of a key.
+- The last line of a private key stays visible if it is under 20 characters and could be a name, or if the lines are numbered. The other lines are hidden. Conversely, random base64 of 40 characters or more shortly after a `BEGIN` line, such as a checksum, is hidden like a line of a key.
+- In `name=value` text, a value without quotes ends at an escaped line break (`\n`), so that the lines after it stay visible. If a password contains those two characters, what follows them is sent.
 - YAML and JSON inside strings are parsed four levels deep. Below that, and in text that isn't valid YAML, only known formats and `name=value` text are found.
 - It also works the other way: the judges can't see a value that is redacted, so whoever writes a manifest can hide a value from the rules by giving it a name like `token`. In a list of arguments, `--token` hides the next item, unless that is only punctuation, such as `*`, or starts with `-`.
 

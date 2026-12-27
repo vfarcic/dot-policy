@@ -74,6 +74,10 @@ var (
 		`("[^"\n]*"|'[^'\n]*'|[^\s"',;&}]+)`)
 	urlPrefix   = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*$`)
 	portAndPath = regexp.MustCompile(`^[0-9]{1,5}[/,?#]`)
+
+	// Escapes in text that isn't parsed. Their backslashes may be escaped too.
+	escapedLineBreak = regexp.MustCompile(`\\+(?:[nr]|u000[aAdD])`)
+	escapedCharacter = regexp.MustCompile(`\\+(?:[nrtbf]|u[0-9a-fA-F]{4})`)
 )
 
 // formats finds what looks like a secret whatever the field is called. Only the
@@ -88,37 +92,57 @@ func (f *finder) formats(s string, commands bool) []span {
 			spans = append(spans, span{start, end})
 		}
 	}
+	// The letter of an escape isn't part of what follows it.
+	unescaped := f.blank(escapedCharacter, s)
 	for _, format := range formats {
 		if !strings.Contains(s, format.hint) {
 			continue
 		}
-		for _, at := range f.matches(format.pattern, s) {
+		for _, at := range f.matches(format.pattern, unescaped) {
 			start, end := at[2*format.group], at[2*format.group+1]
 			if format.accept == nil || format.accept(s[start:end]) {
 				hide(start, end)
 			}
 		}
 	}
+	// What is assigned ends with its line, as it does once the text is parsed. Other
+	// escapes can be part of a value.
+	lines := f.blank(escapedLineBreak, s)
 	if f.work.spend(len(s)) {
-		for _, password := range urlPasswords(s) {
+		for _, password := range urlPasswords(lines) {
 			hide(password.start, password.end)
 		}
 	}
 	if commands {
-		for _, at := range f.matches(flagValue, s) {
+		for _, at := range f.matches(flagValue, lines) {
 			value := assigned(s, at[4], at[5])
 			if isSecretFlag(s[at[2]:at[3]]) && hasLetterOrDigit(s[value.start:value.end]) {
 				hide(value.start, value.end)
 			}
 		}
 	}
-	for _, at := range f.matches(assignment, s) {
+	for _, at := range f.matches(assignment, lines) {
 		if classify(s[at[2]:at[3]]) != notSensitive {
 			value := assigned(s, at[4], at[5])
 			hide(value.start, value.end)
 		}
 	}
 	return spans
+}
+
+// blank returns s with white space in place of the escapes. Positions stay the same.
+// The white space is one that a value in quotes may contain, unlike a line break.
+func (f *finder) blank(escapes *regexp.Regexp, s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	text := []byte(s)
+	for _, at := range f.matches(escapes, s) {
+		for i := at[0]; i < at[1]; i++ {
+			text[i] = '\f'
+		}
+	}
+	return string(text)
 }
 
 // matches returns the positions of the pattern's matches and groups. RE2 needs
