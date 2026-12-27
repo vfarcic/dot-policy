@@ -60,6 +60,10 @@ vet: ## Run go vet against code.
 test: manifests generate fmt vet setup-envtest ## Run tests.
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test ./... -coverprofile cover.out
 
+.PHONY: kinds
+kinds: setup-envtest ## Regenerate internal/kinds/builtin.txt after a change of the Kubernetes version.
+	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test ./internal/kinds -run TestBuiltIn -update
+
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
 	"$(GOLANGCI_LINT)" run
@@ -87,8 +91,9 @@ vulncheck: govulncheck ## Report known vulnerabilities the code can reach. Fails
 ##@ Build
 
 .PHONY: build
-build: manifests generate fmt vet ## Build manager binary.
+build: manifests generate fmt vet ## Build the manager and the rule-testing CLI.
 	go build -o bin/manager cmd/main.go
+	go build -o bin/rule-test ./cmd/rule-test
 
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host.

@@ -1,0 +1,522 @@
+/*
+Copyright The dot-policy Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/vfarcic/dot-policy/internal/judge/jev"
+	"github.com/vfarcic/dot-policy/internal/judge/openai"
+)
+
+const (
+	bundled = "../../examples/databases-stay-internal"
+
+	configMap = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm}\n"
+	crdFlag   = "-crds"
+	jsonFlag  = "-output=json"
+	ruleA     = "a.yaml"
+	ruleB     = "b.yaml"
+	goodFile  = "examples/admit/good.yaml"
+	badFile   = "examples/reject/bad.yaml"
+	bad       = "data: {note: VIOLATES-A}\n"
+)
+
+func rule(name string) string {
+	return "apiVersion: policy.devopstoolkit.ai/v1alpha1\nkind: Rule\nmetadata: {name: " + name + "}\n" +
+		"spec: {rule: Text of " + name + "., match: {apiGroups: [\"\", example.com]}}\n"
+}
+
+// judges are fake: a manifest with VIOLATES-A violates the rule "Text of a.", and
+// so on. The LLM overturns the score of one with OVERTURN.
+type judges struct {
+	t      *testing.T
+	mu     sync.Mutex
+	bodies []string
+	// flaky makes every second score of a manifest with FLAKY low.
+	flaky int
+	// down is the path that answers with an error.
+	down string
+}
+
+func newJudges(t *testing.T) *judges {
+	t.Helper()
+	for _, variable := range os.Environ() {
+		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, envPrefix) {
+			t.Setenv(name, "")
+		}
+	}
+	j := &judges{t: t}
+	server := httptest.NewServer(j)
+	t.Cleanup(server.Close)
+	t.Setenv(jev.KeyEnv, "k")
+	t.Setenv(openai.KeyEnv, "k")
+	t.Setenv("DOT_POLICY_JEV_URL", server.URL)
+	t.Setenv("DOT_POLICY_LLM_URL", server.URL)
+	t.Setenv("DOT_POLICY_ALLOW_HTTP", "true")
+	return j
+}
+
+func (j *judges) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		j.t.Error(err)
+	}
+	body := string(data)
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.bodies = append(j.bodies, body)
+	if r.URL.Path == j.down {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	violated := func(id string) bool {
+		for _, name := range []string{"a", "b"} {
+			if strings.Contains(body, id+": Text of "+name+".") {
+				return strings.Contains(body, "VIOLATES-"+strings.ToUpper(name))
+			}
+		}
+		return false
+	}
+	ids := []string{"R1", "R2"}
+	if r.URL.Path == "/systemone" {
+		flaky := false
+		if strings.Contains(body, "FLAKY") {
+			j.flaky++
+			flaky = j.flaky%2 == 0
+		}
+		answers := map[string]any{}
+		for _, id := range ids {
+			score := 0.9
+			if violated(id) || flaky || strings.Contains(body, "OVERTURN") {
+				score = 0
+			}
+			answers[id] = map[string]any{"type": "noul", "noul": score}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"answers": answers})
+		return
+	}
+	var reviews []map[string]string
+	for _, id := range ids {
+		if !strings.Contains(body, id+": Text") {
+			continue
+		}
+		verdict := "not_violated"
+		if violated(id) || strings.Contains(body, "FLAKY") {
+			verdict = "violated"
+		}
+		reviews = append(reviews, map[string]string{"rule": id, "explanation": "because of x", "verdict": verdict})
+	}
+	content, _ := json.Marshal(map[string]any{"reviews": reviews})
+	_ = json.NewEncoder(w).Encode(map[string]any{"choices": []map[string]any{
+		{"finish_reason": "stop", "message": map[string]string{"content": string(content)}},
+	}})
+}
+
+type files map[string]string
+
+// with returns the files for a run of rule a that passes, changed by more.
+func with(more files) files {
+	all := files{ruleA: rule("a"), goodFile: configMap, badFile: configMap + bad}
+	maps.Copy(all, more)
+	return all
+}
+
+// execute writes the files and runs the command in their folder. Files without
+// content are left out.
+func execute(t *testing.T, content files, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	dir := t.TempDir()
+	for name, text := range content {
+		if text == "" {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(dir)
+	var out, errs strings.Builder
+	code = run(t.Context(), append([]string{"-examples", "examples"}, args...), &out, &errs)
+	return code, out.String(), errs.String()
+}
+
+func decode(t *testing.T, stdout string) report {
+	t.Helper()
+	var r report
+	if err := json.Unmarshal([]byte(stdout), &r); err != nil {
+		t.Fatalf("%v in %s", err, stdout)
+	}
+	return r
+}
+
+func TestPassed(t *testing.T) {
+	newJudges(t)
+	code, stdout, stderr := execute(t, with(files{
+		// All differ, because identical manifests judged at the same time share a request.
+		"examples/admit/deeper/two.yml": configMap + "data: {x: y}\n---\n" +
+			configMap + "data: {note: OVERTURN, password: hunter22}\n",
+		"examples/README.md":       "ignored",
+		"examples/admit/README.md": "ignored",
+	}), ruleA)
+	if code != exitPassed || stderr != "" {
+		t.Fatalf("exit code %d\n%s%s", code, stdout, stderr)
+	}
+	for _, want := range []string{
+		"OK          admit/good.yaml: ConfigMap cm\n  expected: admit\n  actual: admit\n" +
+			"    a: Passed (score 0.900, threshold 0.70)\n",
+		"OK          admit/deeper/two.yml (document 2): ConfigMap cm\n",
+		"a: Overturned (score 0.000, threshold 0.70)\n      LLM: because of x\n  redacted: data.password\n",
+		"  expected: reject by a\n  actual: reject by a\n" +
+			"    a: Violated (score 0.000, threshold 0.70)\n      LLM: because of x\n",
+		"Result: passed. 4 examples: 4 matched, 0 mismatched, 0 unstable, 0 not judged. 6 requests to the judges.\n",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("no %q in\n%s", want, stdout)
+		}
+	}
+	if strings.Contains(stdout, "hunter22") {
+		t.Errorf("a secret is in\n%s", stdout)
+	}
+}
+
+func TestMismatches(t *testing.T) {
+	newJudges(t)
+	code, stdout, _ := execute(t, files{
+		ruleA:            rule("a"),
+		goodFile:         configMap + bad,
+		badFile:          configMap,
+		"examples/other": "ignored, because it isn't a manifest",
+	}, jsonFlag, ruleA)
+	r := decode(t, stdout)
+	if code != exitFailed || r.Result != resultFailed || r.Summary.Mismatched != 2 {
+		t.Fatalf("exit code %d\n%s", code, stdout)
+	}
+	good, wrong := r.Examples[0], r.Examples[1]
+	if good.Expected != admit || good.Runs[0].Actual != reject || good.Runs[0].Verdicts[0].Explanation != "because of x" ||
+		*good.Runs[0].Verdicts[0].Score != 0 {
+		t.Errorf("admit example = %+v", good)
+	}
+	if wrong.Expected != reject || wrong.Rule != "a" || wrong.Runs[0].Actual != admit {
+		t.Errorf("reject example = %+v", wrong)
+	}
+}
+
+// TestJudgeFailure checks that no failure counts as the expected answer.
+func TestJudgeFailure(t *testing.T) {
+	for _, path := range []string{"/systemone", "/chat/completions"} {
+		t.Run(path, func(t *testing.T) {
+			newJudges(t).down = path
+			code, stdout, _ := execute(t, with(files{goodFile: configMap + "data: {note: OVERTURN}\n"}), jsonFlag, ruleA)
+			r := decode(t, stdout)
+			if code != exitIncomplete || r.Result != resultIncomplete || r.Summary.NotJudged != 2 {
+				t.Fatalf("exit code %d\n%s", code, stdout)
+			}
+			run := r.Examples[0].Runs[0]
+			if run.Actual != unknown || !strings.Contains(run.Verdicts[0].Explanation, "HTTP status 401") {
+				t.Errorf("run = %+v", run)
+			}
+		})
+	}
+	t.Run("too big", func(t *testing.T) {
+		newJudges(t)
+		huge := configMap + bad + "binaryData: {x: " + strings.Repeat("a", 200_000) + "}\n"
+		code, stdout, _ := execute(t, with(files{badFile: huge}), ruleA)
+		if code != exitIncomplete || !strings.Contains(stdout, "NOT JUDGED  reject/bad.yaml") {
+			t.Errorf("exit code %d\n%s", code, stdout)
+		}
+	})
+}
+
+func TestCallLimit(t *testing.T) {
+	j := newJudges(t)
+	code, stdout, _ := execute(t, with(nil), "-max-calls=2", "-concurrency=1", ruleA)
+	if code != exitIncomplete || len(j.bodies) != 2 ||
+		!strings.Contains(stdout, "the call limit (-max-calls) is reached") {
+		t.Errorf("exit code %d, %d requests\n%s", code, len(j.bodies), stdout)
+	}
+	code, stdout, _ = execute(t, with(nil), "-max-calls=3", "-repeats=2", ruleA)
+	if code != exitIncomplete || len(j.bodies) != 2 || !strings.Contains(stdout, "at least 4 requests") {
+		t.Errorf("exit code %d, %d requests\n%s", code, len(j.bodies), stdout)
+	}
+}
+
+func TestRepeats(t *testing.T) {
+	j := newJudges(t)
+	flaky := with(files{goodFile: configMap + "data: {note: FLAKY}\n"})
+	code, stdout, _ := execute(t, flaky, jsonFlag, "-repeats=4", ruleA)
+	r := decode(t, stdout)
+	if code != exitFailed || r.Summary.Unstable != 1 || r.Summary.Matched != 1 {
+		t.Fatalf("exit code %d\n%s", code, stdout)
+	}
+	if e := r.Examples[0]; e.Status != statusUnstable || len(e.Runs) != 4 || e.matched() != 2 {
+		t.Errorf("example = %+v", e)
+	}
+	// Nothing comes from a cache: 4 and 2 for the flaky example, 8 for the other.
+	if len(j.bodies) != 14 || r.Summary.Requests != 14 {
+		t.Errorf("%d requests, reported %d", len(j.bodies), r.Summary.Requests)
+	}
+	_, stdout, _ = execute(t, flaky, "-repeats=2", ruleA)
+	if !strings.Contains(stdout, "UNSTABLE    admit/good.yaml: ConfigMap cm\n  expected: admit\n"+
+		"  as expected in 1 of 2 runs\n  run 1: admit\n") {
+		t.Errorf("text = %s", stdout)
+	}
+}
+
+// TestNothingGivesTheAnswerAway checks what reaches the judges.
+func TestNothingGivesTheAnswerAway(t *testing.T) {
+	j := newJudges(t)
+	code, stdout, _ := execute(t, files{
+		ruleA:                           "# commentinrule\n" + rule("a"),
+		"examples/reject/a/pathto.yaml": "# commentinexample\n" + configMap + bad,
+	}, ruleA)
+	if code != exitPassed || len(j.bodies) != 2 {
+		t.Fatalf("exit code %d, %d requests\n%s", code, len(j.bodies), stdout)
+	}
+	for _, body := range j.bodies {
+		for _, hint := range []string{"comment", "pathto", "examples", "reject/", ruleA} {
+			if strings.Contains(body, hint) {
+				t.Errorf("%q is in %s", hint, body)
+			}
+		}
+	}
+}
+
+func TestSeveralRules(t *testing.T) {
+	newJudges(t)
+	both := configMap + "data: {note: VIOLATES-A VIOLATES-B}\n"
+	code, stdout, _ := execute(t, files{
+		ruleA: rule("a") + "---\n" + rule("b"), goodFile: configMap,
+		"examples/reject/a/bad.yaml":   configMap + bad,
+		"examples/reject/b/both.yaml":  both,
+		"examples/reject/b/wrong.yaml": configMap + bad, // rejected, but not by b
+	}, jsonFlag, ruleA)
+	r := decode(t, stdout)
+	if code != exitFailed || r.Summary.Matched != 3 || r.Summary.Mismatched != 1 {
+		t.Fatalf("exit code %d\n%s", code, stdout)
+	}
+	if e := r.Examples[2]; e.Status != statusMatched || !reflect.DeepEqual(e.Runs[0].RejectedBy, []string{"a", "b"}) {
+		t.Errorf("both = %+v", e)
+	}
+	if e := r.Examples[3]; e.Status != statusMismatched || e.Rule != "b" || e.Runs[0].Actual != reject {
+		t.Errorf("wrong = %+v", e)
+	}
+}
+
+func TestUntestedRule(t *testing.T) {
+	newJudges(t)
+	code, stdout, _ := execute(t, files{
+		ruleA: rule("a"), ruleB: strings.ReplaceAll(rule("b"), `"", `, ""), goodFile: configMap,
+	}, ruleA, ruleB)
+	if code != exitPassed || !strings.Contains(stdout, "WARNING     no example tests the rule b\n") {
+		t.Errorf("exit code %d\n%s", code, stdout)
+	}
+}
+
+const definition = `
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: things.example.com}
+spec:
+  group: example.com
+  scope: Namespaced
+  names: {kind: Thing, plural: things}
+  versions:
+  - {name: v1, served: true, storage: true, SUBRESOURCES schema: {openAPIV3Schema: {type: object, properties: {
+      spec: {type: object, properties: {hidden: {type: string, format: password}}}}}}}
+`
+
+func TestCustomResource(t *testing.T) {
+	const thing = "apiVersion: example.com/v1\nkind: Thing\nmetadata: {name: x}\n" +
+		"spec: {hidden: abcdefgh}\nstatus: {note: VIOLATES-A}\n"
+	for name, tt := range map[string]struct {
+		subresources string
+		code         int
+	}{
+		// Kubernetes maintains the status only where it is a subresource.
+		"with status subresource": {"subresources: {status: {}},", exitPassed},
+		"status is plain data":    {"", exitFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			newJudges(t)
+			code, stdout, _ := execute(t, files{
+				ruleA: rule("a"), goodFile: thing,
+				"examples/crds/things.yaml": strings.Replace(definition, "SUBRESOURCES", tt.subresources, 1),
+			}, crdFlag, "examples/crds", ruleA)
+			if code != tt.code || !strings.Contains(stdout, "redacted: spec.hidden") {
+				t.Errorf("exit code %d\n%s", code, stdout)
+			}
+		})
+	}
+}
+
+// TestProblems checks mistakes in files. None of them may cost a request.
+func TestProblems(t *testing.T) {
+	inSystem := strings.Replace(configMap, "name: cm", "name: cm, namespace: kube-system", 1)
+	excluding := strings.Replace(rule("a"), "example.com]", "example.com], namespaces: {exclude: [default]}", 1)
+	for name, tt := range map[string]struct {
+		files files
+		args  []string
+		want  string
+	}{
+		"no rule file": {files{ruleA: ""}, nil, "PROBLEM     a.yaml: open a.yaml"},
+		"invalid rule": {files{ruleA: strings.Replace(rule("a"), "Text of a.", `""`, 1)}, nil,
+			"a.yaml: document 1: spec.rule"},
+		"same rule twice": {files{ruleB: rule("a")}, []string{ruleB}, "b.yaml: the rule a is already in a.yaml"},
+		"no examples": {files{goodFile: "", badFile: "", "examples/README.md": "x"}, nil,
+			"there are no examples in examples"},
+		"no folder": {files{goodFile: "", badFile: ""}, nil, "-examples: open examples"},
+		"misspelled": {files{"examples/rejects/x.yaml": configMap}, nil,
+			"rejects: it is neither in admit nor in reject"},
+		"outside": {files{"examples/x.yaml": configMap}, nil,
+			"x.yaml: it is neither in admit nor in reject"},
+		"file for folder": {files{goodFile: "", "examples/admit": "x"}, nil, "admit: it has to be a folder"},
+		"empty file":      {files{goodFile: "# nothing"}, nil, "admit/good.yaml: there is no manifest"},
+		"broken YAML":     {files{goodFile: "a: ["}, nil, "admit/good.yaml: document 1: "},
+		"no kind": {files{goodFile: "apiVersion: v1"}, nil,
+			"admit/good.yaml (document 1): it needs an apiVersion and a kind"},
+		"unknown kind": {files{goodFile: configMap + "---\napiVersion: example.com/v1\nkind: Thing"}, nil,
+			"admit/good.yaml (document 2): unknown kind Thing in example.com/v1"},
+		"list": {files{goodFile: "apiVersion: v1\nkind: List\nitems: []"}, nil, "separate its items"},
+		"never judged": {files{goodFile: "apiVersion: v1\nkind: Secret"}, nil,
+			"secrets in the API group \"\" and the namespace \"default\" are never judged"},
+		"not covered": {files{goodFile: "apiVersion: apps/v1\nkind: Deployment"}, nil,
+			"it tests nothing: no rule covers deployments"},
+		"excluded": {files{ruleA: excluding}, nil,
+			"no rule covers configmaps in the API group \"\" and the namespace \"default\""},
+		"system namespace": {files{goodFile: inSystem}, nil,
+			"no rule covers"},
+		"which rule": {files{ruleB: rule("b")}, []string{ruleB},
+			"reject/bad.yaml: several rules are given: move it to reject/<name"},
+		"no such rule": {files{"examples/reject/c/x.yaml": configMap}, nil,
+			"reject/c isn't named after one of the given rules"},
+		"wrong rule": {files{badFile: "", "examples/reject/b/x.yaml": configMap,
+			ruleB: strings.ReplaceAll(rule("b"), `"", `, "")},
+			[]string{ruleB}, "it can't be rejected by b, which doesn't cover configmaps"},
+		"no CRDs": {nil, []string{crdFlag, "missing", ruleB}, "-crds: open missing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := newJudges(t)
+			// Flags go before the rule files.
+			args := append([]string{ruleA}, tt.args...)
+			if len(tt.args) > 1 {
+				args = append(tt.args[:2:2], ruleA)
+			}
+			code, stdout, stderr := execute(t, with(tt.files), args...)
+			if code != exitIncomplete || !strings.Contains(stdout, tt.want) || stderr != "" {
+				t.Errorf("exit code %d, want %q in\n%s%s", code, tt.want, stdout, stderr)
+			}
+			if len(j.bodies) != 0 {
+				t.Errorf("%d requests", len(j.bodies))
+			}
+		})
+	}
+}
+
+func TestProblemsAsJSON(t *testing.T) {
+	newJudges(t)
+	code, stdout, _ := execute(t, with(files{goodFile: "apiVersion: v1\nkind: Secret", badFile: "a: ["}), jsonFlag, ruleA)
+	r := decode(t, stdout)
+	if code != exitIncomplete || r.Result != resultIncomplete || len(r.Problems) != 2 || r.Problems[0].Document != 1 ||
+		r.Problems[1].File != "reject/bad.yaml" || !strings.Contains(stdout, `"examples": []`) {
+		t.Errorf("exit code %d\n%s", code, stdout)
+	}
+}
+
+func TestUsage(t *testing.T) {
+	for name, tt := range map[string]struct {
+		args []string
+		env  [2]string
+		want string
+	}{
+		"no rules":         {nil, [2]string{}, "no rule file"},
+		"unknown flag":     {[]string{"-nope", ruleA}, [2]string{}, "-nope"},
+		"flag after rules": {[]string{ruleA, "-repeats=2"}, [2]string{}, "flags have to come before"},
+		"no folder":        {[]string{"-examples=", ruleA}, [2]string{}, "-examples is required"},
+		"output":           {[]string{"-output=xml", ruleA}, [2]string{}, "text or json"},
+		"repeats":          {[]string{"-repeats=0", ruleA}, [2]string{}, "at least 1"},
+		"environment":      {[]string{ruleA}, [2]string{"DOT_POLICY_REPEATS", "many"}, "DOT_POLICY_REPEATS"},
+		"threshold":        {[]string{"-threshold=0", ruleA}, [2]string{}, "-threshold must be"},
+		"no key":           {[]string{ruleA}, [2]string{jev.KeyEnv, ""}, "TYPESAFE_API_KEY is not set"},
+		"http":             {[]string{"-allow-http=false", ruleA}, [2]string{}, "must be https"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := newJudges(t)
+			if tt.env[0] != "" {
+				t.Setenv(tt.env[0], tt.env[1])
+			}
+			code, stdout, stderr := execute(t, with(nil), tt.args...)
+			if code != exitIncomplete || !strings.Contains(stdout+stderr, tt.want) || len(j.bodies) != 0 {
+				t.Errorf("exit code %d, %d requests\n%s%s", code, len(j.bodies), stdout, stderr)
+			}
+		})
+	}
+	code, _, stderr := execute(t, nil, "-help")
+	if code != exitPassed || !strings.Contains(stderr, "-max-calls") {
+		t.Errorf("help: exit code %d\n%s", code, stderr)
+	}
+}
+
+// TestSettings checks that flags win over the environment, and that both reach the
+// judges.
+func TestSettings(t *testing.T) {
+	j := newJudges(t)
+	t.Setenv("DOT_POLICY_JEV_MODEL", "from-env")
+	t.Setenv("DOT_POLICY_LLM_MODEL", "from-env")
+	t.Setenv("DOT_POLICY_THRESHOLD", "0.95") // above the fake's 0.9
+	t.Setenv("DOT_POLICY_REPEATS", "")
+	code, stdout, stderr := execute(t, with(files{badFile: ""}), "-llm-model=from-flag", ruleA)
+	if code != exitPassed || len(j.bodies) != 2 {
+		t.Fatalf("exit code %d, %d requests\n%s%s", code, len(j.bodies), stdout, stderr)
+	}
+	if !strings.Contains(j.bodies[0], `"model":"from-env"`) || !strings.Contains(j.bodies[1], `"model":"from-flag"`) {
+		t.Errorf("requests = %s", j.bodies)
+	}
+}
+
+func TestPrintable(t *testing.T) {
+	if got := printable("é a\n::error::\x1b[2J\u202e"); got != `é a\n::error::\x1b[2J\u202e` {
+		t.Errorf("got %s", got)
+	}
+}
+
+// TestBundledExample checks that the example in the repository can be used. What
+// the real judges say about it is not tested here.
+func TestBundledExample(t *testing.T) {
+	j := newJudges(t)
+	var out, errs strings.Builder
+	code := run(t.Context(), []string{"-examples", bundled, jsonFlag, bundled + "/rule.yaml"}, &out, &errs)
+	r := decode(t, out.String())
+	// The fake judges admit everything.
+	if code != exitFailed || r.Summary.Examples != 5 || r.Summary.Mismatched != 2 || len(j.bodies) != 5 {
+		t.Errorf("exit code %d\n%s%s", code, out.String(), errs.String())
+	}
+}

@@ -131,6 +131,17 @@ For the webhook slice:
 - **Open, for the user:** deny in `Enforce` mode, whatever `onJudgeFailure` says, when the LLM refused (`Refused`) or its answer was cut off (`CutOff`)? The author can provoke either, after the decision model has already flagged the manifest. The engine reports both reasons and doesn't decide.
 - **Open, for the user:** whether to show users which fields were redacted. The engine returns their paths, without values.
 
+### Rule testing
+
+`cmd/rule-test` runs the engine on example manifests. It is a separate binary, so the image and the chart hold only the manager. See the README for how to use it. Choices made while building it:
+
+- The expected answer is the folder, `admit/` or `reject/`. With several rules, `reject/<rule name>/` says which rule has to reject the example. Other rules may reject it too.
+- A manifest is judged against all given rules that cover it, in one request, as at admission.
+- Mistakes in files stop the run before any paid call. They include unknown fields in a Rule, as with `kubectl`, and examples that no rule covers. A rule without examples is only a warning.
+- An example that is unstable across repeats fails the test. An incomplete test (exit code 2) takes precedence over a failed one (1).
+- Built-in kinds come from a table generated from the API server that envtest runs, so a test fails when a new Kubernetes minor changes it.
+- **Known difference from admission:** the webhook gets objects after the API server has filled in defaults; the CLI judges the example as written.
+
 ### Limits that are accepted
 
 - **CRD authors are trusted.** The LLM relies on the defaults in field descriptions, so a false one ("always private") can get a violation overturned.

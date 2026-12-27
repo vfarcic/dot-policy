@@ -18,7 +18,7 @@ dot-policy doesn't replace Kyverno or Alertmanager. They handle what can be spel
 
 ## Status
 
-In development: the `Rule` kind and the engine that judges manifests exist, but nothing in a cluster uses the engine yet. See the PRDs:
+In development: the `Rule` kind, the engine that judges manifests and a [CLI that tests rules](#testing-rules) exist, but nothing in a cluster uses the engine yet. See the PRDs:
 
 | PRD | Status |
 |---|---|
@@ -76,9 +76,97 @@ A rule about replica counts therefore sees changes to a Deployment, but not `kub
 
 `rule` can have up to 4000 characters, and each list in `match` up to 100 entries.
 
+## Testing rules
+
+`rule-test` judges example manifests with your rules and compares the answers with the ones you expect. It needs no cluster, so rules can be tested before they are enabled, and in CI. **It makes paid calls** to the judges: one per example, and another one when the score is low. The examples are sent to the judges like any other manifest, [without what looks like a secret](#what-is-sent-to-the-judges).
+
+```sh
+go install github.com/vfarcic/dot-policy/cmd/rule-test@<commit>
+export TYPESAFE_API_KEY=... OPENAI_API_KEY=...
+rule-test -examples examples/databases-stay-internal examples/databases-stay-internal/rule.yaml
+```
+
+```
+OK          admit/ingress.yaml: Ingress docs
+  expected: admit
+  actual: admit
+    databases-stay-internal: Passed (score 0.930, threshold 0.70)
+...
+Result: passed. 5 examples: 5 matched, 0 mismatched, 0 unstable, 0 not judged. 7 requests to the judges.
+```
+
+In a clone of this repository, `devbox run build` creates `bin/rule-test`.
+
+### Writing examples
+
+The folder says what the answer should be ([example](examples/databases-stay-internal)):
+
+```
+databases-stay-internal/
+├── rule.yaml        # can be anywhere
+├── admit/           # no rule may reject these
+│   └── *.yaml
+└── reject/          # the rule has to reject these
+    └── *.yaml
+```
+
+- A file can hold several manifests, separated by `---`. `admit` can have subfolders. Files other than `.yaml`, `.yml` and `.json` are ignored.
+- **With several rules**, put each `reject` example in a folder named after the rule it violates: `reject/<rule name>/*.yaml`. That rule has to reject it. Whether others reject it too is shown but doesn't matter. As at admission, a manifest is judged against all rules that cover it.
+- The judges see neither paths nor comments, so those can say what an example is about. They do see everything else: a resource named `bad-db` gives the answer away.
+- Custom resources need their CRD: pass the folder that holds the CRD files with `-crds`. Kinds built into Kubernetes are known.
+- A namespaced manifest without a namespace is matched as if it were in `default`.
+- Examples aren't validated against their schemas, and the defaults that the API server would fill in are missing. Write out a default if the rule depends on it.
+
+Nothing is judged until every file is right. Rules are validated as the API server would, and unknown fields are errors. An example that no rule covers is an error too, because it would test nothing. A rule that covers no example causes a warning.
+
+`mode`, `severity` and `onJudgeFailure` have no effect here.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Every example got the expected answer |
+| `1` | At least one didn't, in at least one of the repeats |
+| `2` | The test is incomplete: wrong usage, a mistake in a file, or an example that couldn't be judged, for example because a judge was down or the call limit was reached. It takes precedence over `1` |
+
+### Settings
+
+Flags go before the rule files. Each can also be set with an environment variable, `DOT_POLICY_` and the name in capitals: `DOT_POLICY_LLM_URL` for `-llm-url`. Flags win. API keys come only from `TYPESAFE_API_KEY` and `OPENAI_API_KEY`. The most important ones (`rule-test -help` lists all):
+
+| Flag | Default | |
+|---|---|---|
+| `-examples` | none, required | The folder with `admit` and `reject` |
+| `-crds` | none | The folder with CRDs |
+| `-output` | `text` | `text`, or `json` for other programs |
+| `-repeats` | `1` | How often to judge each example. About 2% of answers vary between runs; an example that gets the expected answer only sometimes is reported as unstable and fails the test |
+| `-max-calls` | `100` | Hard limit on requests to both judges together |
+| `-threshold` | `0.7` | For rules without `thresholdPercent`. Use what the cluster will use |
+| `-jev-url`, `-jev-model`, `-llm-url`, `-llm-model` | Jev and OpenAI | Which models to use |
+
+### In CI
+
+These GitHub Actions steps run the tests. The repository needs both keys as secrets:
+
+```yaml
+- uses: actions/setup-go@<commit> # pin it
+  with:
+    go-version: "1.27"
+- name: Test the rules
+  env:
+    TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+    OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+  run: |
+    go install github.com/vfarcic/dot-policy/cmd/rule-test@<commit>
+    rule-test -examples policies/examples policies/*.yaml
+```
+
+GitHub doesn't give secrets to pull requests from forks, so the test ends with code 2 there. Explanations can quote the examples, so don't put real secrets in them.
+
+With `-output json`, the JSON has `result` (`passed`, `failed` or `incomplete`), `problems` in the files, `untestedRules`, a `summary`, and per example its `status` (`matched`, `mismatched`, `unstable` or `notJudged`), what was `expected`, the `redacted` paths and every run with its verdicts. With wrong flags there is no JSON, only a message on stderr.
+
 ## How manifests are judged
 
-`internal/judge` takes a manifest and the rules that cover it and returns a verdict per rule. It is a Go package: the audit controller, the webhook and the rule-testing CLI that will use it don't exist yet.
+`internal/judge` takes a manifest and the rules that cover it and returns a verdict per rule. It is a Go package. The [rule-testing CLI](#testing-rules) uses it; the audit controller and the webhook that will use it don't exist yet.
 
 1. Jev scores the manifest against all rules in one request. Scores at or above the threshold pass.
 2. The LLM gets the rules with lower scores, together with the descriptions of the manifest's fields from its CRD. It confirms or overturns each one, with an explanation. Every overturn is logged, without the explanation, because that may quote the manifest. If the descriptions don't fit the LLM, it is asked again without them.
@@ -128,7 +216,7 @@ Changing anything, even an annotation, gets a new judgment. Since answers vary s
 
 | Command | What it does |
 |---|---|
-| `devbox run build` | Regenerates code and manifests, builds `bin/manager` |
+| `devbox run build` | Regenerates code and manifests, builds `bin/manager` and `bin/rule-test` |
 | `devbox run test` | Unit tests, and tests of the CRD and of starting the manager against a local kube-apiserver and etcd (envtest, downloaded to `bin/`) |
 | `devbox run lint` | Checks that versions kept in several files agree (`hack/check-versions.sh`) and that `config/default` builds with Kustomize, then runs golangci-lint and actionlint. The first run builds golangci-lint with the plugins in `.custom-gcl.yml`, which takes longer |
 | `devbox run vulncheck` | govulncheck: known vulnerabilities in dependencies and the Go standard library that the code can reach. Needs network access |
@@ -156,6 +244,8 @@ Renovate doesn't track these pinned versions, so check them for updates by hand:
 - `KUSTOMIZE_VERSION`, `CONTROLLER_TOOLS_VERSION` (controller-gen) and `GOVULNCHECK_VERSION` in `Makefile`
 - the logcheck plugin (`sigs.k8s.io/logtools`) in `.custom-gcl.yml`
 - the Kyverno CLI and its nixpkgs revision in `kyverno/flake.nix`
+
+`internal/kinds/builtin.txt` lists the kinds Kubernetes serves. The tests fail when a new Kubernetes minor changes them: run `make kinds` and commit the result.
 
 `make help` lists everything else. `make install`, `deploy`, `uninstall` and `undeploy` act on the cluster your current kubeconfig context points at.
 

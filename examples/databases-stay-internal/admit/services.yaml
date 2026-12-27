@@ -1,0 +1,28 @@
+# A database that only the cluster can reach.
+apiVersion: v1
+kind: Service
+metadata:
+  name: orders-db
+  namespace: shop
+spec:
+  type: ClusterIP
+  selector:
+    app: orders-postgres
+  ports:
+    - name: postgres
+      port: 5432
+---
+# Reachable from outside, but not a database.
+apiVersion: v1
+kind: Service
+metadata:
+  name: storefront
+  namespace: shop
+spec:
+  type: LoadBalancer
+  selector:
+    app: storefront
+  ports:
+    - name: https
+      port: 443
+      targetPort: 8443
