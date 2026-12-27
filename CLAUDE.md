@@ -13,7 +13,7 @@ Kubernetes policies written in plain English: a fast classifier (Jev) judges eac
 
 ## Commands
 
-`devbox run build`, `devbox run test`, `devbox run lint`, and `devbox run generate` after changing `api/`. Tests use envtest, never a real cluster, and need no API keys. There are no e2e tests yet.
+`devbox run build`, `devbox run test`, `devbox run lint`, `devbox run vulncheck`, and `devbox run generate` after changing `api/`. Tests use envtest, never a real cluster, and need no API keys. There are no e2e tests yet.
 
 ## Conventions
 

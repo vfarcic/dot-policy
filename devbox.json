@@ -28,6 +28,7 @@
       "build":        ["make build"],
       "test":         ["make test"],
       "lint":         ["make lint-config lint"],
+      "vulncheck":    ["make vulncheck"],
       "generate":     ["make manifests generate"],
       "agent":        ["claude"],
       "agent-big":    ["claude --model opus"],

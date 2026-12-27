@@ -81,6 +81,7 @@ A rule about replica counts therefore sees changes to a Deployment, but not `kub
 | `devbox run build` | Regenerates code and manifests, builds `bin/manager` |
 | `devbox run test` | Unit tests, and tests of the CRD against a local kube-apiserver and etcd (envtest, downloaded to `bin/`) |
 | `devbox run lint` | golangci-lint. The first run builds it with the plugins in `.custom-gcl.yml`, which takes longer |
+| `devbox run vulncheck` | govulncheck: known vulnerabilities in dependencies and the Go standard library that the code can reach. Needs network access |
 | `devbox run generate` | Regenerates the CRD and deepcopy code. Run it after changing `api/` and commit the result; CI fails if it is out of date |
 
 `make help` lists everything else. `make install`, `deploy`, `uninstall` and `undeploy` act on the cluster your current kubeconfig context points at.
