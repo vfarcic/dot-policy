@@ -23,7 +23,6 @@ package openai
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -97,7 +96,7 @@ func New(config Config) (*Model, error) {
 		return nil, err
 	}
 	if !client.HasKey() && config.URL == DefaultURL {
-		return nil, errors.New(KeyEnv + " is not set")
+		return nil, fmt.Errorf("%s %w", KeyEnv, judge.ErrNoKey)
 	}
 	return &Model{client: client, config: config}, nil
 }

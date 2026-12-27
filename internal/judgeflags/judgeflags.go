@@ -14,14 +14,18 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package judgeflags configures the judges of command-line tools. The tools share
-// the names of the flags, and a limit on the paid requests.
+// Package judgeflags configures the judges of the manager and the command-line tools.
+// They share the names of the flags. The tools also have a limit on paid requests.
 package judgeflags
 
 import (
 	"errors"
 	"flag"
+	"fmt"
+	"math"
 	"net/http"
+	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -39,9 +43,36 @@ type Config struct {
 	MaxCalls  int64
 }
 
-// Register adds the flags. maxCalls is the default limit on requests.
+// EnvPrefix starts the environment variables that set flags.
+const EnvPrefix = "DOT_POLICY_"
+
+// FromEnvironment sets the flags that have a variable, such as DOT_POLICY_LLM_URL
+// for -llm-url. Empty ones don't count: that is what CI systems pass for settings
+// that don't exist. Call it before parsing the arguments, so that those win.
+func FromEnvironment(flags *flag.FlagSet) error {
+	var errs []error
+	flags.VisitAll(func(f *flag.Flag) {
+		name := EnvPrefix + strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_"))
+		if value := os.Getenv(name); value != "" {
+			if err := flags.Set(f.Name, value); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", name, err))
+			}
+		}
+	})
+	return errors.Join(errs...)
+}
+
+// Register adds the flags of a tool that runs once. maxCalls is the default limit on
+// requests.
 func (c *Config) Register(flags *flag.FlagSet, maxCalls int64) {
+	c.RegisterJudges(flags)
 	flags.Int64Var(&c.MaxCalls, "max-calls", maxCalls, "hard limit on HTTP requests to both judges together")
+}
+
+// RegisterJudges adds the flags without -max-calls, for a program that keeps running
+// and limits its judgments itself.
+func (c *Config) RegisterJudges(flags *flag.FlagSet) {
+	c.MaxCalls = math.MaxInt64
 	flags.Float64Var(&c.Threshold, "threshold", judge.DefaultThreshold,
 		"score above 0 and up to 1 from which a manifest passes without asking the LLM")
 	flags.StringVar(&c.Jev.URL, "jev-url", jev.DefaultURL, "URL of the decision model, without /systemone")

@@ -992,3 +992,86 @@ func TestQuote(t *testing.T) {
 		t.Errorf("OneLine = %q", got)
 	}
 }
+
+// TestFingerprint checks what a stored fingerprint depends on: it has to survive a
+// restart and what Kubernetes maintains, and notice everything the judges see.
+func TestFingerprint(t *testing.T) {
+	const manifest = `{apiVersion: v1, kind: ConfigMap, metadata: {name: a, resourceVersion: "1"}, data: {k: v, password: one}}`
+	type variant struct {
+		manifest string
+		rules    []judge.Rule
+		change   func(*judge.Config)
+		modelID  string
+	}
+	fingerprint := func(v variant) judge.Fingerprint {
+		t.Helper()
+		if v.manifest == "" {
+			v.manifest = manifest
+		}
+		if v.rules == nil {
+			v.rules = rules("A.", "B.")
+		}
+		model := scores(nil)
+		model.id = v.modelID
+		prepared, err := newEngine(t, model, reviews(), v.change).
+			Prepare(t.Context(), judge.Input{Object: object(t, v.manifest), Rules: v.rules})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, ok := prepared.Fingerprint()
+		if !ok {
+			t.Fatal("no fingerprint")
+		}
+		return f
+	}
+	want := fingerprint(variant{})
+	reversed := rules("A.", "B.")
+	slices.Reverse(reversed)
+	for name, v := range map[string]variant{
+		"another engine":     {},
+		"resourceVersion":    {manifest: strings.Replace(manifest, `"1"`, `"2"`, 1)},
+		"a redacted value":   {manifest: strings.Replace(manifest, "one", "two", 1)},
+		"order of the rules": {rules: reversed},
+	} {
+		if fingerprint(v) != want {
+			t.Errorf("%s changes the fingerprint", name)
+		}
+	}
+	half := 0.5
+	for name, v := range map[string]variant{
+		"a value":          {manifest: strings.Replace(manifest, "k: v", "k: w", 1)},
+		"a rule less":      {rules: rules("A.")},
+		"a threshold":      {rules: []judge.Rule{{Name: reversed[1].Name, Text: "A.", Threshold: &half}, reversed[0]}},
+		"the model":        {modelID: "other"},
+		"the key":          {change: func(c *judge.Config) { c.FingerprintKey = []byte("k") }},
+		"a redaction path": {change: func(c *judge.Config) { c.RedactPaths = []string{"data.k"} }},
+		"field descriptions": {change: func(c *judge.Config) {
+			c.Schemas = schemaFunc(func(schema.GroupVersionKind) (*apiextensionsv1.JSONSchemaProps, error) {
+				return &apiextensionsv1.JSONSchemaProps{Description: "A thing."}, nil
+			})
+		}},
+	} {
+		if fingerprint(v) == want {
+			t.Errorf("%s doesn't change the fingerprint", name)
+		}
+	}
+}
+
+func TestPrepareAsksNobody(t *testing.T) {
+	model := scores(nil)
+	engine := newEngine(t, model, reviews(), func(c *judge.Config) { c.MaxManifestBytes = 100 })
+	big := `{apiVersion: v1, kind: ConfigMap, data: {k: ` + strings.Repeat("x", 200) + `}}`
+	prepared, err := engine.Prepare(t.Context(), judge.Input{Object: object(t, big), Rules: rules("A.")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := prepared.Fingerprint(); ok {
+		t.Error("a manifest that is too big has a fingerprint")
+	}
+	if got := outcomes(prepared.Judge(t.Context())); !slices.Equal(got, []judge.Outcome{judge.ManifestTooBig}) {
+		t.Errorf("outcomes = %v", got)
+	}
+	if _, err := engine.Prepare(t.Context(), judge.Input{Object: object(t, "{apiVersion: v1, kind: Secret}")}); err == nil {
+		t.Error("a Secret was prepared")
+	}
+}

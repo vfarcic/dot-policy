@@ -20,7 +20,6 @@ package jev
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -82,7 +81,7 @@ func New(config Config) (*Model, error) {
 		return nil, err
 	}
 	if !client.HasKey() {
-		return nil, errors.New(KeyEnv + " is not set")
+		return nil, fmt.Errorf("%s %w", KeyEnv, judge.ErrNoKey)
 	}
 	return &Model{client: client, model: config.Model}, nil
 }

@@ -45,8 +45,6 @@ const (
 )
 
 const (
-	envPrefix = "DOT_POLICY_"
-
 	outputText = "text"
 	outputJSON = "json"
 )
@@ -81,7 +79,7 @@ func parse(args []string, stderr io.Writer) (options, error) {
 		"treat warnings, such as a rule without an example in reject, like mistakes in files")
 	o.judges.Register(flags, 100)
 
-	err := fromEnvironment(flags)
+	err := judgeflags.FromEnvironment(flags)
 	if err == nil {
 		err = flags.Parse(args)
 	}
@@ -90,7 +88,7 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	case errors.Is(err, flag.ErrHelp):
 		_, _ = fmt.Fprintf(stderr, "Usage: rule-test -examples DIR [flags] RULE_FILE...\n\n"+
 			"Every flag can also be set with an environment variable, such as %sLLM_URL for -llm-url.\n"+
-			"API keys come only from TYPESAFE_API_KEY and OPENAI_API_KEY.\n\n", envPrefix)
+			"API keys come only from TYPESAFE_API_KEY and OPENAI_API_KEY.\n\n", judgeflags.EnvPrefix)
 		flags.SetOutput(stderr)
 		flags.PrintDefaults()
 	case err != nil:
@@ -106,21 +104,6 @@ func parse(args []string, stderr io.Writer) (options, error) {
 		err = errors.New("-repeats and -concurrency must be at least 1")
 	}
 	return o, err
-}
-
-// fromEnvironment sets the flags that have a variable. Empty ones don't count: that
-// is what CI systems pass for settings that don't exist.
-func fromEnvironment(flags *flag.FlagSet) error {
-	var errs []error
-	flags.VisitAll(func(f *flag.Flag) {
-		name := envPrefix + strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_"))
-		if value := os.Getenv(name); value != "" {
-			if err := flags.Set(f.Name, value); err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", name, err))
-			}
-		}
-	})
-	return errors.Join(errs...)
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {

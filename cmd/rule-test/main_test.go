@@ -35,6 +35,7 @@ import (
 	"github.com/vfarcic/dot-policy/internal/crd"
 	"github.com/vfarcic/dot-policy/internal/judge/jev"
 	"github.com/vfarcic/dot-policy/internal/judge/openai"
+	"github.com/vfarcic/dot-policy/internal/judgeflags"
 )
 
 const (
@@ -76,7 +77,7 @@ type judges struct {
 func newJudges(t *testing.T) *judges {
 	t.Helper()
 	for _, variable := range os.Environ() {
-		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, envPrefix) {
+		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, judgeflags.EnvPrefix) {
 			t.Setenv(name, "")
 		}
 	}

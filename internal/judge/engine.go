@@ -93,6 +93,9 @@ type Config struct {
 	CacheSize int
 	// CacheBytes limits the memory the cached verdicts take, approximately.
 	CacheBytes int
+	// FingerprintKey makes fingerprints useless for guessing what a manifest
+	// contained, and impossible to forge. Without a key they are plain hashes.
+	FingerprintKey []byte
 	// MaxConcurrent limits how many manifests the judges work on at the same time.
 	// The others wait. Identical manifests share a judgment and count once.
 	MaxConcurrent int
@@ -181,27 +184,87 @@ func (e *Engine) Unencrypted() []Component {
 // judged because of what the caller passed (ErrSecret or ErrInvalidInput). When a
 // judge can't answer, there is no error: the verdicts say so.
 func (e *Engine) Judge(ctx context.Context, input Input) (Result, error) {
-	if redact.IsSecret(input.Object) {
-		return Result{}, ErrSecret
-	}
-	rules, err := e.rules(input.Rules)
+	deadline := time.Now().Add(e.config.Timeout)
+	p, err := e.prepareUntil(ctx, input, deadline)
 	if err != nil {
 		return Result{}, err
 	}
-	object, err := trim(input)
-	if err != nil {
-		return Result{}, err
-	}
-	if len(rules) == 0 {
-		return Result{}, nil
-	}
+	return p.judgeUntil(ctx, deadline), nil
+}
 
-	verdicts, cached, redacted := e.judge(ctx, object, rules)
-	result := Result{Verdicts: make([]Verdict, len(input.Rules)), Cached: cached, Redacted: redacted}
+// Prepare does everything that comes before asking the judges, so that a caller who
+// remembers verdicts can look at the fingerprint first. The errors are Judge's.
+func (e *Engine) Prepare(ctx context.Context, input Input) (*Prepared, error) {
+	return e.prepareUntil(ctx, input, time.Now().Add(e.config.Timeout))
+}
+
+// Fingerprint is a hash of everything that affects the verdicts.
+type Fingerprint [sha256.Size]byte
+
+// Prepared is a manifest that is ready to be judged.
+type Prepared struct {
+	engine      *Engine
+	judgment    judgment
+	fingerprint Fingerprint
+	// verdicts is set if the manifest can't be sent to the judges.
+	verdicts []Verdict
+}
+
+// Fingerprint identifies what the judges are asked: the redacted manifest without
+// what Kubernetes maintains, the field descriptions, the rules and thresholds, and
+// the models. Unlike the verdict cache's key it is the same after a restart, and it
+// can be stored: it doesn't depend on redacted values. It returns false if the
+// manifest can't be sent to the judges. Judge then says why, without asking them.
+func (p *Prepared) Fingerprint() (Fingerprint, bool) {
+	return p.fingerprint, p.verdicts == nil
+}
+
+// Judge asks the judges. The time limit starts now.
+func (p *Prepared) Judge(ctx context.Context) Result {
+	return p.judgeUntil(ctx, time.Now().Add(p.engine.config.Timeout))
+}
+
+func (p *Prepared) judgeUntil(ctx context.Context, deadline time.Time) Result {
+	rules := p.judgment.rules
+	if len(rules) == 0 {
+		return Result{}
+	}
+	verdicts, cached := p.verdicts, false
+	if verdicts == nil {
+		verdicts, cached = p.engine.judge(ctx, p.judgment, deadline)
+	}
+	result := Result{Verdicts: make([]Verdict, len(rules)), Cached: cached, Redacted: p.judgment.redacted}
 	for i, rule := range rules {
 		result.Verdicts[rule.position] = verdicts[i]
 	}
-	return result, nil
+	return result
+}
+
+func (e *Engine) prepareUntil(ctx context.Context, input Input, deadline time.Time) (*Prepared, error) {
+	if redact.IsSecret(input.Object) {
+		return nil, ErrSecret
+	}
+	rules, err := e.rules(input.Rules)
+	if err != nil {
+		return nil, err
+	}
+	object, err := trim(input)
+	if err != nil {
+		return nil, err
+	}
+	p := &Prepared{engine: e}
+	if len(rules) == 0 {
+		return p, nil
+	}
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	p.judgment, p.verdicts = e.prepare(ctx, object, rules)
+	if p.verdicts == nil {
+		if p.fingerprint, err = e.fingerprint(p.judgment); err != nil {
+			p.verdicts = e.failAll(p.judgment, internalFailure())
+		}
+	}
+	return p, nil
 }
 
 // orderedRule is a rule with its threshold resolved.
@@ -286,17 +349,8 @@ type judgment struct {
 	key      cacheKey
 }
 
-// judge returns verdicts in the order of rules, and the paths that were redacted.
-// object is consumed.
-func (e *Engine) judge(ctx context.Context, object map[string]any, rules []orderedRule) (
-	verdicts []Verdict, cached bool, redacted []string) {
-	deadline := time.Now().Add(e.config.Timeout)
-	preparing, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
-	j, verdicts := e.prepare(preparing, object, rules)
-	if verdicts != nil {
-		return verdicts, false, j.redacted
-	}
+// judge returns verdicts in the order of the judgment's rules.
+func (e *Engine) judge(ctx context.Context, j judgment, deadline time.Time) (verdicts []Verdict, cached bool) {
 	verdicts, cached, err := e.cache.do(ctx, j.key, deadline, func(ctx context.Context) []Verdict {
 		if ctx.Err() != nil {
 			return e.failAll(j, waitFailure(ctx.Err(), "too many other manifests are being judged"))
@@ -304,9 +358,9 @@ func (e *Engine) judge(ctx context.Context, object map[string]any, rules []order
 		return e.ask(ctx, j)
 	})
 	if err != nil {
-		return e.failAll(j, waitFailure(err, "the caller stopped waiting for the judges")), false, j.redacted
+		return e.failAll(j, waitFailure(err, "the caller stopped waiting for the judges")), false
 	}
-	return verdicts, cached, j.redacted
+	return verdicts, cached
 }
 
 // waitFailure is for a context that ended before there was an answer.
@@ -419,32 +473,54 @@ func ruleTokens(rules []orderedRule) int {
 	return tokens
 }
 
-// key hashes everything that affects the verdicts. It uses the manifest from
-// before redaction, so that manifests that differ only in a secret don't share a
-// verdict, and the redacted one, which depends on what is configured and on the
-// CRD.
-func (e *Engine) key(original []byte, j judgment) (cacheKey, error) {
-	type rule struct {
-		Name, Text string
-		Threshold  float64
-	}
-	content := struct {
-		Original, Manifest, Fields, DecisionModel, LLM string
-		Rules                                          []rule
-	}{
-		Original: string(original), Manifest: j.manifest, Fields: j.fields,
+// question is everything that affects the verdicts. The order of its fields must not
+// change: stored fingerprints depend on it.
+type question struct {
+	Original, Manifest, Fields, DecisionModel, LLM string
+	Rules                                          []questionRule
+}
+
+type questionRule struct {
+	Name, Text string
+	Threshold  float64
+}
+
+func (e *Engine) question(j judgment) question {
+	q := question{
+		Manifest: j.manifest, Fields: j.fields,
 		DecisionModel: e.config.DecisionModel.ID(), LLM: e.config.LLM.ID(),
 	}
 	for _, r := range j.rules {
-		content.Rules = append(content.Rules, rule{r.name, r.Text, r.threshold})
+		q.Rules = append(q.Rules, questionRule{r.name, r.Text, r.threshold})
 	}
-	data, err := json.Marshal(content)
+	return q
+}
+
+// key identifies a judgment in the cache. It uses the manifest from before
+// redaction, so that manifests that differ only in a secret don't share a verdict,
+// and the redacted one, which depends on what is configured and on the CRD.
+func (e *Engine) key(original []byte, j judgment) (cacheKey, error) {
+	q := e.question(j)
+	q.Original = string(original)
+	sum, err := q.hash(e.hashKey)
+	return cacheKey(sum), err
+}
+
+// fingerprint leaves out the original manifest: the judges never see redacted
+// values, and a hash of them doesn't belong where others can read it.
+func (e *Engine) fingerprint(j judgment) (Fingerprint, error) {
+	sum, err := e.question(j).hash(e.config.FingerprintKey)
+	return Fingerprint(sum), err
+}
+
+func (q question) hash(key []byte) ([sha256.Size]byte, error) {
+	data, err := json.Marshal(q)
 	if err != nil {
-		return cacheKey{}, err
+		return [sha256.Size]byte{}, err
 	}
-	mac := hmac.New(sha256.New, e.hashKey)
+	mac := hmac.New(sha256.New, key)
 	mac.Write(data)
-	return cacheKey(mac.Sum(nil)), nil
+	return [sha256.Size]byte(mac.Sum(nil)), nil
 }
 
 // ask calls the judges.

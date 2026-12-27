@@ -179,6 +179,9 @@ func (e *Error) Error() string { return e.Message }
 // accepts.
 var ErrTooLarge = errors.New("the request is too big for the model")
 
+// ErrNoKey is wrapped by the adapters' errors when the API key they need isn't set.
+var ErrNoKey = errors.New("is not set")
+
 // RuleText is a rule as the judges see it. IDs are R1, R2 and so on.
 type RuleText struct {
 	ID   string

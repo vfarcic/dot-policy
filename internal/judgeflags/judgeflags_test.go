@@ -17,6 +17,7 @@ limitations under the License.
 package judgeflags
 
 import (
+	"errors"
 	"flag"
 	"net/http"
 	"net/http/httptest"
@@ -98,5 +99,34 @@ func TestTimeout(t *testing.T) {
 	}
 	if got := parse(t, "-llm-timeout=60s").Timeout(); got != 60*time.Second+jev.DefaultTimeout {
 		t.Errorf("with -llm-timeout=60s = %s", got)
+	}
+}
+
+func TestFromEnvironment(t *testing.T) {
+	t.Setenv("DOT_POLICY_LLM_MODEL", "from-env")
+	t.Setenv("DOT_POLICY_JEV_MODEL", "")
+	var c Config
+	flags := flag.NewFlagSet("", flag.ContinueOnError)
+	c.RegisterJudges(flags)
+	if flags.Lookup("max-calls") != nil {
+		t.Error("RegisterJudges adds -max-calls")
+	}
+	if err := FromEnvironment(flags); err != nil {
+		t.Fatal(err)
+	}
+	if c.LLM.Model != "from-env" || c.Jev.Model != jev.DefaultModel {
+		t.Errorf("models = %q, %q", c.LLM.Model, c.Jev.Model)
+	}
+	t.Setenv("DOT_POLICY_THRESHOLD", "high")
+	if err := FromEnvironment(flags); err == nil || !strings.Contains(err.Error(), "DOT_POLICY_THRESHOLD") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestMissingKey(t *testing.T) {
+	t.Setenv(jev.KeyEnv, "")
+	t.Setenv(openai.KeyEnv, "k")
+	if _, err := parse(t).Judges(); !errors.Is(err, judge.ErrNoKey) || !strings.Contains(err.Error(), jev.KeyEnv) {
+		t.Errorf("err = %v", err)
 	}
 }
