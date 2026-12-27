@@ -27,22 +27,19 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"sigs.k8s.io/yaml"
 
 	"github.com/vfarcic/dot-policy/internal/crd"
 	"github.com/vfarcic/dot-policy/internal/judge"
-	"github.com/vfarcic/dot-policy/internal/judge/jev"
-	"github.com/vfarcic/dot-policy/internal/judge/openai"
+	"github.com/vfarcic/dot-policy/internal/judgeflags"
 )
 
 func main() {
@@ -57,10 +54,7 @@ func main() {
 type options struct {
 	data, out, only           string
 	limit, repeats, workers   int
-	maxCalls                  int64
-	threshold                 float64
-	jev                       jev.Config
-	llm                       openai.Config
+	judges                    judgeflags.Config
 	priceJev, priceIn, priceO float64
 }
 
@@ -74,44 +68,17 @@ func parse(args []string) (options, error) {
 	flags.IntVar(&o.limit, "limit", 0, "judge only the first manifests; 0 means all")
 	flags.IntVar(&o.repeats, "repeats", 1, "how often to judge every manifest, without a cache in between")
 	flags.IntVar(&o.workers, "concurrency", 4, "manifests judged at the same time")
-	flags.Int64Var(&o.maxCalls, "max-calls", 20, "hard limit on HTTP requests to both judges together")
-	flags.Float64Var(&o.threshold, "threshold", judge.DefaultThreshold, "scores from here on are admitted without the LLM")
-	flags.StringVar(&o.jev.URL, "jev-url", jev.DefaultURL, "")
-	flags.StringVar(&o.jev.Model, "jev-model", jev.DefaultModel, "")
-	flags.DurationVar(&o.jev.Timeout, "jev-timeout", jev.DefaultTimeout, "")
-	flags.StringVar(&o.llm.URL, "llm-url", openai.DefaultURL, "")
-	flags.BoolVar(&o.jev.AllowHTTP, "allow-http", false,
-		"accept http URLs although API keys are set, which are then sent unencrypted")
-	flags.StringVar(&o.llm.Model, "llm-model", openai.DefaultModel, "")
-	flags.DurationVar(&o.llm.Timeout, "llm-timeout", openai.DefaultTimeout, "")
-	flags.StringVar(&o.llm.ReasoningEffort, "llm-effort", "", "reasoning effort; the model's default if empty")
+	o.judges.Register(flags, 20)
 	flags.Float64Var(&o.priceJev, "jev-price", 0.042, "USD per million input tokens")
 	flags.Float64Var(&o.priceIn, "llm-price-in", 0.10, "USD per million input tokens")
 	flags.Float64Var(&o.priceO, "llm-price-out", 0.50, "USD per million output tokens")
 	if err := flags.Parse(args); err != nil {
 		return o, err
 	}
-	if flags.NArg() > 0 || o.repeats < 1 || o.workers < 1 || o.maxCalls < 1 || o.limit < 0 {
+	if flags.NArg() > 0 || o.repeats < 1 || o.workers < 1 || o.limit < 0 {
 		return o, errors.New("unexpected argument, or a number that is too low")
 	}
-	o.llm.AllowHTTP = o.jev.AllowHTTP
 	return o, nil
-}
-
-// limitedTransport makes the call limit hold whatever the engine does.
-type limitedTransport struct {
-	used, limit atomic.Int64
-	next        http.RoundTripper
-}
-
-var errLimit = errors.New("the call limit (-max-calls) is reached")
-
-func (t *limitedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if t.used.Add(1) > t.limit.Load() {
-		t.used.Add(-1)
-		return nil, errLimit
-	}
-	return t.next.RoundTrip(r)
 }
 
 type testCase struct {
@@ -191,21 +158,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	transport := &limitedTransport{next: http.DefaultTransport}
-	transport.limit.Store(o.maxCalls)
-	o.jev.Transport, o.llm.Transport = transport, transport
-	decisionModel, err := jev.New(o.jev)
-	if err != nil {
-		return err
-	}
-	llm, err := openai.New(o.llm)
+	judges, err := o.judges.Judges()
 	if err != nil {
 		return err
 	}
 	var mu sync.Mutex
 	calls := map[judge.Component][]judge.Call{}
 	engine, err := judge.New(judge.Config{
-		DecisionModel: decisionModel, LLM: llm, Schemas: schemas, Threshold: o.threshold,
+		DecisionModel: judges.DecisionModel, LLM: judges.LLM, Schemas: schemas, Threshold: o.judges.Threshold,
 		CacheSize:     -1, // every repeat has to be judged
 		MaxConcurrent: o.workers,
 		Hooks: judge.Hooks{Called: func(c judge.Call) {
@@ -219,8 +179,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 
 	summary := Summary{
-		Date: time.Now().UTC().Format(time.DateOnly), DecisionModel: decisionModel.ID(), LLM: llm.ID(),
-		Threshold: o.threshold, Manifests: len(cases),
+		Date: time.Now().UTC().Format(time.DateOnly), DecisionModel: judges.DecisionModel.ID(), LLM: judges.LLM.ID(),
+		Threshold: o.judges.Threshold, Manifests: len(cases),
 	}
 	var records []record
 	var latencies []time.Duration
@@ -230,14 +190,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		records, latencies = append(records, batch...), append(latencies, times...)
-		summary.Runs = append(summary.Runs, scoreRun(cases, batch, o.threshold))
+		summary.Runs = append(summary.Runs, scoreRun(cases, batch, o.judges.Threshold))
 	}
 	summary.Latency = percentiles(latencies)
 	summary.Calls = map[judge.Component]CallSummary{
 		judge.ComponentDecisionModel: summarizeCalls(calls[judge.ComponentDecisionModel], o.priceJev, 0),
 		judge.ComponentLLM:           summarizeCalls(calls[judge.ComponentLLM], o.priceIn, o.priceO),
 	}
-	summary.HTTPRequests = transport.used.Load()
+	summary.HTTPRequests = judges.Requests()
 
 	encoded, err := json.MarshalIndent(summary, "", "  ")
 	if err != nil {
