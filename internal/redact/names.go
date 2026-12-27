@@ -124,6 +124,30 @@ var noValue = []string{
 	"no", "without", "skip", "disable", "enable", "ask", "prompt", "show", "generate", "require",
 }
 
+// commandWords are in the names of lists that hold command lines, such as args,
+// extraArgs or kubeletFlags.
+var commandWords = []string{
+	"command", "commands", "cmd", "cmds", "args", "arg", "arguments", "argument", "argv", "entrypoint", "exec",
+	"flags", "flag", "options", "opts",
+}
+
+// holdsCommandLine reports whether a list with this name holds the parts of a
+// command line. In other lists, such as the verbs of a role, an item that looks like
+// a flag says nothing about the next one.
+func holdsCommandLine(name string) bool {
+	return slices.ContainsFunc(splitWords(name), func(word string) bool { return slices.Contains(commandWords, word) })
+}
+
+// isFlagValue reports whether the argument after a secret flag can be its value. One
+// that is only punctuation, such as "*", is more likely what a rule is about.
+func isFlagValue(argument string) bool {
+	return !strings.HasPrefix(argument, "-") && hasLetterOrDigit(argument)
+}
+
+func hasLetterOrDigit(s string) bool {
+	return strings.ContainsFunc(s, func(c rune) bool { return unicode.IsLetter(c) || unicode.IsDigit(c) })
+}
+
 var flagName = regexp.MustCompile(`^--?[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
 // isSecretFlag reports whether the argument after this one is a secret.

@@ -234,6 +234,7 @@ func (r *redactor) list(list []any, schema *apiextensionsv1.JSONSchemaProps, act
 		next = addPath(next, path)
 	}
 	keys := r.keysInList(list)
+	commandLine := r.inCommandLine()
 	afterFlag := false
 	for i, item := range list {
 		if !r.work.spend(nodeCost) {
@@ -241,7 +242,7 @@ func (r *redactor) list(list []any, schema *apiextensionsv1.JSONSchemaProps, act
 		}
 		text, isText := item.(string)
 		r.at(fmt.Sprintf("[%d]", i), func() {
-			if whole || isText && afterFlag && !strings.HasPrefix(text, "-") {
+			if whole || afterFlag && isText && isFlagValue(text) {
 				list[i] = r.all(item)
 			} else if len(keys[i]) > 0 && !secret {
 				list[i] = r.string(text, keys[i])
@@ -250,12 +251,24 @@ func (r *redactor) list(list []any, schema *apiextensionsv1.JSONSchemaProps, act
 			}
 		})
 		// Command-line arguments: ["--password", "hunter2"].
-		afterFlag = isText && isSecretFlag(text)
+		afterFlag = commandLine && isText && isSecretFlag(text)
 	}
 }
 
-// keysInList finds private keys whose lines are items of the list. It returns what
-// to hide by item.
+// inCommandLine reports whether the current path leads to a list of arguments, or to
+// a list in one.
+func (r *redactor) inCommandLine() bool {
+	for _, segment := range slices.Backward(r.path) {
+		if !strings.HasPrefix(segment, "[") || strings.HasPrefix(segment, `["`) { // not an item
+			return holdsCommandLine(segment)
+		}
+	}
+	return false
+}
+
+// keysInList finds private keys whose lines are items of the list, also in base64.
+// It returns what to hide by item. Every line is hidden by itself: an item between
+// two lines isn't part of the key.
 func (r *redactor) keysInList(list []any) map[int][]span {
 	starts := make([]int, 0, len(list))
 	var joined strings.Builder
@@ -267,12 +280,16 @@ func (r *redactor) keysInList(list []any) map[int][]span {
 		joined.WriteByte('\n')
 	}
 	text := joined.String()
-	if !strings.Contains(text, privateKeyLabel) {
+	if !r.work.spend(len(text)) || !mayHoldKey(text) {
 		return nil
+	}
+	var lines []span
+	for _, key := range r.keyLines(text) {
+		lines = append(lines, key...)
 	}
 	hidden := map[int][]span{}
 	i := 0
-	for _, key := range merge(r.privateKeys(text)) {
+	for _, key := range merge(lines) {
 		for ; i < len(list) && starts[i] < key.end; i++ {
 			item, ok := list[i].(string)
 			part := span{max(key.start-starts[i], 0), min(key.end-starts[i], len(item))}

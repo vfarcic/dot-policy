@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"math/big"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -65,16 +66,32 @@ var encodedBegin = func() (encoded [3]string) {
 
 // privateKeys finds private keys in PEM format, and the same in base64.
 func (f *finder) privateKeys(s string) []span {
+	keys := f.keyLines(s)
+	spans := make([]span, 0, len(keys))
+	for _, lines := range keys {
+		spans = append(spans, joinLines(s, lines)...)
+	}
+	return spans
+}
+
+// keyLines returns the lines of every private key.
+func (f *finder) keyLines(s string) [][]span {
 	return append(f.pemKeys(s, false), f.encodedKeys(s)...)
 }
 
-// pemKeys finds keys in PEM format. In text that was encoded, a header without a
-// key isn't worth hiding.
-func (f *finder) pemKeys(s string, encoded bool) []span {
+// mayHoldKey reports whether it is worth looking for private keys.
+func mayHoldKey(s string) bool {
+	return strings.Contains(s, privateKeyLabel) ||
+		slices.ContainsFunc(encodedBegin[:], func(begin string) bool { return strings.Contains(s, begin) })
+}
+
+// pemKeys returns the lines of every key in PEM format. In text that was encoded,
+// a header without a key isn't worth hiding.
+func (f *finder) pemKeys(s string, encoded bool) [][]span {
 	if !strings.Contains(s, privateKeyLabel) {
 		return nil
 	}
-	var spans []span
+	var keys [][]span
 	begins := f.matches(privateKeyBegin, s)
 	for i, begin := range begins {
 		end := len(s)
@@ -90,16 +107,18 @@ func (f *finder) pemKeys(s string, encoded bool) []span {
 		if lines == nil && encoded {
 			continue
 		}
-		header := span{begin[0], begin[1]}
-		for _, line := range append([]span{header}, lines...) {
+		lines = append([]span{{begin[0], begin[1]}}, lines...)
+		for _, line := range lines {
 			f.found(s[line.start:line.end])
 		}
-		spans = append(spans, joinLines(s, append([]span{header}, lines...))...)
+		keys = append(keys, lines)
 	}
-	return spans
+	return keys
 }
 
-// joinLines joins what only punctuation and white space separates.
+// joinLines joins the lines of a key that nothing but white space and quotes
+// separates. Anything else stays visible: a "*" between two lines may be what a rule
+// is about, and whoever wrote the manifest may have put the lines around it.
 func joinLines(s string, lines []span) []span {
 	if len(lines) == 0 {
 		return nil
@@ -107,7 +126,7 @@ func joinLines(s string, lines []span) []span {
 	joined := lines[:1:1]
 	for _, line := range lines[1:] {
 		last := &joined[len(joined)-1]
-		if isPunctuation(s[last.end:line.start]) {
+		if isBlank(s[last.end:line.start]) {
 			last.end = line.end
 		} else {
 			joined = append(joined, line)
@@ -427,16 +446,31 @@ func linePrefix(before string) string {
 	return ""
 }
 
-// isPunctuation reports whether a separator holds nothing that means something by
-// itself.
+// isPunctuation reports whether a separator holds only what can stand between the
+// lines of a key in a file or a script.
 func isPunctuation(separator string) bool {
-	for i := 0; i < len(separator); {
-		if separator[i] == '\\' {
-			_, size := escape(separator[i:])
+	return consistsOf(separator, " \t\r\n\"'`+#/>|,;*-[]()", true)
+}
+
+// isBlank reports whether a separator holds only white space, also escaped, and
+// quotes.
+func isBlank(separator string) bool {
+	return consistsOf(separator, " \t\r\n\"'`", false)
+}
+
+// consistsOf reports whether s holds nothing but escapes and the characters. slashes
+// says whether that includes escaped slashes.
+func consistsOf(s, characters string, slashes bool) bool {
+	for i := 0; i < len(s); {
+		if s[i] == '\\' {
+			slash, size := escape(s[i:])
+			if slash && !slashes {
+				return false
+			}
 			i += size
 			continue
 		}
-		if strings.IndexByte(" \t\r\n\"'`+#/>|,;*-[]()", separator[i]) < 0 {
+		if strings.IndexByte(characters, s[i]) < 0 {
 			return false
 		}
 		i++
@@ -444,16 +478,16 @@ func isPunctuation(separator string) bool {
 	return true
 }
 
-// encodedKeys finds keys in base64 text, on one line or wrapped, wherever the key
-// starts in it.
-func (f *finder) encodedKeys(s string) []span {
+// encodedKeys returns the lines of every key in base64 text, on one line or wrapped,
+// wherever the key starts in it.
+func (f *finder) encodedKeys(s string) [][]span {
 	if len(s) < minKeyMaterial || !f.work.spend(len(s)) {
 		return nil
 	}
-	var spans []span
+	var keys [][]span
 	var block []run
 	flush := func() {
-		spans = append(spans, f.keysInBlock(s, block)...)
+		keys = append(keys, f.keysInBlock(block)...)
 		block = nil
 	}
 	last := "" // separator
@@ -489,12 +523,12 @@ func (f *finder) encodedKeys(s string) []span {
 	if len(block) > 0 {
 		flush()
 	}
-	return spans
+	return keys
 }
 
-// keysInBlock decodes the lines of one base64 text together and returns where the
-// keys in it are.
-func (f *finder) keysInBlock(s string, block []run) []span {
+// keysInBlock decodes the lines of one base64 text together and returns the lines
+// that hold keys.
+func (f *finder) keysInBlock(block []run) [][]span {
 	var body string
 	if len(block) == 1 {
 		body = block[0].text
@@ -511,7 +545,7 @@ func (f *finder) keysInBlock(s string, block []run) []span {
 	// Something else may precede the base64 text without a separator, so it can start
 	// at any of four positions.
 	var tried [4]bool
-	var spans []span
+	var keys [][]span
 	for _, begin := range encodedBegin {
 		for at := 0; ; {
 			next := strings.Index(body[at:], begin)
@@ -529,8 +563,13 @@ func (f *finder) keysInBlock(s string, block []run) []span {
 				return nil
 			}
 			// What was decoded before an error counts too.
-			decoded, _ := base64.RawStdEncoding.DecodeString(text[:len(text)-boolInt(len(text)%4 == 1)])
-			for _, key := range merge(f.pemKeys(string(decoded), true)) {
+			bytes, _ := base64.RawStdEncoding.DecodeString(text[:len(text)-boolInt(len(text)%4 == 1)])
+			decoded := string(bytes)
+			var parts []span
+			for _, lines := range f.pemKeys(decoded, true) {
+				parts = append(parts, joinLines(decoded, lines)...)
+			}
+			for _, key := range merge(parts) {
 				if !f.work.spend(len(block)) {
 					return nil
 				}
@@ -538,11 +577,11 @@ func (f *finder) keysInBlock(s string, block []run) []span {
 				if key.end == len(decoded) {
 					end = len(body)
 				}
-				spans = append(spans, joinLines(s, inBlock(block, span{start + key.start*4/3, end}))...)
+				keys = append(keys, inBlock(block, span{start + key.start*4/3, end}))
 			}
 		}
 	}
-	return spans
+	return keys
 }
 
 func boolInt(b bool) int {

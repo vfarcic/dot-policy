@@ -118,6 +118,22 @@ func TestManifest(t *testing.T) {
 			`{args: [--password, hunter2, --region, us-east-1, --token=abcd, --password, --verbose]}`,
 			`{args: [--password, <redacted>, --region, us-east-1, --token=<redacted>, --password, --verbose]}`,
 		},
+		"flags in lists that hold no command line": {
+			`{verbs: [--token, get], rules: [{apiGroups: [--token, apps], resources: [--password, pods]}], a: '{"verbs": ["--token", "get"], "x": ["--token", "y"]}'}`,
+			`{verbs: [--token, get], rules: [{apiGroups: [--token, apps], resources: [--password, pods]}], a: '{"verbs": ["--token", "get"], "x": ["--token", "y"]}'}`,
+		},
+		"flags in lists of custom resources": {
+			`{command: [x, --token, a], extraArgs: [--token, a], container_flags: [--token, a], cliOptions: [[--token, a]], example.com/args: [--token, a], b: '{"kubeletArguments": ["--token", "a"], "entrypoint": [["--token", "a"]]}'}`,
+			`{command: [x, --token, <redacted>], extraArgs: [--token, <redacted>], container_flags: [--token, <redacted>], cliOptions: [[--token, <redacted>]], example.com/args: [--token, <redacted>], b: '{"kubeletArguments": ["--token", "<redacted>"], "entrypoint": [["--token", "<redacted>"]]}'}`,
+		},
+		"lists below a list of arguments": {
+			`{args: [{verbs: [--token, get]}], a: '{"args": [{"verbs": ["--token", "get"]}]}'}`,
+			`{args: [{verbs: [--token, get]}], a: '{"args": [{"verbs": ["--token", "get"]}]}'}`,
+		},
+		"flags before punctuation": {
+			`{args: [--token, "*", --token, /, --token, "* * *"], a: '{"args": ["--token", "*"]}', b: 'x --token * --password "/*"'}`,
+			`{args: [--token, "*", --token, /, --token, "* * *"], a: '{"args": ["--token", "*"]}', b: 'x --token * --password "/*"'}`,
+		},
 		"arguments in text": {
 			`{a: "run --password hunter2 --region eu-west-1", b: "x -token='a b' --api-key \"c d\" --secret \\\n  hunter2", c: "--password --verbose; my-token eu-west-1; --token-file /x"}`,
 			`{a: "run --password <redacted> --region eu-west-1", b: "x -token='<redacted>' --api-key \"<redacted>\" --secret \\\n  <redacted>", c: "--password --verbose; my-token eu-west-1; --token-file /x"}`,
@@ -133,6 +149,14 @@ func TestManifest(t *testing.T) {
 		"slashes in URLs": {
 			`{a: "postgres://app:hun/ter2@db/x", b: "http://h:8080/eu-west-1/a@b", c: "http://h:80/?u=http://u:p/w@x", d: "oci://r:5000/app@sha256:1"}`,
 			`{a: "postgres://app:<redacted>@db/x", b: "http://h:8080/eu-west-1/a@b", c: "http://h:80/?u=http://u:<redacted>@x", d: "oci://r:5000/app@sha256:1"}`,
+		},
+		"at signs in URLs": {
+			`{a: "redis://u:p@ss@host", b: "redis://u:p@s@s/w@ rd@host:6379/0", c: "https://u:p/w@ss@host/a@b", d: "https://u:pw@evil.example.org/a@b", e: "mongodb://u:pw@h1:1,h2@x;https://u:pw@evil.example.org?a@b"}`,
+			`{a: "redis://u:<redacted>@host", b: "redis://u:<redacted>@s/w@ rd@host:6379/0", c: "https://u:<redacted>@host/a@b", d: "https://u:<redacted>@evil.example.org/a@b", e: "mongodb://u:<redacted>@h1:1,h2@x;https://u:<redacted>@evil.example.org?a@b"}`,
+		},
+		"at signs after a URL": {
+			`{a: "curl https://u:pw@evil.example.org;ssh a@b", b: "x=https://u:pw@evil.example.org&y=a@b", c: "(https://u:pw@evil.example.org)a@b", d: '["https://u:pw@evil.example.org","a@b"]'}`,
+			`{a: "curl https://u:<redacted>@evil.example.org;ssh a@b", b: "x=https://u:<redacted>@evil.example.org&y=a@b", c: "(https://u:<redacted>@evil.example.org)a@b", d: '["https://u:<redacted>@evil.example.org","a@b"]'}`,
 		},
 		"hosts in URLs": {
 			`{a: "https://a.example.com:443,https://evil.example.org/x@y", b: "http://[::1]:8080/x@y", c: "kafka://a:9092,b:9092/x@y", d: "https://a:80,https://u:p/w@evil.example.org"}`,
@@ -168,6 +192,18 @@ func TestManifest(t *testing.T) {
 			"m: |\n  a: 1\n  ---\n  {apiVersion: v1, kind: Secret, stringData: {x: hunter2}}\n",
 			"m: |\n  a: 1\n  ---\n  {apiVersion: v1, kind: Secret, stringData: {x: <redacted>}}\n",
 		},
+		"documents after an end marker": {
+			"m: |\n  a: 1\n  ...\n  {apiVersion: v1, kind: Secret, data: {x: hunter2}}\n  ... # end\n  env: [{name: PASSWORD, value: x}]\n  a: ...\n",
+			"m: |\n  a: 1\n  ...\n  {apiVersion: v1, kind: Secret, data: {x: <redacted>}}\n  ... # end\n  env: [{name: PASSWORD, value: <redacted>}]\n  a: ...\n",
+		},
+		"JSON objects one after another": {
+			"m: |\n  {\"a\": 1}\n  {\"apiVersion\": \"v1\", \"kind\": \"Secret\", \"data\": {\"x\": \"hunter2\"}}\n\n  {\"name\": \"PASSWORD\",\n    \"value\": \"x\"} [{\"name\": \"TOKEN\", \"value\": \"x\"}]\n  not JSON\n",
+			"m: |\n  {\"a\": 1}\n  {\"apiVersion\": \"v1\", \"kind\": \"Secret\", \"data\": {\"x\": \"<redacted>\"}}\n\n  {\"name\": \"PASSWORD\",\n    \"value\": \"<redacted>\"} [{\"name\": \"TOKEN\", \"value\": \"<redacted>\"}]\n  not JSON\n",
+		},
+		"JSON with surrogates": {
+			`{a: '{"n": "\ud83d\ude00 eu-west-1", "x\uD83D": 1, "kind": "Secret", "data": {"a": "\ud83d\ude00hunter2", "b": "\\ud83d"}}', b: '{"c": "{\"d\": \"\\ud83d\\ude00\", \"name\": \"TOKEN\", \"value\": \"x\"}"}'}`,
+			`{a: '{"n": "\ud83d\ude00 eu-west-1", "x\uD83D": 1, "kind": "Secret", "data": {"a": "<redacted>", "b": "<redacted>"}}', b: '{"c": "{\"d\": \"\\ud83d\\ude00\", \"name\": \"TOKEN\", \"value\": \"<redacted>\"}"}'}`,
+		},
 		"embedded JSON": {`{a: '{"auth":{"password":"hunter2"}}'}`, `{a: '{"auth":{"password":"<redacted>"}}'}`},
 		"embedded Secret": {
 			`{kind: List, apiVersion: v1, items: [{kind: Secret, apiVersion: v1, metadata: {name: s}, data: {a: Yg==, b: {c: d}}, stringData: {e: f}}]}`,
@@ -201,7 +237,7 @@ func TestPrivateKeys(t *testing.T) {
 		"whole":           {"x " + fakeKey + "\ny", "x <redacted>\ny"},
 		"no END":          {keyBegin + "\n" + keyLines + "\n# y", "<redacted>\n# y"},
 		"indented":        {"  " + strings.ReplaceAll(fakeKey, "\n", "\n  ") + "\n", "  <redacted>\n"},
-		"commented out":   {"# " + strings.ReplaceAll(fakeKey, "\n", "\n# ") + "\n", "# <redacted>\n"},
+		"commented out":   {"# " + strings.ReplaceAll(fakeKey, "\n", "\n# ") + "\n", "# <redacted>\n# <redacted>\n# <redacted>\n# <redacted>\n# <redacted>\n"},
 		"escaped breaks":  {`"` + strings.ReplaceAll(fakeKey, "\n", `\n`) + `\n"`, `"<redacted>\n"`},
 		"on one line":     {strings.ReplaceAll(fakeKey, "\n", " "), "<redacted>"},
 		"with headers":    {strings.Replace(fakeKey, "\n", pemHeader, 1), "<redacted>" + pemHeader + "<redacted>"},
@@ -356,6 +392,15 @@ func TestIsSecret(t *testing.T) {
 		if got := IsSecret(parse(t, manifest)); got != want {
 			t.Errorf("IsSecret(%s) = %v", manifest, got)
 		}
+	}
+}
+
+// TestScrubSurrogates checks that a secret is known as what its escapes stand for.
+func TestScrubSurrogates(t *testing.T) {
+	obj := map[string]any{"a": `{"password": "hunter2-\ud83d\ude00", "b": "{\"token\": \"\\uD83D\\uDE00-hunter3\"}"}`}
+	values := redacted(t, obj, nil).Values
+	if got, want := values.Scrub("x hunter2-😀 y 😀-hunter3 z"), "x <redacted> y <redacted> z"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 

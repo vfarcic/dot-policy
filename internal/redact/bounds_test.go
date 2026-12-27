@@ -67,6 +67,8 @@ var wrappers = []struct {
 		return "- " + strings.Repeat("[", n%8) + "x" + strings.Repeat("]", n%8) + "\n- \n" + indent(doc, "  ")
 	}},
 	{several, func(doc string, n int) string { return strings.Repeat("a: 1\n---\n", n) + doc }},
+	{several, func(doc string, n int) string { return strings.Repeat("a: 1\n...\n", n) + doc }},
+	{several, func(doc string, n int) string { return strings.Repeat("{\"a\": \"\\ud83d\\ude00\"}\n", n) + doc }},
 	{0, func(doc string, n int) string {
 		return "x: &x\n" + indent(doc, "  ") + "\ny: [" + strings.Repeat("*x, ", n) + "*x]"
 	}},
@@ -98,6 +100,8 @@ var noise = []string{
 	"https://a:", "https://a:b/", "a:b@", "password", "password=", "password: '", `password="`, "--password ", "password: {",
 	"token: *a\n", "a: &a x\n", "\\", "\\\\n", "\n---", "\n---\na: b", "'", `"`, "{", "[", "{a: [", "- ", "? ", "#\n", "a: b\n",
 	"- a: b\n", "a: \"\\n\"\n", "a, ", "\t", "\u2028", "é", "eyJabcde.", "sk-", "aB1", "aB1 ", "basic ", "key: 1\n", "<<: *a\n", "!!str ",
+	"\n...\n", "\n...\na: b", "{\"a\": 1}\n", "[1]", "\\ud83d\\ude00", "{\"a\": \"\\ud83d\\ude00\"} ", "https://a:b@", "@",
+	"- --token\n- \"*\"\n", "args: [--token, a]\n---\n",
 }
 
 // generate builds a manifest from decisions, which a fuzzer or a random source

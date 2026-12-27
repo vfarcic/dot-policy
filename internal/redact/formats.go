@@ -106,8 +106,8 @@ func (f *finder) formats(s string, commands bool) []span {
 	}
 	if commands {
 		for _, at := range f.matches(flagValue, s) {
-			if isSecretFlag(s[at[2]:at[3]]) {
-				value := assigned(s, at[4], at[5])
+			value := assigned(s, at[4], at[5])
+			if isSecretFlag(s[at[2]:at[3]]) && hasLetterOrDigit(s[value.start:value.end]) {
 				hide(value.start, value.end)
 			}
 		}
@@ -164,7 +164,17 @@ func urlPasswords(s string) []span {
 		end := start + size
 		if s[end] == '@' {
 			if password, ok := urlPassword(s[start:end]); ok {
-				spans = append(spans, span{end - len(password), end})
+				from := end - len(password)
+				// The password goes on to the last "@" before the host. Most programs
+				// read it that way, so what is hidden isn't the host they connect to.
+				for {
+					size := strings.IndexAny(s[end+1:], "@/?#,;&|()[]{}<>\\`\"' \t\r\n\v\f")
+					if size < 0 || s[end+1+size] != '@' {
+						break
+					}
+					end += 1 + size
+				}
+				spans = append(spans, span{from, end})
 			}
 		}
 		start = end + 1

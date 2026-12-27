@@ -222,7 +222,7 @@ Manifests leave the cluster unless both models are self-hosted. A `Secret` is ne
 
 - what Kubernetes maintains (`managedFields`, `uid` and similar, and `status` where it is a subresource) and the last-applied annotation
 - values that look like secrets, replaced with `<redacted>`:
-  - fields, environment variables, command-line flags and `name=value` text with names such as `password`, `token` or `apiKey`
+  - fields, environment variables, command-line flags and `name=value` text with names such as `password`, `token` or `apiKey`. In a list, the item after a flag such as `--token` is removed only if the list's name says that it holds a command line: `command`, `args`, `extraArgs`, `flags`, `options` and similar
   - private keys in PEM format, also in base64
   - AWS keys, JWTs, bearer tokens, passwords in URLs, and tokens with a known prefix (GitHub, GitLab, Slack, Stripe and others)
   - CRD fields with `format: password`
@@ -235,14 +235,14 @@ What redaction guarantees:
 
 - **It is bounded.** All work on a manifest is counted against one budget. A manifest that uses it up is refused with `ManifestTooBig`, and nothing of it is sent.
 - **It replaces secrets where they are.** The rest of a string that holds YAML, JSON or a script stays as it was written.
-- **A private-key header hides nothing by itself.** After a `BEGIN` line, only what looks like the lines of a key is hidden, however the lines are separated: escaped line breaks, quotes, comment signs, lists or `echo` commands.
+- **A private-key header hides nothing by itself.** After a `BEGIN` line, only what looks like the lines of a key is hidden, however the lines are separated: escaped line breaks, quotes, comment signs, lists or `echo` commands. What separates them stays visible, except for white space and quotes, and so does every other item of a list. A `*` between two lines of a key can't be hidden that way.
 
 What it doesn't guarantee:
 
-- **It can't find every secret.** A password in a field called `note` is sent, and so is a private key that is compressed, encoded in base64 twice or split over several fields. If you can't accept that, use self-hosted models.
+- **It can't find every secret.** A password in a field called `note` is sent, and so is a private key that is compressed, encoded in base64 twice, URL-encoded (`%0A` between the lines) or split over several fields. In `["--token", "x"]`, `x` is sent if the list's name doesn't suggest a command line, or if the list has no name because a string holds nothing else. If you can't accept that, use self-hosted models.
 - The last line of a private key stays visible if it is under 20 characters and could be a name. The other lines are hidden. Conversely, random base64 of 40 characters or more shortly after a `BEGIN` line, such as a checksum, is hidden like a line of a key.
 - YAML and JSON inside strings are parsed four levels deep. Below that, and in text that isn't valid YAML, only known formats and `name=value` text are found.
-- It also works the other way: the judges can't see a value that is redacted, so whoever writes a manifest can hide a value from the rules by giving it a name like `token`.
+- It also works the other way: the judges can't see a value that is redacted, so whoever writes a manifest can hide a value from the rules by giving it a name like `token`. In a list of arguments, `--token` hides the next item, unless that is only punctuation, such as `*`, or starts with `-`.
 
 ### Verdict cache
 

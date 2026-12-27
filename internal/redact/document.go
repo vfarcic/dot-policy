@@ -17,9 +17,12 @@ limitations under the License.
 package redact
 
 import (
+	"encoding/json"
 	"iter"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	yamlv3 "go.yaml.in/yaml/v3"
@@ -42,6 +45,8 @@ const (
 	secretItems
 	// secretItem: a Secret that doesn't have to name its kind.
 	secretItem
+	// commandLine: the list holds the parts of a command line.
+	commandLine
 )
 
 // document is a YAML or JSON document inside a string. It is parsed only to know
@@ -60,20 +65,67 @@ type visit struct {
 	state
 }
 
+// documentEnd is a line that ends a YAML document. What follows it on its line is a
+// comment or, after "---", a document.
+var documentEnd = regexp.MustCompile(`\n(?:---|\.\.\.(?:[ \t\r\n]|$))`)
+
 // documents finds the secrets in the YAML or JSON documents in s.
 func (f *finder) documents(s string, depth int) []span {
-	const separator = "\n---"
-	var spans []span
-	for start := 0; start <= len(s); {
-		end := len(s)
-		if at := strings.Index(s[start:], separator); at >= 0 {
-			end = start + at
-		}
-		// What follows the separator on its line is a comment or a document.
-		spans = append(spans, shift(f.document(s[start:end], depth), start)...)
-		start = end + len(separator)
+	ends := append(f.matches(documentEnd, s), []int{len(s), len(s)})
+	spans := make([]span, 0, len(ends))
+	start := 0
+	for _, end := range ends {
+		spans = append(spans, f.part(s, start, end[0], depth)...)
+		start = min(end[0]+len("\n---"), len(s)) // not after a line break that ends the match
 	}
 	return spans
+}
+
+// part finds the secrets in a part of s that holds one YAML document, or JSON values
+// one after another. The YAML parser would only read the first of those.
+func (f *finder) part(s string, start, end, depth int) []span {
+	var spans []span
+	if text := s[start:end]; strings.HasPrefix(strings.TrimSpace(text), "{") || strings.HasPrefix(strings.TrimSpace(text), "[") {
+		if !f.work.spend(2 * len(text)) {
+			return nil
+		}
+		values := json.NewDecoder(strings.NewReader(text))
+		at := 0
+		for {
+			var value json.RawMessage
+			if values.Decode(&value) != nil || value[0] != '{' && value[0] != '[' {
+				break
+			}
+			next := int(values.InputOffset())
+			spans = append(spans, shift(f.document(text[at:next], depth), start+at)...)
+			at = next
+		}
+		start += at // what isn't JSON may be YAML
+	}
+	return append(spans, shift(f.document(s[start:end], depth), start)...)
+}
+
+// surrogate is half of a character in JSON, such as an emoji. YAML doesn't have it.
+var surrogate = regexp.MustCompile(`\\u[dD][89a-fA-F][0-9a-fA-F]{2}`)
+
+// replaceSurrogates replaces them with characters for private use, U+E000 to U+E7FF,
+// which a YAML parser accepts. All positions in the text stay the same.
+func replaceSurrogates(text string) string {
+	return surrogate.ReplaceAllStringFunc(text, func(escape string) string {
+		third := strings.IndexByte("89abcdef", escape[3]|0x20)
+		return `\ue` + string("01234567"[third]) + escape[4:]
+	})
+}
+
+var replacedPair = regexp.MustCompile(`[\x{E000}-\x{E3FF}][\x{E400}-\x{E7FF}]`)
+
+// restoreSurrogates returns the characters that were meant.
+func restoreSurrogates(s string) string {
+	return replacedPair.ReplaceAllStringFunc(s, func(pair string) string {
+		const moved = 0xE000 - 0xD800
+		halves := []rune(pair)
+		return string(utf16.DecodeRune(halves[0]-moved, halves[1]-moved))
+	})
 }
 
 func (f *finder) document(text string, depth int) []span {
@@ -86,6 +138,11 @@ func (f *finder) document(text string, depth int) []span {
 	}
 	if !f.work.spend(parserCost + 2*len(text)) {
 		return nil
+	}
+	if surrogate.MatchString(text) {
+		text = replaceSurrogates(text)
+		found := f.found
+		f = &finder{work: f.work, found: func(secret string) { found(restoreSurrogates(secret)) }}
 	}
 	var root yamlv3.Node
 	if yamlv3.Unmarshal([]byte(text), &root) != nil || len(root.Content) != 1 {
@@ -203,15 +260,18 @@ func (d *document) sequence(node *yamlv3.Node, s state) {
 	if s&pair != 0 {
 		child |= pair // a list of mappings to merge
 	}
+	if s&commandLine != 0 {
+		child |= commandLine // for a list in this one
+	}
 	afterFlag := false
 	for _, item := range node.Content {
 		text, isText := scalarText(item)
-		if isText && afterFlag && !strings.HasPrefix(text, "-") {
+		if afterFlag && isText && isFlagValue(text) {
 			d.visit(item, everything)
 		} else {
 			d.visit(item, child)
 		}
-		afterFlag = isText && isSecretFlag(text)
+		afterFlag = s&commandLine != 0 && isText && isSecretFlag(text)
 	}
 }
 
@@ -245,6 +305,9 @@ func (d *document) mapping(node *yamlv3.Node, s state) {
 		}
 		if isSecret && name == itemsField {
 			child |= secretItems
+		}
+		if holdsCommandLine(name) {
+			child |= commandLine
 		}
 		d.visit(value, child)
 	}

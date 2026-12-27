@@ -28,9 +28,12 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 )
 
 // generatedKeys returns new private keys in PEM format, without a final line break.
@@ -200,6 +203,87 @@ func TestKeyInAListOfLines(t *testing.T) {
 	}
 }
 
+// TestBase64KeyInAListOfLines splits a key in base64 over the items of a list.
+func TestBase64KeyInAListOfLines(t *testing.T) {
+	for kind, key := range generatedKeys(t) {
+		text := wrap(inBase64(key + "\n"))
+		list := []any{visible, 1}
+		for line := range strings.SplitSeq(text, "\n") {
+			list = append(list, line)
+		}
+		obj := map[string]any{"lines": append(list, "*", "frankfurt", "public")}
+		redacted(t, obj, nil)
+		got := fmt.Sprint(obj)
+		want := "map[lines:[eu-west-1 1" + strings.Repeat(" "+Marker, strings.Count(text, "\n")+1) + " * frankfurt public]]"
+		if got != want {
+			t.Errorf("%s: got %s, want %s", kind, got, want)
+		}
+	}
+}
+
+// punctuation is what a rule may be about although it holds no letter or digit.
+var punctuation = []string{"*", "/", "**", "/*", "*,*", "* * * * *", "-", "+", "#", "[]", "|", ">", "()", `\/`}
+
+// TestKeysDoNotHidePunctuation puts it between the lines of keys, where it could
+// pass for what separates them.
+func TestKeysDoNotHidePunctuation(t *testing.T) {
+	for kind, key := range generatedKeys(t) {
+		header, body, _ := strings.Cut(key, "\n")
+		body, _, _ = strings.Cut(body, "\n")
+		encoded := strings.Split(wrap(inBase64(key)), "\n")
+		for name, lines := range map[string][3]string{
+			"lines of a key":   {header, body, body},
+			"header":           {header, body, ""},
+			"lines in base64":  {encoded[0], encoded[1], encoded[0]},
+			"header in base64": {inBase64(header + "\n" + body), body, body},
+		} {
+			for _, between := range punctuation {
+				list := []any{lines[0], between, lines[1], between, lines[2]}
+				quoted := jsonText(between)
+				inJSON := fmt.Sprintf(`{"verbs": ["%s", %s, "%s", %s, "%s"]}`, lines[0], quoted, lines[1], quoted, lines[2])
+				inYAML := fmt.Sprintf("verbs:\n- \"%s\"\n- %s\n- \"%s\"\n- %s\n- \"%s\"\n", lines[0], quoted, lines[1], quoted, lines[2])
+				inText := strings.Join([]string{lines[0], between, lines[1], between, lines[2]}, "\n")
+				obj := map[string]any{"list": list, "json": inJSON, "yaml": inYAML, docField: inText}
+				redacted(t, obj, nil)
+				if list[1] != between || list[3] != between {
+					t.Errorf("%s, %s, list: %q is hidden in %q", kind, name, between, list)
+				}
+				for _, field := range []string{"json", "yaml"} {
+					var got struct{ Verbs []string }
+					if err := yaml.Unmarshal([]byte(obj[field].(string)), &got); err != nil {
+						t.Fatal(err)
+					}
+					if len(got.Verbs) != 5 || got.Verbs[1] != between || got.Verbs[3] != between {
+						t.Errorf("%s, %s, %s: %q is hidden in\n%s", kind, name, field, between, obj[field])
+					}
+				}
+				if got := obj[docField].(string); strings.Count(got, "\n"+between+"\n") != 2 {
+					t.Errorf("%s, %s, text: %q is hidden in\n%s", kind, name, between, got)
+				}
+			}
+		}
+		// In base64 as a whole, what stands between the lines isn't hidden either.
+		obj := map[string]any{docField: inBase64(header + "\n*\n" + body + "\n*\n" + body)}
+		redacted(t, obj, nil)
+		if got := obj[docField].(string); strings.Count(got, Marker) != 3 {
+			t.Errorf("%s, encoded: got %s", kind, got)
+		}
+	}
+}
+
+// TestKeyInListHidesNoItem checks that items are never joined, not even over ones
+// that hold only white space or quotes.
+func TestKeyInListHidesNoItem(t *testing.T) {
+	for _, between := range []string{" ", `"`, "''", "\n", `\n`} {
+		first, _, _ := strings.Cut(keyLines, "\n")
+		list := []any{keyBegin, between, first, between, first}
+		redacted(t, map[string]any{"verbs": list}, nil)
+		if want := []any{Marker, between, Marker, between, Marker}; !slices.Equal(list, want) {
+			t.Errorf("got %q, want %q", list, want)
+		}
+	}
+}
+
 // TestKeysHideNothingElse puts parts of keys around content that a rule may be
 // about. All of it has to stay visible.
 func TestKeysHideNothingElse(t *testing.T) {
@@ -210,6 +294,8 @@ func TestKeysHideNothingElse(t *testing.T) {
 		"arn:aws:iam::123456789012:role/PublicAdmin9", "0.0.0.0/1", "internet-facing", "S3FullAccess",
 		// Base64 that isn't a key, because it holds text.
 		inBase64("#!/bin/sh\naws s3 mb s3://bucket --region eu-west-1 # Europe\n"),
+		// For these, see also TestKeysDoNotHidePunctuation.
+		"*", "/", "**", "/*", "* * * * *",
 	}
 	for kind, key := range generatedKeys(t) {
 		lines := strings.Split(key, "\n")
