@@ -45,4 +45,17 @@ same "Kubernetes minor" \
   "go.mod (k8s.io/api)" "$(sed -nE 's/^[[:space:]]*k8s\.io\/api v0\.([0-9]+)\..*/1.\1/p' go.mod)" \
   "Makefile (envtest)" "$(sed -nE 's/^ENVTEST_K8S_VERSION \?= ([0-9]+\.[0-9]+)\..*/\1/p' Makefile)"
 
+same "Oldest Kubernetes" \
+  Chart.yaml "$(sed -nE 's/^kubeVersion: ">=([0-9]+\.[0-9]+)\.0-0"$/\1/p' charts/dot-policy/Chart.yaml)" \
+  internal/webhook/reconciler.go "$(sed -nE 's/.*webhooks need Kubernetes ([0-9]+\.[0-9]+) or newer.*/\1/p' internal/webhook/reconciler.go)" \
+  README.md "$(sed -nE 's/.*Webhooks need Kubernetes ([0-9]+\.[0-9]+) or newer.*/\1/p' README.md)"
+
+# A digest without its version, or the other way round, would be a half-done update.
+for file in .github/workflows/*.yml .github/actions/*/action.yml; do
+  if grep -nE '^[^#]*uses: +[^. ][^@ ]*(@|$)' "$file" | grep -vE '@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$'; then
+    echo "$file: actions must be pinned by commit, with the version as a comment" >&2
+    failed=1
+  fi
+done
+
 exit "$failed"

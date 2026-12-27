@@ -37,6 +37,19 @@
       "matchStrings": ["devbox-version: (?<currentValue>\\S+)"],
       "depNameTemplate": "jetify-com/devbox",
       "datasourceTemplate": "github-releases"
+    },
+    {
+      "description": "BuildKit, which builds the published image.",
+      "customType": "regex",
+      "managerFilePatterns": [".github/workflows/publish.yml"],
+      "matchStrings": ["image=(?<depName>moby/buildkit):(?<currentValue>v[^@\\s]+)@(?<currentDigest>sha256:[0-9a-f]+)"],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "description": "What the installation test in CI installs next to the chart. Kubernetes itself comes with kind in devbox.json.",
+      "customType": "regex",
+      "managerFilePatterns": ["test/chart/install.sh"],
+      "matchStrings": ["# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\w+=(?<currentValue>\\S+)"]
     }
   ],
   "packageRules": [

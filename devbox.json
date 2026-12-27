@@ -16,7 +16,8 @@
     "kubebuilder@4.16.0",
     "golangci-lint@2.16.0",
     "gnumake@4.4.1",
-    "actionlint@1.7.12"
+    "actionlint@1.7.12",
+    "shellcheck@0.11.0"
   ],
   "shell": {
     "init_hook": [
@@ -27,7 +28,7 @@
     "scripts": {
       "build":        ["make build"],
       "test":         ["make test"],
-      "lint":         ["make check-versions check-config lint-config lint", "actionlint"],
+      "lint":         ["make check-versions check-config check-chart lint-config lint", "actionlint", "shellcheck hack/*.sh test/chart/*.sh"],
       "vulncheck":    ["make vulncheck"],
       "generate":     ["make manifests generate"],
       "agent":        ["claude"],
