@@ -110,16 +110,32 @@ databases-stay-internal/
     └── *.yaml
 ```
 
-- A file can hold several manifests, separated by `---`. `admit` can have subfolders. Files other than `.yaml`, `.yml` and `.json` are ignored.
-- **With several rules**, put each `reject` example in a folder named after the rule it violates: `reject/<rule name>/*.yaml`. That rule has to reject it. Whether others reject it too is shown but doesn't matter. As at admission, a manifest is judged against all rules that cover it.
+- A file can hold several manifests, separated by lines with `---`, also in JSON. Anything else that follows a manifest, such as a second JSON object or a document after `...`, is an error. `admit` can have subfolders.
+- Only `.yaml`, `.yml` and `.json` files are used, in any capitals. Others are ignored, with a warning if they look like manifests (`bad.yaml.txt`).
+- Files can have up to 8 MiB and must be regular files. Links to files work only within the folder with the examples; links to folders don't work.
+- **With several rules**, put each `reject` example in a folder named after the rule it violates: `reject/<rule name>/*.yaml`. That rule has to reject it. Whether others reject it too is shown but doesn't matter.
 - The judges see neither paths nor comments, so those can say what an example is about. They do see everything else: a resource named `bad-db` gives the answer away.
-- Custom resources need their CRD: pass the folder that holds the CRD files with `-crds`. Kinds built into Kubernetes are known.
-- A namespaced manifest without a namespace is matched as if it were in `default`.
-- Examples aren't validated against their schemas, and the defaults that the API server would fill in are missing. Write out a default if the rule depends on it.
+- Custom resources need their CRD: pass the folder that holds the CRD files with `-crds`. Kinds built into Kubernetes are known, and a CRD can't redefine them.
 
-Nothing is judged until every file is right. Rules are validated as the API server would, and unknown fields are errors. An example that no rule covers is an error too, because it would test nothing. A rule that covers no example causes a warning.
+Nothing is judged until every file is right. Rules are validated as the API server would, and unknown fields are errors. An example that no rule covers is an error too, because it would test nothing.
 
-`mode`, `severity` and `onJudgeFailure` have no effect here.
+These cause only warnings, which don't change the exit code:
+
+- a rule without a `reject` example of its own: nothing shows that it rejects anything, even if it covers another rule's examples
+- a folder without examples, and ignored files that look like manifests
+
+With `-fail-on-warnings` they are treated like mistakes in files: nothing is judged, and the exit code is `2`. Use it in CI.
+
+### Differences from admission
+
+A passed test doesn't mean that the webhook will give the same answers:
+
+- **Rules affect each other.** At admission, a manifest is judged against all rules in the cluster that cover it, in one request, and that changes some answers. Testing one rule alone isn't the same, so pass all rules that will be enabled together.
+- **Defaults are missing.** The API server fills them in before the webhook sees an object. Write out a default if the rule depends on it.
+- **Unknown fields are judged.** Examples aren't validated against their schemas. In a cluster, unknown fields of custom resources are removed first, so a misspelled field can decide a verdict here but not there.
+- **The namespace can be missing.** A namespaced example without one is matched as if it were in `default`, but the judges don't see a namespace. At admission they do. Set it if a rule is about namespaces.
+- **The cluster's settings aren't known.** Only `kube-system`, `kube-public`, `kube-node-lease` and what the rules exclude are left out, not dot-policy's own namespace or changes to the default list. Redaction paths configured in the cluster don't apply either, so the judges may see values here that they don't see there.
+- **Only judging is tested.** Mutating webhooks, exemptions, and updates or writes that admission skips aren't simulated. `mode`, `severity` and `onJudgeFailure` have no effect.
 
 ### Exit codes
 
@@ -138,31 +154,45 @@ Flags go before the rule files. Each can also be set with an environment variabl
 | `-examples` | none, required | The folder with `admit` and `reject` |
 | `-crds` | none | The folder with CRDs |
 | `-output` | `text` | `text`, or `json` for other programs |
+| `-fail-on-warnings` | `false` | Treat [warnings](#writing-examples) like mistakes in files |
 | `-repeats` | `1` | How often to judge each example. About 2% of answers vary between runs; an example that gets the expected answer only sometimes is reported as unstable and fails the test |
 | `-max-calls` | `100` | Hard limit on requests to both judges together |
 | `-threshold` | `0.7` | For rules without `thresholdPercent`. Use what the cluster will use |
 | `-jev-url`, `-jev-model`, `-llm-url`, `-llm-model` | Jev and OpenAI | Which models to use |
+| `-jev-timeout`, `-llm-timeout` | `5s`, `18s` | Limits for one request. Raise them for slow self-hosted models; the limit for a whole judgment grows with them |
 
 ### In CI
 
-These GitHub Actions steps run the tests. The repository needs both keys as secrets:
+This GitHub Actions workflow runs the tests. The repository needs both keys as secrets:
 
 ```yaml
-- uses: actions/setup-go@<commit> # pin it
-  with:
-    go-version: "1.27"
-- name: Test the rules
-  env:
-    TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
-    OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-  run: |
-    go install github.com/vfarcic/dot-policy/cmd/rule-test@<commit>
-    rule-test -examples policies/examples policies/*.yaml
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  rules:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@<commit> # pin it
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@<commit> # pin it
+        with:
+          go-version: "1.27"
+      - run: go install github.com/vfarcic/dot-policy/cmd/rule-test@<commit>
+      - name: Test the rules
+        env: # only here: no other step needs the keys
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: rule-test -fail-on-warnings -examples policies/examples policies/*.yaml
 ```
 
-GitHub doesn't give secrets to pull requests from forks, so the test ends with code 2 there. Explanations can quote the examples, so don't put real secrets in them.
+- **Don't use `pull_request_target`** to test pull requests from people you don't trust. GitHub doesn't give secrets to pull requests from forks, so the test ends with code 2 there. `pull_request_target` with a checkout of the fork's code would give the keys to a job that handles hostile files, and let strangers spend your money. Run the test after a review instead, for example in an environment that needs an approval.
+- **Anyone who can push a branch to the repository can read the keys**, by editing the workflow. Use keys with a spending limit, or keep them in an environment that needs an approval.
+- Explanations can quote the examples, so don't put real secrets in them.
+- Control characters, invisible characters and the start of log commands (`##[error]`) are escaped in the output. The JSON still decodes to the original text, so escape it again before you print a decoded value to a log.
 
-With `-output json`, the JSON has `result` (`passed`, `failed` or `incomplete`), `problems` in the files, `untestedRules`, a `summary`, and per example its `status` (`matched`, `mismatched`, `unstable` or `notJudged`), what was `expected`, the `redacted` paths and every run with its verdicts. With wrong flags there is no JSON, only a message on stderr.
+With `-output json`, the JSON has `result` (`passed`, `failed` or `incomplete`), `problems` in the files, `warnings` (each with a `message` and the `rule` or `file`), a `summary`, and per example its `status` (`matched`, `mismatched`, `unstable` or `notJudged`), what was `expected`, the `redacted` paths and every run with its verdicts. With wrong flags there is no JSON, only a message on stderr.
 
 ## How manifests are judged
 

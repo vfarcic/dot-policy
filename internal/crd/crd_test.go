@@ -36,6 +36,7 @@ kind: CustomResourceDefinition
 metadata: {name: dbs.example.com}
 spec:
   group: example.com
+  scope: Namespaced
   names: {kind: DB, plural: dbs}
   versions:
   - name: v1
@@ -133,6 +134,31 @@ spec: {group: example.com, scope: Cluster, names: {kind: Zone, plural: zones}, v
 	}
 	if _, err := read(t, definition+"\n---\n{kind: Pod}"); err == nil {
 		t.Error("another kind after a CRD was accepted")
+	}
+}
+
+func TestReadFilesRejects(t *testing.T) {
+	replace := func(old, replacement string) string { return strings.Replace(definition, old, replacement, 1) }
+	for name, tt := range map[string]struct{ content, want string }{
+		"API version": {replace("apiextensions.k8s.io/v1", "apiextensions.k8s.io/v1beta1"), "not a CustomResourceDefinition"},
+		"no group":    {replace("group: example.com", ""), "spec.group"},
+		"no kind":     {replace("kind: DB, ", ""), "spec.names.kind"},
+		"no plural":   {replace(", plural: dbs", ""), "spec.names.plural"},
+		"no scope":    {replace("scope: Namespaced", ""), "spec.scope must be"},
+		"misspelled":  {replace("scope: Namespaced", "scope: namespaced"), `not "namespaced"`},
+		"twice":       {definition + "---" + definition, "document 2: the kind DB.example.com is already defined"},
+		"same plural": {definition + "---" + replace("kind: DB", "kind: Other"), "the plural dbs.example.com is already"},
+		"end marker":  {definition + "..." + definition, "something follows it"},
+		"core kind": {"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n" +
+			"spec: {group: '', scope: Cluster, names: {kind: ConfigMap, plural: configmaps}, versions: [{name: v1, served: true}]}",
+			"spec.group"},
+		"built-in kind": {"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n" +
+			"spec: {group: apps, scope: Cluster, names: {kind: Deployment, plural: deployments}, versions: [{name: v1}]}",
+			"is built into Kubernetes"},
+	} {
+		if _, err := read(t, tt.content); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, tt.want)
+		}
 	}
 }
 

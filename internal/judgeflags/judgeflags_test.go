@@ -1,0 +1,102 @@
+/*
+Copyright The dot-policy Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package judgeflags
+
+import (
+	"flag"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/vfarcic/dot-policy/internal/judge"
+	"github.com/vfarcic/dot-policy/internal/judge/jev"
+	"github.com/vfarcic/dot-policy/internal/judge/openai"
+)
+
+func parse(t *testing.T, args ...string) Config {
+	t.Helper()
+	var c Config
+	flags := flag.NewFlagSet("", flag.ContinueOnError)
+	c.Register(flags, 7)
+	if err := flags.Parse(args); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// TestCallLimit checks that the retry after a 503 counts, and that nothing is sent
+// once the limit is reached.
+func TestCallLimit(t *testing.T) {
+	var received atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		received.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	t.Setenv(jev.KeyEnv, "k")
+	t.Setenv(openai.KeyEnv, "k")
+
+	for limit, want := range map[string]int64{"1": 1, "2": 2, "3": 2} {
+		received.Store(0)
+		judges, err := parse(t, "-max-calls="+limit, "-allow-http", "-jev-url="+server.URL, "-llm-url="+server.URL).Judges()
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine, err := judge.New(judge.Config{DecisionModel: judges.DecisionModel, LLM: judges.LLM, CacheSize: -1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := engine.Judge(t.Context(), judge.Input{
+			Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap"},
+			Rules:  []judge.Rule{{Name: "a", Text: "A."}},
+		})
+		if err != nil || len(result.Verdicts) != 1 || result.Verdicts[0].Outcome != judge.CouldNotJudge {
+			t.Errorf("-max-calls=%s: %+v, %v", limit, result, err)
+		}
+		if received.Load() != want || judges.Requests() != want {
+			t.Errorf("-max-calls=%s: %d requests, reported %d, want %d", limit, received.Load(), judges.Requests(), want)
+		}
+	}
+}
+
+func TestJudgesRejects(t *testing.T) {
+	t.Setenv(jev.KeyEnv, "k")
+	t.Setenv(openai.KeyEnv, "k")
+	for _, arg := range []string{"-max-calls=0", "-threshold=0", "-threshold=1.1", "-threshold=NaN"} {
+		name, _, _ := strings.Cut(arg, "=")
+		if _, err := parse(t, arg).Judges(); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: err = %v", arg, err)
+		}
+	}
+	if _, err := parse(t).Judges(); err != nil {
+		t.Errorf("the defaults: %v", err)
+	}
+}
+
+// TestTimeout checks that a longer limit for a request isn't cut off by the
+// engine's limit for the judgment.
+func TestTimeout(t *testing.T) {
+	if got := parse(t).Timeout(); got != judge.DefaultTimeout {
+		t.Errorf("default = %s", got)
+	}
+	if got := parse(t, "-llm-timeout=60s").Timeout(); got != 60*time.Second+jev.DefaultTimeout {
+		t.Errorf("with -llm-timeout=60s = %s", got)
+	}
+}

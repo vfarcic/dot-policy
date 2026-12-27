@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -46,18 +47,18 @@ const (
 func loadRules(ctx context.Context, paths []string, r *report) []policyv1alpha1.Rule {
 	var rules []policyv1alpha1.Rule
 	files := map[string]string{} // by rule
-	for _, path := range paths {
-		read, err := rulefile.Read(ctx, path)
+	for _, file := range paths {
+		read, err := rulefile.Read(ctx, file)
 		if err != nil {
-			r.problem(path, 0, err.Error())
+			r.problem(file, 0, err.Error())
 			continue
 		}
 		for _, rule := range read {
 			if other, ok := files[rule.Name]; ok {
-				r.problem(path, 0, fmt.Sprintf("the rule %s is already in %s", rule.Name, other))
+				r.problem(file, 0, fmt.Sprintf("the rule %s is already in %s", rule.Name, other))
 				continue
 			}
-			files[rule.Name] = path
+			files[rule.Name] = file
 			rules = append(rules, rule)
 		}
 	}
@@ -80,9 +81,18 @@ type loader struct {
 	crds     *crd.Files // optional
 	report   *report
 	examples []example
+	// root is the folder with the examples. It doesn't follow links that leave it.
+	root *os.Root
 }
 
 func (l *loader) load() []example {
+	root, err := os.OpenRoot(l.options.examples)
+	if err != nil {
+		l.report.problem("", 0, "-examples: "+err.Error())
+		return nil
+	}
+	defer func() { _ = root.Close() }()
+	l.root = root
 	entries, err := os.ReadDir(l.options.examples)
 	if err != nil {
 		l.report.problem("", 0, "-examples: "+err.Error())
@@ -90,32 +100,70 @@ func (l *loader) load() []example {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		switch {
-		case name == admit || name == reject:
+		if name == admit || name == reject {
 			l.walk(name)
-		case (entry.IsDir() || manifest.IsFile(name)) && !l.isInput(filepath.Join(l.options.examples, name)):
+			continue
+		}
+		if l.isInput(filepath.Join(l.options.examples, name)) {
+			continue
+		}
+		info, err := root.Stat(name) // not entry, which doesn't follow links
+		switch {
+		case err != nil:
+			l.report.problem(name, 0, unreadable(entry, err))
+		case info.IsDir() || manifest.IsFile(name):
 			// Not ignored: it could be a misspelled folder.
 			l.report.problem(name, 0, "it is neither in admit nor in reject, so it isn't an example")
+		default:
+			l.ignored(name)
 		}
 	}
-	if len(l.examples) == 0 && len(l.report.Problems) == 0 {
+	if len(l.report.Problems) > 0 {
+		return nil
+	}
+	if len(l.examples) == 0 {
 		l.report.problem("", 0, "there are no examples in "+l.options.examples)
 	}
-	for _, rule := range l.rules {
-		tests := func(e example) bool {
-			return slices.ContainsFunc(e.rules, func(r judge.Rule) bool { return r.Name == rule.Name })
-		}
-		if !slices.ContainsFunc(l.examples, tests) {
-			l.report.UntestedRules = append(l.report.UntestedRules, rule.Name)
-		}
-	}
+	l.checkRules()
 	return l.examples
 }
 
-// isInput reports whether the path is one of the rule files or the folder with
+// checkRules warns about rules that the examples don't test, or only half.
+func (l *loader) checkRules() {
+	for _, rule := range l.rules {
+		covers := func(e example) bool {
+			return slices.ContainsFunc(e.rules, func(r judge.Rule) bool { return r.Name == rule.Name })
+		}
+		rejects := func(e example) bool { return e.Rule == rule.Name }
+		switch {
+		case !slices.ContainsFunc(l.examples, covers):
+			l.report.warnRule(rule.Name, "no example tests the rule "+rule.Name)
+		case !slices.ContainsFunc(l.examples, rejects):
+			l.report.warnRule(rule.Name, fmt.Sprintf(
+				"the rule %s has no example in %s, so nothing shows that it rejects anything", rule.Name, reject))
+		}
+	}
+}
+
+// unreadable explains why Stat failed.
+func unreadable(entry fs.DirEntry, err error) string {
+	if entry.Type()&fs.ModeSymlink != 0 {
+		return "the link is broken or leaves the folder with the examples: " + err.Error()
+	}
+	return err.Error()
+}
+
+// ignored warns about a file that isn't used but was probably meant to be.
+func (l *loader) ignored(file string) {
+	if manifest.LooksLikeManifest(l.root.FS(), file) {
+		l.report.warnFile(file, "it looks like a manifest, but it is ignored: only .yaml, .yml and .json files are examples")
+	}
+}
+
+// isInput reports whether name is one of the rule files or the folder with
 // CRDs, which may be next to the examples.
-func (l *loader) isInput(path string) bool {
-	info, err := os.Stat(path)
+func (l *loader) isInput(name string) bool {
+	info, err := os.Stat(name)
 	if err != nil {
 		return false
 	}
@@ -127,26 +175,41 @@ func (l *loader) isInput(path string) bool {
 
 // walk loads the examples in admit or reject.
 func (l *loader) walk(folder string) {
-	root := l.options.examples
-	err := filepath.WalkDir(filepath.Join(root, folder), func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		file, err := filepath.Rel(root, path)
+	if info, err := l.root.Lstat(folder); err != nil {
+		l.report.problem(folder, 0, err.Error())
+		return
+	} else if !info.IsDir() {
+		l.report.problem(folder, 0, notFolder)
+		return
+	}
+	var folders []string
+	used := map[string]bool{} // folders with examples, at any depth
+	err := fs.WalkDir(l.root.FS(), folder, func(file string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if entry.IsDir() {
+			if path.Dir(file) == reject && !l.isRule(path.Base(file)) {
+				l.report.problem(file, 0, "the folder isn't named after one of the given rules")
+				return fs.SkipDir
+			}
+			folders = append(folders, file)
 			return nil
 		}
-		if info, err := os.Stat(path); err != nil {
-			return err
-		} else if info.IsDir() || file == folder {
-			l.report.problem(file, 0, "it has to be a folder, not a file or a link")
+		info, err := l.root.Stat(file)
+		switch {
+		case err != nil:
+			l.report.problem(file, 0, unreadable(entry, err))
+			return nil
+		case info.IsDir():
+			l.report.problem(file, 0, notFolder)
+			return nil
+		case !manifest.IsFile(file):
+			l.ignored(file)
 			return nil
 		}
-		if !manifest.IsFile(path) {
-			return nil
+		for parent := path.Dir(file); parent != "."; parent = path.Dir(parent) {
+			used[parent] = true
 		}
 		rule := ""
 		if folder == reject {
@@ -155,33 +218,40 @@ func (l *loader) walk(folder string) {
 				return nil
 			}
 		}
-		l.read(path, file, folder, rule)
+		l.read(file, folder, rule)
 		return nil
 	})
 	if err != nil {
 		l.report.problem(folder, 0, err.Error())
 	}
+	for _, f := range folders {
+		if !used[f] && (f == folder || used[path.Dir(f)]) { // the outermost one is enough
+			l.report.warnFile(f, "there are no examples in the folder")
+		}
+	}
+}
+
+const notFolder = "it has to be a folder, not a file or a link"
+
+func (l *loader) isRule(name string) bool {
+	return slices.ContainsFunc(l.rules, func(r policyv1alpha1.Rule) bool { return r.Name == name })
 }
 
 // brokenRule returns the rule that an example in reject has to violate: the one the
 // subfolder is named after, or the only one.
 func (l *loader) brokenRule(file string) (string, error) {
-	parts := strings.Split(filepath.ToSlash(file), "/")
-	if len(parts) == 2 {
-		if len(l.rules) == 1 {
-			return l.rules[0].Name, nil
-		}
-		return "", fmt.Errorf("several rules are given: move it to %s/<name of the rule it violates>/", reject)
+	parts := strings.Split(file, "/")
+	if len(parts) > 2 {
+		return parts[1], nil // walk checks the name
 	}
-	name := parts[1]
-	if !slices.ContainsFunc(l.rules, func(r policyv1alpha1.Rule) bool { return r.Name == name }) {
-		return "", fmt.Errorf("the folder %s/%s isn't named after one of the given rules", reject, name)
+	if len(l.rules) == 1 {
+		return l.rules[0].Name, nil
 	}
-	return name, nil
+	return "", fmt.Errorf("several rules are given: move it to %s/<name of the rule it violates>/", reject)
 }
 
-func (l *loader) read(path, file, expected, rule string) {
-	objects, err := manifest.ReadFile(path)
+func (l *loader) read(file, expected, rule string) {
+	objects, err := manifest.ReadFS(l.root.FS(), file)
 	if err != nil {
 		l.report.problem(file, 0, err.Error())
 		return
@@ -243,13 +313,13 @@ func (l *loader) kind(gvk schema.GroupVersionKind) (kinds.Kind, error) {
 	if gvk.Version == "" || gvk.Kind == "" {
 		return kinds.Kind{}, fmt.Errorf("it needs an apiVersion and a kind")
 	}
+	if kind, ok := kinds.BuiltIn(gvk); ok { // first: no file may redefine one
+		return kind, nil
+	}
 	if l.crds != nil {
 		if kind, ok := l.crds.Kind(gvk); ok {
 			return kind, nil
 		}
-	}
-	if kind, ok := kinds.BuiltIn(gvk); ok {
-		return kind, nil
 	}
 	if gvk == (schema.GroupVersionKind{Version: "v1", Kind: "List"}) {
 		return kinds.Kind{}, fmt.Errorf("a List isn't a resource: separate its items with ---")

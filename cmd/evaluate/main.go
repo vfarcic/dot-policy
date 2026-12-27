@@ -168,6 +168,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		DecisionModel: judges.DecisionModel, LLM: judges.LLM, Schemas: schemas, Threshold: o.judges.Threshold,
 		CacheSize:     -1, // every repeat has to be judged
 		MaxConcurrent: o.workers,
+		Timeout:       o.judges.Timeout(),
 		Hooks: judge.Hooks{Called: func(c judge.Call) {
 			mu.Lock()
 			defer mu.Unlock()

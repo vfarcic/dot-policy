@@ -20,6 +20,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -40,6 +42,18 @@ func TestReadFile(t *testing.T) {
 		"duplicate key":    {"a: 1\na: 2", nil},
 		"syntax":           {"a: [", nil},
 		"second is broken": {"a: 1\n---\na: [", nil},
+		"end marker":       {"a: 1\n...\n---\nb: 2\n...\n# end\n", []map[string]any{{"a": int64(1)}, {"b": int64(2)}}},
+		// Nothing may be dropped silently.
+		"after an end marker":      {"a: 1\n...\nb: 2\n", nil},
+		"empty before end marker":  {"# nothing\n--- \n~\n...\nb: 2\n", nil},
+		"JSON objects":             {"{\"a\": 1}\n{\"b\": 2}\n", nil},
+		"JSON objects on a line":   {`{"a": 1}{"b": 2}`, nil},
+		"JSON objects, separated":  {"{\"a\": 1}\n---\n{\"b\": 2}\n", []map[string]any{{"a": int64(1)}, {"b": int64(2)}}},
+		"text after JSON":          {"{\"a\": 1}\nb", nil},
+		"separator after return":   {"a: 1\r---\rb: 2\r", nil},
+		"document on a separator":  {"a: 1\n--- {b: 2}\n", nil},
+		"broken after end marker":  {"a: 1\n...\nb: [", nil},
+		"directive after document": {"a: 1\n...\n%YAML 1.1\n---\nb: 2\n", nil},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -56,5 +70,60 @@ func TestReadFile(t *testing.T) {
 	}
 	if _, err := ReadFile(filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
 		t.Error("a missing file was accepted")
+	}
+}
+
+func TestReadFileLimits(t *testing.T) {
+	dir := t.TempDir()
+	pipe := filepath.Join(dir, "pipe.yaml")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	device := filepath.Join(dir, "zero.yaml")
+	if err := os.Symlink("/dev/zero", device); err != nil {
+		t.Fatal(err)
+	}
+	huge := filepath.Join(dir, "huge.yaml")
+	if err := os.WriteFile(huge, []byte("a: 1\n#"+strings.Repeat("x", MaxFileBytes)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const irregular = "not a regular file"
+	for path, want := range map[string]string{
+		pipe: irregular, device: irregular, dir: irregular, huge: "over the limit of 8 MiB",
+	} {
+		if _, err := ReadFile(path); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %q", path, err, want)
+		}
+	}
+}
+
+func TestLooksLikeManifest(t *testing.T) {
+	const manifest = "# x\napiVersion: v1\nkind: Pod\n"
+	for name, tt := range map[string]struct {
+		content string
+		want    bool
+	}{
+		"x.yaml.txt":    {"", true},
+		"x.YML~":        {"", true},
+		"x.json.bak":    {"", true},
+		"x.txt":         {manifest, true},
+		"x":             {`{"apiVersion": "v1", "kind": "Pod"}`, true},
+		"README.md":     {manifest, false},
+		"notes.txt":     {"The apiVersion: and the kind: matter.", false},
+		"x.jsonnet":     {"{}", false},
+		"about-yaml.py": {"", false},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(tt.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := LooksLikeManifest(os.DirFS(dir), name); got != tt.want {
+			t.Errorf("%s = %v", name, got)
+		}
+	}
+	for name, want := range map[string]bool{"x.yaml": true, "x.YAML": true, "x.Yml": true, "x.json": true, "x.txt": false} {
+		if IsFile(name) != want {
+			t.Errorf("IsFile(%s) = %v", name, !want)
+		}
 	}
 }

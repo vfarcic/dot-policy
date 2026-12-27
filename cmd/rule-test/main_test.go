@@ -28,7 +28,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode"
 
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/vfarcic/dot-policy/internal/crd"
 	"github.com/vfarcic/dot-policy/internal/judge/jev"
 	"github.com/vfarcic/dot-policy/internal/judge/openai"
 )
@@ -43,7 +47,11 @@ const (
 	ruleB     = "b.yaml"
 	goodFile  = "examples/admit/good.yaml"
 	badFile   = "examples/reject/bad.yaml"
+	badForA   = "examples/reject/a/bad.yaml"
+	linkFile  = "examples/admit/link.yaml"
 	bad       = "data: {note: VIOLATES-A}\n"
+
+	noExamples = "there are no examples in the folder"
 )
 
 func rule(name string) string {
@@ -146,6 +154,16 @@ func with(more files) files {
 	return all
 }
 
+func writeFile(t *testing.T, file, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // execute writes the files and runs the command in their folder. Files without
 // content are left out.
 func execute(t *testing.T, content files, args ...string) (code int, stdout, stderr string) {
@@ -155,13 +173,7 @@ func execute(t *testing.T, content files, args ...string) (code int, stdout, std
 		if text == "" {
 			continue
 		}
-		path := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, filepath.Join(dir, name), text)
 	}
 	t.Chdir(dir)
 	var out, errs strings.Builder
@@ -315,7 +327,7 @@ func TestSeveralRules(t *testing.T) {
 	both := configMap + "data: {note: VIOLATES-A VIOLATES-B}\n"
 	code, stdout, _ := execute(t, files{
 		ruleA: rule("a") + "---\n" + rule("b"), goodFile: configMap,
-		"examples/reject/a/bad.yaml":   configMap + bad,
+		badForA:                        configMap + bad,
 		"examples/reject/b/both.yaml":  both,
 		"examples/reject/b/wrong.yaml": configMap + bad, // rejected, but not by b
 	}, jsonFlag, ruleA)
@@ -331,13 +343,176 @@ func TestSeveralRules(t *testing.T) {
 	}
 }
 
-func TestUntestedRule(t *testing.T) {
+func jsonMap(note string) string {
+	return `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "x"}, "data": {"note": "` + note + `"}}`
+}
+
+func TestWarnings(t *testing.T) {
+	const noReject = "has no example in reject, so nothing shows that it rejects anything"
+	for name, tt := range map[string]struct {
+		files files
+		rules []string
+		want  []problem
+	}{
+		"none": {nil, []string{ruleA}, nil},
+		"untested rule": {files{badFile: "", badForA: configMap + bad,
+			ruleB: strings.ReplaceAll(rule("b"), `"", `, "")}, []string{ruleA, ruleB},
+			[]problem{{Rule: "b", Message: "no example tests the rule b"}}},
+		"only admit": {files{badFile: ""}, []string{ruleA}, []problem{{Rule: "a", Message: "the rule a " + noReject}}},
+		// b covers a's example, which doesn't test it.
+		"example of another rule": {files{badFile: "", badForA: configMap + bad, ruleB: rule("b")},
+			[]string{ruleA, ruleB}, []problem{{Rule: "b", Message: "the rule b " + noReject}}},
+		"other extension": {files{badFile: "", "examples/reject/bad.yaml.txt": configMap + bad}, []string{ruleA}, []problem{
+			{File: "reject/bad.yaml.txt", Message: "it looks like a manifest, but it is ignored: " +
+				"only .yaml, .yml and .json files are examples"},
+			{File: "reject", Message: noExamples},
+			{Rule: "a", Message: "the rule a " + noReject}}},
+		"by content": {files{"examples/other": configMap}, []string{ruleA}, []problem{
+			{File: "other", Message: "it looks like a manifest, but it is ignored: " +
+				"only .yaml, .yml and .json files are examples"}}},
+		"empty folders": {files{"examples/reject/a/x/README.md": "x", "examples/admit/y/README.md": "x"}, []string{ruleA},
+			[]problem{{File: "admit/y", Message: noExamples},
+				{File: "reject/a", Message: noExamples}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := newJudges(t)
+			code, stdout, _ := execute(t, with(tt.files), append([]string{jsonFlag}, tt.rules...)...)
+			if r := decode(t, stdout); code != exitPassed || !reflect.DeepEqual(r.Warnings, tt.want) {
+				t.Errorf("exit code %d\n%s", code, stdout)
+			}
+			code, stdout, _ = execute(t, with(tt.files), tt.rules...)
+			if code != exitPassed || strings.Count(stdout, "WARNING     ") != len(tt.want) {
+				t.Errorf("exit code %d\n%s", code, stdout)
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(stdout, w.where()+w.Message+"\n") {
+					t.Errorf("no %+v in\n%s", w, stdout)
+				}
+			}
+			// As failures, warnings stop the run before it costs anything.
+			j.bodies = nil
+			code, stdout, _ = execute(t, with(tt.files), append([]string{"-fail-on-warnings"}, tt.rules...)...)
+			if len(tt.want) > 0 && (code != exitIncomplete || len(j.bodies) != 0 ||
+				strings.Count(stdout, "PROBLEM     ") != len(tt.want)) || len(tt.want) == 0 && code != exitPassed {
+				t.Errorf("-fail-on-warnings: exit code %d, %d requests\n%s", code, len(j.bodies), stdout)
+			}
+		})
+	}
+}
+
+// TestCapitals checks that an extension in capitals isn't a way to be ignored.
+func TestCapitals(t *testing.T) {
 	newJudges(t)
-	code, stdout, _ := execute(t, files{
-		ruleA: rule("a"), ruleB: strings.ReplaceAll(rule("b"), `"", `, ""), goodFile: configMap,
-	}, ruleA, ruleB)
-	if code != exitPassed || !strings.Contains(stdout, "WARNING     no example tests the rule b\n") {
+	code, stdout, _ := execute(t, with(files{"examples/admit/z.YAML": configMap + bad}), ruleA)
+	if code != exitFailed || !strings.Contains(stdout, "MISMATCH    admit/z.YAML") {
 		t.Errorf("exit code %d\n%s", code, stdout)
+	}
+}
+
+func TestLinks(t *testing.T) {
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "outside.yaml")
+	if err := os.WriteFile(secret, []byte(configMap+"data: {note: OUTSIDE}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const leaves = "the link is broken or leaves the folder with the examples"
+	for name, tt := range map[string]struct{ link, target, want string }{
+		"inside":            {linkFile, "good.yaml", ""},
+		"file outside":      {linkFile, secret, "admit/link.yaml: " + leaves},
+		"relative, outside": {linkFile, "../../a.yaml", "admit/link.yaml: " + leaves},
+		"device":            {linkFile, "/dev/zero", "admit/link.yaml: " + leaves},
+		"broken":            {linkFile, "missing.yaml", "admit/link.yaml: " + leaves},
+		"folder in admit":   {"examples/admit/link", "../reject", "admit/link: it has to be a folder, not a file or a link"},
+		"misspelled folder": {"examples/rejects", "admit", "rejects: it is neither in admit nor in reject"},
+		"folder outside":    {"examples/rejects", outside, "rejects: " + leaves},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := newJudges(t)
+			dir := t.TempDir()
+			for file, content := range with(nil) {
+				writeFile(t, filepath.Join(dir, file), content)
+			}
+			if err := os.Symlink(tt.target, filepath.Join(dir, tt.link)); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(dir)
+			var out, errs strings.Builder
+			code := run(t.Context(), []string{"-examples=examples", ruleA}, &out, &errs)
+			if tt.want == "" {
+				if code != exitPassed {
+					t.Errorf("exit code %d\n%s", code, out.String())
+				}
+			} else if code != exitIncomplete || len(j.bodies) != 0 || !strings.Contains(out.String(), "PROBLEM     "+tt.want) {
+				t.Errorf("exit code %d, %d requests, want %q in\n%s", code, len(j.bodies), tt.want, out.String())
+			}
+		})
+	}
+	t.Run("admit", func(t *testing.T) {
+		newJudges(t)
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, ruleA), rule("a"))
+		writeFile(t, filepath.Join(dir, badFile), configMap+bad)
+		if err := os.Symlink("reject", filepath.Join(dir, "examples/admit")); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(dir)
+		var out strings.Builder
+		if code := run(t.Context(), []string{"-examples=examples", ruleA}, &out, io.Discard); code != exitIncomplete ||
+			!strings.Contains(out.String(), "admit: it has to be a folder") {
+			t.Errorf("exit code %d\n%s", code, out.String())
+		}
+	})
+}
+
+// TestBuiltInKinds checks that a CRD can't turn off the namespace exclusions.
+func TestBuiltInKinds(t *testing.T) {
+	newJudges(t)
+	l := loader{crds: &crd.Files{}}
+	if kind, err := l.kind(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}); err != nil || !kind.Namespaced {
+		t.Errorf("kind = %+v, %v", kind, err)
+	}
+	redefined := strings.NewReplacer("example.com", "apps", "Namespaced", "Cluster", "Thing", "Deployment",
+		"things", "deployments", "SUBRESOURCES", "").Replace(definition)
+	code, stdout, _ := execute(t, with(files{"crds/x.yaml": redefined}), crdFlag, "crds", ruleA)
+	if code != exitIncomplete || !strings.Contains(stdout, "Deployment is built into Kubernetes") {
+		t.Errorf("exit code %d\n%s", code, stdout)
+	}
+}
+
+// TestOutputIsHarmless checks that text from files can't be a command for a CI
+// system or change how the output looks, and that JSON still has the data.
+func TestOutputIsHarmless(t *testing.T) {
+	const hostile = "x ##[error]a ##vso[b]\n::error::c \u202e\u0085\U000e0001\x1b[2J"
+	r := &report{
+		Problems: []problem{{File: hostile, Message: hostile}},
+		Warnings: []problem{{File: hostile, Message: hostile}},
+		Examples: []exampleResult{{File: hostile, Kind: hostile, Name: hostile, Redacted: []string{hostile},
+			Runs: []runResult{{Error: hostile, Verdicts: []verdictResult{{Rule: "a", Explanation: hostile}}}}}},
+	}
+	for _, format := range []string{outputText, outputJSON} {
+		var out strings.Builder
+		if err := r.write(&out, format); err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.Lines(out.String()) {
+			line = strings.TrimSuffix(line, "\n")
+			if strings.Contains(line, "##[") || strings.Contains(line, "##vso[") ||
+				strings.HasPrefix(strings.TrimSpace(line), "::") ||
+				strings.ContainsFunc(line, func(c rune) bool { return !unicode.IsPrint(c) }) {
+				t.Errorf("%s: %q", format, line)
+			}
+		}
+		if format == outputJSON {
+			if got := decode(t, out.String()).Examples[0]; got.Name != hostile ||
+				got.Runs[0].Verdicts[0].Explanation != hostile {
+				t.Errorf("the data changed: %+v", got)
+			}
+		}
+	}
+	// Names of files can also be in messages about wrong flags.
+	_, _, stderr := execute(t, nil, "-x\n::error::y")
+	if strings.Contains(stderr, "\n::") {
+		t.Errorf("stderr = %s", stderr)
 	}
 }
 
@@ -387,7 +562,7 @@ func TestProblems(t *testing.T) {
 		args  []string
 		want  string
 	}{
-		"no rule file": {files{ruleA: ""}, nil, "PROBLEM     a.yaml: open a.yaml"},
+		"no rule file": {files{ruleA: ""}, nil, "PROBLEM     a.yaml: stat a.yaml: no such file"},
 		"invalid rule": {files{ruleA: strings.Replace(rule("a"), "Text of a.", `""`, 1)}, nil,
 			"a.yaml: document 1: spec.rule"},
 		"same rule twice": {files{ruleB: rule("a")}, []string{ruleB}, "b.yaml: the rule a is already in a.yaml"},
@@ -417,10 +592,23 @@ func TestProblems(t *testing.T) {
 		"which rule": {files{ruleB: rule("b")}, []string{ruleB},
 			"reject/bad.yaml: several rules are given: move it to reject/<name"},
 		"no such rule": {files{"examples/reject/c/x.yaml": configMap}, nil,
-			"reject/c isn't named after one of the given rules"},
+			"reject/c: the folder isn't named after one of the given rules"},
 		"wrong rule": {files{badFile: "", "examples/reject/b/x.yaml": configMap,
 			ruleB: strings.ReplaceAll(rule("b"), `"", `, "")},
 			[]string{ruleB}, "it can't be rejected by b, which doesn't cover configmaps"},
+		// Skipped content must never look like a pass.
+		"JSON objects": {files{"examples/admit/x.json": jsonMap("one") + "\n" + jsonMap("VIOLATES-A")}, nil,
+			"admit/x.json: document 1: something follows it"},
+		"end marker": {files{goodFile: configMap + "...\n" + configMap + bad}, nil,
+			"admit/good.yaml: document 1: something follows it"},
+		"end marker in reject": {files{badFile: configMap + bad + "...\n" + configMap}, nil,
+			"reject/bad.yaml: document 1: something follows it"},
+		"end marker in rules": {files{ruleA: rule("a") + "...\n" + rule("b")}, nil,
+			"a.yaml: document 1: something follows it"},
+		"no such rule, empty": {files{"examples/reject/c/README.md": "x"}, nil,
+			"reject/c: the folder isn't named after one of the given rules"},
+		"misspelled in capitals": {files{"examples/Reject/x.yaml": configMap}, nil,
+			"Reject: it is neither in admit nor in reject"},
 		"no CRDs": {nil, []string{crdFlag, "missing", ruleB}, "-crds: open missing"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -504,6 +692,9 @@ func TestSettings(t *testing.T) {
 
 func TestPrintable(t *testing.T) {
 	if got := printable("é a\n::error::\x1b[2J\u202e"); got != `é a\n::error::\x1b[2J\u202e` {
+		t.Errorf("got %s", got)
+	}
+	if got := printable("a ##[error]b ##vso[c] ## [d] [e]"); got != `a ##\x5berror]b ##vso\x5bc] ## [d] [e]` {
 		t.Errorf("got %s", got)
 	}
 }

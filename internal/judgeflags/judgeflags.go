@@ -23,6 +23,7 @@ import (
 	"flag"
 	"net/http"
 	"sync/atomic"
+	"time"
 
 	"github.com/vfarcic/dot-policy/internal/judge"
 	"github.com/vfarcic/dot-policy/internal/judge/jev"
@@ -52,6 +53,12 @@ func (c *Config) Register(flags *flag.FlagSet, maxCalls int64) {
 	flags.StringVar(&c.LLM.ReasoningEffort, "llm-effort", "", "reasoning effort of the LLM; the model's default if empty")
 	flags.BoolVar(&c.AllowHTTP, "allow-http", false,
 		"accept http URLs although API keys are set, which are then sent unencrypted")
+}
+
+// Timeout limits a judgment as a whole. The engine's default would cut off requests
+// that the flags give more time.
+func (c Config) Timeout() time.Duration {
+	return max(judge.DefaultTimeout, c.Jev.Timeout+c.LLM.Timeout)
 }
 
 // Judges are configured judges that share the limit on requests.

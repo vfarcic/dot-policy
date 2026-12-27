@@ -36,18 +36,22 @@ var errNotCRD = errors.New("not a CustomResourceDefinition")
 
 // Files holds what CRDs read from files define.
 type Files struct {
+	// defined has "kind" or "plural", the name and the group of what was read.
+	defined map[[3]string]bool
 	schemas map[schema.GroupVersionKind]*apiextensionsv1.JSONSchemaProps
 	kinds   map[schema.GroupVersionKind]kinds.Kind
 }
 
 // ReadFiles reads every .yaml, .yml and .json file in dir. They must hold nothing
-// but CustomResourceDefinitions.
+// but CustomResourceDefinitions, each of them only once and none for a kind that is
+// built into Kubernetes.
 func ReadFiles(dir string) (*Files, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	files := &Files{
+		defined: map[[3]string]bool{},
 		schemas: map[schema.GroupVersionKind]*apiextensionsv1.JSONSchemaProps{},
 		kinds:   map[schema.GroupVersionKind]kinds.Kind{},
 	}
@@ -71,22 +75,43 @@ func (f *Files) read(path string) error {
 	if len(documents) == 0 {
 		return errNotCRD
 	}
-	for _, document := range documents {
+	for i, document := range documents {
 		var definition apiextensionsv1.CustomResourceDefinition
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(document, &definition); err != nil {
 			return err
 		}
-		if definition.Kind != "CustomResourceDefinition" || definition.Spec.Names.Kind == "" {
+		if definition.APIVersion != apiextensionsv1.SchemeGroupVersion.String() ||
+			definition.Kind != "CustomResourceDefinition" {
 			return errNotCRD
 		}
-		f.add(definition.Spec)
+		if err := f.add(definition.Spec); err != nil {
+			return fmt.Errorf("document %d: %w", i+1, err)
+		}
 	}
 	return nil
 }
 
-func (f *Files) add(definition apiextensionsv1.CustomResourceDefinitionSpec) {
+func (f *Files) add(definition apiextensionsv1.CustomResourceDefinitionSpec) error {
+	if definition.Group == "" || definition.Names.Kind == "" || definition.Names.Plural == "" {
+		return errors.New("spec.group, spec.names.kind and spec.names.plural are required")
+	}
+	if definition.Scope != apiextensionsv1.NamespaceScoped && definition.Scope != apiextensionsv1.ClusterScoped {
+		return fmt.Errorf("spec.scope must be %s or %s, not %q",
+			apiextensionsv1.NamespaceScoped, apiextensionsv1.ClusterScoped, definition.Scope)
+	}
+	for _, key := range [][3]string{
+		{"kind", definition.Names.Kind, definition.Group}, {"plural", definition.Names.Plural, definition.Group},
+	} {
+		if f.defined[key] {
+			return fmt.Errorf("the %s %s.%s is already defined", key[0], key[1], key[2])
+		}
+		f.defined[key] = true
+	}
 	for _, version := range definition.Versions {
 		gvk := schema.GroupVersionKind{Group: definition.Group, Version: version.Name, Kind: definition.Names.Kind}
+		if _, ok := kinds.BuiltIn(gvk); ok {
+			return fmt.Errorf("%s is built into Kubernetes", gvk)
+		}
 		if version.Served {
 			f.kinds[gvk] = kinds.Kind{
 				Resource:   definition.Names.Plural,
@@ -98,6 +123,7 @@ func (f *Files) add(definition apiextensionsv1.CustomResourceDefinitionSpec) {
 			f.schemas[gvk] = version.Schema.OpenAPIV3Schema
 		}
 	}
+	return nil
 }
 
 // Kind returns false when no file defines the kind, or its version isn't served.

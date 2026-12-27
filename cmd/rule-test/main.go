@@ -64,6 +64,7 @@ type options struct {
 	output         string
 	repeats        int
 	concurrency    int
+	failOnWarnings bool
 	judges         judgeflags.Config
 }
 
@@ -76,6 +77,8 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	flags.StringVar(&o.output, "output", outputText, "text or json")
 	flags.IntVar(&o.repeats, "repeats", 1, "how often to judge every example, to find answers that vary")
 	flags.IntVar(&o.concurrency, "concurrency", 4, "examples judged at the same time")
+	flags.BoolVar(&o.failOnWarnings, "fail-on-warnings", false,
+		"treat warnings, such as a rule without an example in reject, like mistakes in files")
 	o.judges.Register(flags, 100)
 
 	err := fromEnvironment(flags)
@@ -126,7 +129,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitPassed
 	}
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "rule-test: %v\nRun rule-test -help for the flags.\n", err)
+		_, _ = fmt.Fprintf(stderr, "rule-test: %s\nRun rule-test -help for the flags.\n", printable(oneLine(err.Error())))
 		return exitIncomplete
 	}
 	r := test(ctx, o)
@@ -161,6 +164,9 @@ func test(ctx context.Context, o options) *report {
 	}
 	l := loader{options: o, rules: rules, crds: definitions, report: r}
 	examples := l.load()
+	if o.failOnWarnings {
+		r.Problems, r.Warnings = append(r.Problems, r.Warnings...), nil
+	}
 	if len(r.Problems) > 0 {
 		return r
 	}
@@ -178,6 +184,7 @@ func test(ctx context.Context, o options) *report {
 		DecisionModel: judges.DecisionModel, LLM: judges.LLM, Threshold: o.judges.Threshold,
 		CacheSize:     -1, // every repeat has to be judged
 		MaxConcurrent: o.concurrency,
+		Timeout:       o.judges.Timeout(),
 	}
 	if definitions != nil { // a nil *crd.Files in the interface wouldn't be nil
 		config.Schemas = definitions

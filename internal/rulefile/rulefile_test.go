@@ -67,6 +67,8 @@ func TestReadRejects(t *testing.T) {
 			"unknown fields: spec.severty"},
 		"schema": {header + "metadata: {name: a}\nspec: {rule: A., match: {apiGroups: []}}", "spec.match.apiGroups"},
 		"CEL":    {header + "metadata: {name: a}\nspec: {rule: A., match: {apiGroups: [openreports.io]}}", "would never apply"},
+		"end marker": {header + "metadata: {name: a}" + spec + "\n...\n" + header + "metadata: {name: b}" + spec,
+			"something follows it"},
 		"second": {header + "metadata: {name: a}" + spec + "\n---\nkind: Pod", "document 2: not a Rule"},
 	} {
 		t.Run(name, func(t *testing.T) {

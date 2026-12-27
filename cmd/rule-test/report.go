@@ -17,13 +17,16 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 
 	"github.com/vfarcic/dot-policy/internal/judge"
 )
@@ -55,15 +58,16 @@ type report struct {
 	Result result `json:"result"`
 	// Problems are why nothing was judged.
 	Problems []problem `json:"problems,omitempty"`
-	// UntestedRules cover none of the examples.
-	UntestedRules []string        `json:"untestedRules,omitempty"`
-	Examples      []exampleResult `json:"examples"`
-	Summary       summary         `json:"summary"`
+	// Warnings don't change the result, unless -fail-on-warnings makes them problems.
+	Warnings []problem       `json:"warnings,omitempty"`
+	Examples []exampleResult `json:"examples"`
+	Summary  summary         `json:"summary"`
 }
 
 type problem struct {
 	File     string `json:"file,omitempty"`
 	Document int    `json:"document,omitempty"`
+	Rule     string `json:"rule,omitempty"`
 	Message  string `json:"message"`
 }
 
@@ -110,7 +114,28 @@ type summary struct {
 }
 
 func (r *report) problem(file string, document int, message string) {
-	r.Problems = append(r.Problems, problem{file, document, strings.ReplaceAll(message, "\n", "; ")})
+	r.Problems = append(r.Problems, problem{File: file, Document: document, Message: oneLine(message)})
+}
+
+func (r *report) warnFile(file, message string) {
+	r.Warnings = append(r.Warnings, problem{File: file, Message: oneLine(message)})
+}
+
+func (r *report) warnRule(rule, message string) {
+	r.Warnings = append(r.Warnings, problem{Rule: rule, Message: oneLine(message)})
+}
+
+func oneLine(message string) string { return strings.ReplaceAll(message, "\n", "; ") }
+
+// where is empty when the problem isn't in an example or a rule file.
+func (p problem) where() string {
+	switch {
+	case p.File == "":
+		return ""
+	case p.Document > 0:
+		return fmt.Sprintf("%s (document %d): ", p.File, p.Document)
+	}
+	return p.File + ": "
 }
 
 // add records one repeat.
@@ -203,10 +228,15 @@ func (r *report) write(out io.Writer, format string) error {
 		if r.Examples == nil {
 			r.Examples = []exampleResult{}
 		}
-		encoder := json.NewEncoder(out)
+		var encoded bytes.Buffer
+		encoder := json.NewEncoder(&encoded)
 		encoder.SetEscapeHTML(false)
 		encoder.SetIndent("", "  ")
-		return encoder.Encode(r)
+		if err := encoder.Encode(r); err != nil {
+			return err
+		}
+		_, err := io.WriteString(out, printableJSON(encoded.String()))
+		return err
 	}
 	_, err := io.WriteString(out, r.text())
 	return err
@@ -218,20 +248,13 @@ func (r *report) text() string {
 		out.WriteString(printable(fmt.Sprintf(format, args...)) + "\n")
 	}
 	for _, p := range r.Problems {
-		where := ""
-		if p.File != "" {
-			where = p.File + ": "
-			if p.Document > 0 {
-				where = fmt.Sprintf("%s (document %d): ", p.File, p.Document)
-			}
-		}
-		line("PROBLEM     %s%s", where, p.Message)
+		line("PROBLEM     %s%s", p.where(), p.Message)
 	}
 	for _, e := range r.Examples {
 		e.text(line)
 	}
-	for _, rule := range r.UntestedRules {
-		line("WARNING     no example tests the rule %s", rule)
+	for _, w := range r.Warnings {
+		line("WARNING     %s%s", w.where(), w.Message)
 	}
 	if len(r.Problems) > 0 {
 		line("Result: %s. Nothing was judged.", r.Result)
@@ -294,8 +317,14 @@ func (e *exampleResult) text(line func(string, ...any)) {
 	}
 }
 
-// printable escapes what could change a terminal or start another line, because
-// file names and manifests may come from someone else.
+// logCommand is the start of a command that CI systems run anywhere in a line of a
+// log, such as ##[error] in GitHub Actions and ##vso[task.setvariable] in Azure
+// Pipelines. The other form, ::error::, counts only at the start of a line, where
+// the output never has text from files.
+var logCommand = regexp.MustCompile(`(##[A-Za-z]*)\[`)
+
+// printable escapes what could change a terminal, start another line or be a command
+// for a CI system, because file names and manifests may come from someone else.
 func printable(text string) string {
 	var out strings.Builder
 	for _, c := range text {
@@ -306,5 +335,21 @@ func printable(text string) string {
 			out.WriteString(quoted[1 : len(quoted)-1])
 		}
 	}
-	return out.String()
+	return logCommand.ReplaceAllString(out.String(), `$1\x5b`)
+}
+
+// printableJSON is printable for encoded JSON. The escapes don't change the data:
+// what they replace can only be in strings.
+func printableJSON(encoded string) string {
+	var out strings.Builder
+	for _, c := range encoded {
+		if unicode.IsPrint(c) || c == '\n' { // the encoder escapes those in strings
+			out.WriteRune(c)
+			continue
+		}
+		for _, unit := range utf16.Encode([]rune{c}) {
+			_, _ = fmt.Fprintf(&out, `\u%04x`, unit)
+		}
+	}
+	return logCommand.ReplaceAllString(out.String(), `$1\u005b`)
 }
