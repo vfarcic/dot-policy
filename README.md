@@ -241,10 +241,9 @@ Creations and updates, also with `--dry-run=server`, which costs the same but ch
 | The manifest is too big or nested too deeply to judge, or dot-policy fails while it works on it | Rejected | Rejected |
 | The client's timeout is too short for the judges | Rejected with "try again" | Rejected with "try again" |
 | Somebody's [share](#limits-per-user) of the judges is used up, or all users together have too much to judge | Rejected with "try again" | Rejected with "try again" |
-
 | The [rate limit](#rate-limits-of-the-providers) at a judge's provider is reached (HTTP 429) | Rejected with "try again" | Rejected with "try again" |
 
-Outages admit, authors don't: the author of a request can cause the last six, so admitting them would be a way around the rules. The LLM is asked only when the classifier has already flagged the manifest.
+Outages admit, authors don't: the author of a request can cause the last five, so admitting them would be a way around the rules. The LLM is asked only when the classifier has already flagged the manifest.
 
 - **That time ran out doesn't count as an outage by itself.** A manifest is admitted without a judgment only if a judge failed when it was asked about this manifest, with all the time it is ever given, or if the manifest had to wait because the classifier didn't answer others. An LLM that takes long for some manifests is no reason to admit others: while it is down, a manifest that has to wait for flagged ones of the same author is rejected with "try again".
 
@@ -259,7 +258,10 @@ Whoever sends many big manifests can reach the rate limit that you have with a p
 
 An account that can't pay or has reached a spending limit is an outage, because it lasts until somebody changes the account. OpenAI has [error codes](https://developers.openai.com/api/docs/guides/rate-limits) for that. Jev documents only HTTP 429 for its rate limit and nothing about credit. If it answered with 429 for an account without credit, manifests would be rejected until there is some.
 
-Get limits that one user can't use up. These are estimates for the worst case with the default [limits per user](#limits-per-user), when all manifests are at the maximum of 128 KiB, about 40,000 tokens:
+- **A user can reach a spending limit on purpose,** by sending a lot. From then on it is an outage, so violations are admitted unless the rule has `onJudgeFailure: Block`. The [limits per user](#limits-per-user) slow that down, and it costs you the whole budget. Set an alert well below the spending limit.
+- **If you host a model yourself, a proxy in front of it has to answer HTTP 429 when its own rate limit is reached.** Some answer 503 by default, for example nginx (`limit_req_status` and `limit_conn_status` change it). dot-policy takes a 503 for an outage, so whoever reaches that limit could get violations admitted.
+
+Get limits that are hard to use up for one user. These are estimates for the worst case with the default [limits per user](#limits-per-user), when all manifests are at the maximum of 128 KiB, about 40,000 tokens:
 
 | Per minute and replica | Classifier | LLM |
 |---|---|---|
@@ -268,6 +270,8 @@ Get limits that one user can't use up. These are estimates for the worst case wi
 
 - Ordinary manifests have a few hundred to a few thousand tokens, so lower limits work until somebody uses them up on purpose. At the least, take those for one user.
 - In December 2026, OpenAI's limits for gpt-6-luna were 2, 10 or 180 million tokens per minute, depending on the account's usage tier. Jev's documentation gives no numbers, so ask for yours.
+- They can't prevent every rate limit. OpenAI also answers 429 (`slow_down`) when traffic grows too fast, even within the limits: above 1 million tokens per minute, it asks for at most 50% more every 15 minutes. A burst of big, flagged manifests from one user can be enough. Nothing is admitted because of it, but flagged manifests of others are rejected too until it is over.
+- Providers may count the requests that they refuse. Judgments that end in a rate limit therefore count against their author's share, so that nobody can keep a limit reached by trying again and again. After the burst, one user is left with the default of 2 judgments per second.
 - Several users together can still reach a limit, and audit counts too: use a separate account or project for everything else that calls the models.
 - If you can't get such limits, lower `-admission-concurrency-per-…` and `-admission-burst-per-…`, and `-audit-rate`.
 
@@ -275,6 +279,7 @@ Get limits that one user can't use up. These are estimates for the worst case wi
 
 - Rules with `onJudgeFailure: Block` have a separate entry in the webhook configuration. For everything else, a dot-policy that is down admits.
 - That entry leaves out what a cluster needs to come back, for example after a restart of all nodes: Kubernetes' own components, `kube-system`, `kube-public`, `kube-node-lease`, dot-policy's namespace, nodes, RBAC, CRDs, webhook configurations, certificates, storage, priority classes, Karpenter and Cluster API. When a judge is down, these are admitted too. Violations in them are still rejected while dot-policy runs.
+- **A [rate limit](#rate-limits-of-the-providers) is different:** while it is reached, these exceptions don't hold. What an enforced rule covers and has to be judged is rejected with "try again", whatever the rule's `onJudgeFailure`. That includes nodes, and Pods that Kubernetes creates for an owner that the rule doesn't cover. It normally ends within minutes. If it doesn't, set `mode: Audit` in the rules that cover them, or delete the webhook configuration as shown below.
 - `Block` can't be combined with the API group `*`, so nobody blocks a kind without naming its group.
 - No rule covers dot-policy's namespace, its own CRDs or the rules themselves.
 - Deleting dot-policy's namespace also deletes the webhook configuration.
@@ -335,7 +340,7 @@ spec:
 
 ### Limits per user
 
-Nobody can use up the judges for the others. The service accounts of a namespace share one limit, which is higher because Argo CD or Crossplane does everything from one namespace. What Kubernetes' controllers create counts for the namespace it is in. Answers from the [cache](#verdict-cache) and judgments that got no answer are free. Limits apply to each replica.
+Nobody can use up the judges for the others. The service accounts of a namespace share one limit, which is higher because Argo CD or Crossplane does everything from one namespace. What Kubernetes' controllers create counts for the namespace it is in. Answers from the [cache](#verdict-cache) and judgments that got no answer because of an outage are free. Those that end in a provider's [rate limit](#rate-limits-of-the-providers) are not. Limits apply to each replica.
 
 | Flag | Default for `user` | Default for `service-accounts` | |
 |---|---|---|---|
@@ -511,7 +516,7 @@ A resource that gets no answer although the judges work, for example because the
 | A score is low | 1 to the decision model, 1 to the LLM | 10,000 |
 | At most | 2 to the decision model, 4 to the LLM | 30,000 |
 
-The maximum is for judges that work badly: a request that fails with HTTP status 429 or 5xx is repeated once, and the LLM is asked again without the field descriptions if they don't fit.
+The maximum is for judges that work badly: a request that fails with HTTP status 5xx is repeated once, as is one that fails with 429 if the provider says when to try again, and the LLM is asked again without the field descriptions if they don't fit.
 
 In our [evaluation](research/2026-12-judge-engine/README.md), at list prices of December 2026, a request to Jev cost about $0.00004 and one to gpt-6-luna about $0.0004. 5,000 judgments therefore cost between $0.20 and $2.20 a day. Manifests there were small. Tokens make up the price. If all manifests were at the limit of 128 KiB, about 40,000 tokens, we estimate $30 a day with one request to each judge, and $100 if every request was repeated. Set a spending limit with the providers too.
 
@@ -557,7 +562,7 @@ No label names a rule, resource or namespace.
 
 Both judges are Go interfaces. The LLM adapter works with any OpenAI-compatible Chat Completions API that supports structured outputs, with a configurable URL and model. API keys come only from the environment: `TYPESAFE_API_KEY` and `OPENAI_API_KEY`. With a key set, an `http` URL is refused unless it is explicitly allowed (`-allow-http`), which is meant for models inside the cluster. Without a key, `http` is accepted, and manifests are then sent unencrypted. The manager warns at startup about judges reached over `http`.
 
-At most 16 manifests are judged at the same time by default; the others wait. A judgment that doesn't finish within 25 seconds, including the wait, is a judge failure. Identical manifests share a judgment, but not its deadline: if it runs out of time, those who came later get another one. A judge that answers with HTTP status 429 or 5xx is asked once more if there is time.
+At most 16 manifests are judged at the same time by default; the others wait. A judgment that doesn't finish within 25 seconds, including the wait, is a judge failure. Identical manifests share a judgment, but not its deadline: if it runs out of time, those who came later get another one. A judge that answers with HTTP status 5xx is asked once more if there is time, and one that answers with 429 only if it also says when, with a `Retry-After` header in seconds.
 
 CRD authors are trusted: the LLM relies on the defaults that field descriptions document, so a false one ("always private") can get a violation overturned.
 
