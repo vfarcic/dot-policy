@@ -1,5 +1,6 @@
 [[orchestrations]]
 name = "dev-flow"
+on_demand = true
 
 [[orchestrations.roles]]
 name = "orchestrator"
