@@ -759,3 +759,28 @@ func TestConfig(t *testing.T) {
 		}
 	}
 }
+
+// TestOwner: Argo CD doesn't delete what has an owner, so the configuration would stay
+// behind when its application is deleted.
+func TestOwner(t *testing.T) {
+	r := &reconciler{}
+	r.Client, r.Namespace = k8s, ownNamespace
+	for name, c := range map[string]struct {
+		annotations, labels map[string]string
+		owned               bool
+	}{
+		"Helm":               {annotations: map[string]string{"meta.helm.sh/release-name": "x"}, owned: true},
+		"Argo CD":            {annotations: map[string]string{"argocd.argoproj.io/tracking-id": "x"}},
+		"Argo CD with label": {labels: map[string]string{"app.kubernetes.io/instance": "x"}},
+	} {
+		configuration := &admissionregistrationv1.ValidatingWebhookConfiguration{}
+		if err := r.own(t.Context(), configuration); err != nil || len(configuration.OwnerReferences) != 1 {
+			t.Fatalf("owners = %+v, %v", configuration.OwnerReferences, err)
+		}
+		// Argo CD can take over later.
+		configuration.Annotations, configuration.Labels = c.annotations, c.labels
+		if err := r.own(t.Context(), configuration); err != nil || len(configuration.OwnerReferences) == 1 != c.owned {
+			t.Errorf("%s: owners = %+v, %v", name, configuration.OwnerReferences, err)
+		}
+	}
+}

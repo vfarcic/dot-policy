@@ -415,9 +415,24 @@ func newCRDList() *metav1.PartialObjectMetadataList {
 	return list
 }
 
+// isInArgoCD reports whether Argo CD tracks an object, with the annotation it uses by
+// default since version 3 or the label from before. The chart and config/ don't set that
+// label on the configuration.
+func isInArgoCD(object client.Object) bool {
+	return object.GetAnnotations()["argocd.argoproj.io/tracking-id"] != "" ||
+		object.GetLabels()["app.kubernetes.io/instance"] != ""
+}
+
 // own makes Kubernetes delete the configuration together with dot-policy's namespace.
-// What is left would otherwise block requests that nobody can answer any more.
+// What is left would otherwise block requests that nobody can answer any more. Argo CD
+// doesn't delete objects that have an owner together with their application, so there
+// the owner would have the opposite effect.
 func (r *reconciler) own(ctx context.Context, configuration *admissionregistrationv1.ValidatingWebhookConfiguration) error {
+	isNamespace := func(o metav1.OwnerReference) bool { return o.APIVersion == "v1" && o.Kind == "Namespace" }
+	if isInArgoCD(configuration) {
+		configuration.OwnerReferences = slices.DeleteFunc(configuration.OwnerReferences, isNamespace)
+		return nil
+	}
 	var list metav1.PartialObjectMetadataList
 	list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("NamespaceList"))
 	if err := r.Client.List(ctx, &list, client.MatchingFields{"metadata.name": r.Namespace}); err != nil {
@@ -427,8 +442,6 @@ func (r *reconciler) own(ctx context.Context, configuration *admissionregistrati
 		return fmt.Errorf("the namespace %s doesn't exist", r.Namespace)
 	}
 	reference := metav1.OwnerReference{APIVersion: "v1", Kind: "Namespace", Name: r.Namespace, UID: list.Items[0].UID}
-	configuration.OwnerReferences = append(slices.DeleteFunc(configuration.OwnerReferences, func(o metav1.OwnerReference) bool {
-		return o.APIVersion == reference.APIVersion && o.Kind == reference.Kind
-	}), reference)
+	configuration.OwnerReferences = append(slices.DeleteFunc(configuration.OwnerReferences, isNamespace), reference)
 	return nil
 }
