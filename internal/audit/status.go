@@ -27,11 +27,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	policyv1alpha1 "github.com/vfarcic/dot-policy/api/v1alpha1"
 	"github.com/vfarcic/dot-policy/internal/metrics"
+	"github.com/vfarcic/dot-policy/internal/rulestatus"
 )
 
 // maxUnreadable limits the list in the status. With "*" it can hold every CRD.
@@ -211,17 +211,18 @@ func (a *Auditor) writeStatus(ctx context.Context, rule *policyv1alpha1.Rule, st
 	return a.patchStatus(ctx, rule, status)
 }
 
-// patchStatus also updates the status in rule. It leaves out what didn't change, such as
-// what the webhook wrote.
+// patchStatus writes what audit knows. The rest of the status is the webhook's.
 func (a *Auditor) patchStatus(ctx context.Context, rule *policyv1alpha1.Rule, status policyv1alpha1.RuleStatus) error {
 	if equality.Semantic.DeepEqual(status, rule.Status) {
 		return nil
 	}
-	updated := rule.DeepCopy()
-	updated.Status = status
-	if err := a.client.Status().Patch(ctx, updated, client.MergeFrom(rule)); err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	rule.Status = status
-	return nil
+	audited := meta.FindStatusCondition(status.Conditions, policyv1alpha1.ConditionAudited)
+	return rulestatus.Update(ctx, a.client, rule, func(current *policyv1alpha1.RuleStatus) {
+		conditions, unjudged := current.Conditions, current.LastAdmittedUnjudged
+		*current = *status.DeepCopy()
+		current.Conditions, current.LastAdmittedUnjudged = conditions, unjudged
+		if audited != nil {
+			meta.SetStatusCondition(&current.Conditions, *audited)
+		}
+	})
 }
