@@ -18,6 +18,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -33,6 +35,9 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
@@ -88,6 +93,7 @@ func TestManager(t *testing.T) {
 		return ""
 	}
 
+	t.Run("the cache", func(t *testing.T) { testCache(t, config, k8s) })
 	t.Run("without API keys", func(t *testing.T) {
 		m := startManager(t, binary, kubeconfig)
 		m.wait("the status of the rule", func() bool { return reason() == policyv1alpha1.ReasonJudgesNotConfigured })
@@ -158,6 +164,60 @@ func TestManager(t *testing.T) {
 			}
 		}
 	})
+}
+
+// testCache checks that the manager doesn't keep what users can fill without a limit.
+func testCache(t *testing.T, config *rest.Config, k8s client.Client) {
+	big := metav1.ObjectMeta{
+		Name: "big", Annotations: map[string]string{"a": strings.Repeat("x", 200_000)}, Labels: map[string]string{"b": "c"},
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "x", UID: "y"}},
+	}
+	exemption := &policyv1alpha1.Exemption{ObjectMeta: *big.DeepCopy(), Spec: policyv1alpha1.ExemptionSpec{
+		Rules: []string{"r"}, Reason: "Why.",
+		Resources: []policyv1alpha1.ExemptedResource{{Resource: "configmaps", Name: "x"}},
+	}}
+	exemption.Namespace = "default"
+	rule := &policyv1alpha1.Rule{ObjectMeta: *big.DeepCopy(), Spec: policyv1alpha1.RuleSpec{
+		Rule: "Never.", Match: policyv1alpha1.RuleMatch{APIGroups: []string{""}, Resources: []string{"nodes"}},
+	}}
+	options := cacheOptions()
+	options.Scheme = scheme
+	cached, err := cache.New(config, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = cached.Start(t.Context()) }()
+	for _, object := range []client.Object{exemption, rule} {
+		if err := k8s.Create(t.Context(), object); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := k8s.Delete(context.Background(), object); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	var exemptions policyv1alpha1.ExemptionList
+	var rules policyv1alpha1.RuleList
+	if err := errors.Join(cached.List(t.Context(), &exemptions), cached.List(t.Context(), &rules)); err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(rules.Items, func(r policyv1alpha1.Rule) bool { return r.Name == rule.Name })
+	if len(exemptions.Items) != 1 || i < 0 {
+		t.Fatalf("%d exemptions, the rule is number %d", len(exemptions.Items), i)
+	}
+	for _, o := range []client.Object{&exemptions.Items[0], &rules.Items[i]} {
+		if len(o.GetAnnotations())+len(o.GetLabels())+len(o.GetManagedFields())+
+			len(o.GetOwnerReferences())+len(o.GetFinalizers()) != 0 {
+			t.Errorf("%T keeps metadata that nothing needs", o)
+		}
+		if o.GetUID() == "" || o.GetGeneration() == 0 {
+			t.Errorf("%T lost metadata that is needed", o)
+		}
+	}
+	if exemptions.Items[0].Spec.Reason != exemption.Spec.Reason || rules.Items[i].Spec.Rule != rule.Spec.Rule {
+		t.Error("the spec changed")
+	}
 }
 
 // environment is the one of the tests without anything that configures the manager.

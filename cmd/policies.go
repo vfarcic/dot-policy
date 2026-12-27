@@ -26,9 +26,11 @@ import (
 	"strings"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/vfarcic/dot-policy/internal/audit"
@@ -116,6 +118,29 @@ func splitList(list string) []string {
 		}
 	}
 	return items
+}
+
+// cacheOptions are for the manager's cache, which keeps every Rule, every Exemption and the
+// metadata of every CRD.
+func cacheOptions() cache.Options { return cache.Options{DefaultTransform: trimMetadata} }
+
+// trimMetadata removes what nothing here reads from an object before it is cached. Whoever
+// writes Exemptions in one namespace could otherwise fill the memory with it: the CRD
+// limits what is in the spec, but not this. Nothing may therefore update an object that
+// comes from the cache; patches of the status don't touch the metadata.
+func trimMetadata(object any) (any, error) {
+	o, ok := object.(metav1.Object)
+	// An object can come here again while others read it, so it isn't written without need.
+	if !ok || len(o.GetAnnotations())+len(o.GetLabels())+len(o.GetManagedFields())+len(o.GetFinalizers())+
+		len(o.GetOwnerReferences()) == 0 {
+		return object, nil
+	}
+	o.SetAnnotations(nil)
+	o.SetLabels(nil)
+	o.SetManagedFields(nil)
+	o.SetFinalizers(nil)
+	o.SetOwnerReferences(nil)
+	return object, nil
 }
 
 // setupPolicies sets up audit and, if it is configured, the webhook. certificate is what
