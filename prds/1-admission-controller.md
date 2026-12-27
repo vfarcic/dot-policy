@@ -38,8 +38,9 @@ Kyverno and Alertmanager stay. They handle rules that can be spelled out exactly
 | Decision model and LLM are both pluggable | Users pick any model, including self-hosted ones. Jev and gpt-6-luna are what we test with |
 | Judges that are down admit | Jev alone blocked 5/47 clean manifests, so a rejection counts only once the LLM confirms it |
 | A Helm chart is the main way to install dot-policy: CRDs, manager, permissions, webhook service and certificates | One chart sets everything up. The manager still generates the webhook configuration from the rules, and API keys come from an existing `Secret`, never from chart values |
+| The published chart in the registry is the record of the last version and its commit; there are no Git tags. Provisional, see [Helm chart and releases](#helm-chart-and-releases) | The publishing job needs no permission to write to the repository |
 | dot-policy creates and renews its own webhook certificates; cert-manager is optional | The chart works without anything else installed |
-| CI on `main` publishes the image and the chart to `ghcr.io` when a merge changes either. They share one version. Provisional: every change to either releases at least a patch version, see [Helm chart and releases](#helm-chart-and-releases) | Merges that only change docs publish nothing |
+| CI on `main` publishes the image and the chart to `ghcr.io` when a merge changes either. They share one version. Provisional: every change to either releases at least a patch version, features and breaking changes more, see [Helm chart and releases](#helm-chart-and-releases) | Merges that only change docs publish nothing |
 | CI on PRs validates both and publishes nothing: it lints and renders the chart and installs it in a temporary KinD cluster on the CI runner | A broken chart is caught before it is merged |
 | Each published chart defaults to the image version published with it, never `latest`; users can override it | Installing a given chart version always runs the same dot-policy version |
 
@@ -170,7 +171,7 @@ spec:
 - **The condition `Enforced`** says whether a rule is enforced, and why not. The leader's webhook controller writes it, audit writes the rest of the status, and neither touches the other's part. It is derived from the configuration that the API server has now, not from what was true before, so it turns `False` if somebody empties the configuration and it can't be repaired, and `Unknown` if it can't be read. For 5 s after a change of the configuration it is `Unknown`, because nothing says when the API servers have noticed.
 - **What was admitted without an answer is audited about a minute later.** The webhook sets `status.lastAdmittedUnjudged` in the rule, because only the leader audits. What is admitted while dot-policy is down is found by the next regular audit; the audit at its start finds it if all replicas were down.
 - **The manager watches the webhook configuration,** so that changes are undone at once and not after up to a minute. That added the verb `watch`, for this one object that the manager could already read. Without the permission it looks once a minute.
-- **The manager can't create the webhook configuration.** Deleting it is the way out of a locked cluster. dot-policy's namespace owns it, so it disappears with the namespace.
+- **The manager can't create the webhook configuration.** Deleting it is the way out of a locked cluster. dot-policy's namespace owns it, so it disappears with the namespace. The exception is Argo CD: it doesn't delete objects that have an owner together with their Application, so the configuration would stay behind and block. The manager recognizes Argo CD by what it uses to track objects and then sets no owner (`isInArgoCD` in `internal/webhook/reconciler.go`).
 - **The certificate signs itself,** for 90 days. The API server is told to trust a new one before any replica serves it. With cert-manager, the CA that it injects is kept.
 - **Kubernetes 1.30 is the minimum for the webhook,** because of match conditions. On older versions the manager removes the entries again and reports an error, and tries again after an upgrade.
 
@@ -184,7 +185,7 @@ Known limits:
 - The schemas of CRDs in the cache take at most about 32 MiB, and manifests that wait don't hold one. What the API server sends is not in any memory budget: up to four whole CRDs are read at the same time, with all their versions. At most four manifests have a schema at the same time, or read it again because the cache has dropped it. Kinds without a CRD never wait for that. Custom resources do: with a slow API server, a user who creates resources of more than 20 custom kinds delays the custom resources of others, and some get "try again".
 - `pods/binding` can add labels and annotations to a Pod and isn't judged. Usually only schedulers may use it.
 - Cloud controller managers count as users.
-- Whoever may update the webhook configuration can read all writes in the cluster. A ValidatingAdmissionPolicy in the chart could limit that.
+- Whoever may update the webhook configuration can read all writes in the cluster. With the chart, a ValidatingAdmissionPolicy keeps dot-policy's own configuration from being used for that.
 - An exemption covers a name, whatever the object with that name contains.
 - An exemption or rule takes effect at admission after the caches have seen it, usually within a second.
 - Exemptions are looked up in an index by namespace, group, resource and name, at admission and in audits, because whoever writes them in one namespace is trusted only there. The manager's cache drops the metadata that nothing reads, which has no useful limit. How many exemptions there are has none either: about 4,000 of the largest possible ones would still fill the container's 512 MiB. The remedy is a ResourceQuota, which the README shows. Exemptions that all name the same resource are still compared one by one for it: 5,000 of them take about 7 ms per request for that resource, with 20 rules.
@@ -218,7 +219,7 @@ Known limits:
 - **Exempted resources** are results with `skip` and the exemption's reason. An audit runs when an exemption expires.
 - **No watches on resources.** Lists, page by page, at every interval keep memory bounded and one user's rapid changes from causing a stream of calls. The cost: a violation is noticed up to one interval later.
 
-For the Helm chart: the CRDs of the reports have to come from somewhere, uninstalling leaves the reports behind, and the aggregated ClusterRole for custom resources (`config/rbac/audit_custom_resources_role.yaml`) belongs in it.
+Uninstalling the chart leaves the reports behind.
 
 ### Rule testing
 
@@ -249,11 +250,27 @@ For the Helm chart milestone. **These are provisional choices by the orchestrato
   - Kubernetes can't limit `create` by name. This way the manager needs no `create`: it only updates the two by name, the `Secret` in dot-policy's own namespace.
   - Helm removes both on uninstall, so no webhook configuration stays behind that blocks requests.
   - Upgrading the chart must not empty what the manager wrote. The install test in CI has to include an upgrade that checks it.
-- Rules with `onJudgeFailure: Block` need a dot-policy that is always there: at least two replicas on different nodes, a PodDisruptionBudget and a priority class. `config/` has none of them. A network policy for the webhook port should be an option.
+- Rules with `onJudgeFailure: Block` need a dot-policy that is always there: at least two replicas on different nodes, a PodDisruptionBudget and a priority class. `config/` has none of them.
 - Uninstalling the chart must not delete the user's Rules, and upgrading the chart must upgrade the CRDs. Helm does only one of them by itself: it never upgrades CRDs in `crds/`, and uninstalling deletes CRDs in templates, with every Rule.
 - With cert-manager enabled, the manager and cert-manager must not overwrite each other's CA in the webhook configuration.
 - The install test in CI uses fake judges, because pull requests from forks have no keys. `CLAUDE.md` says that tests never use a real cluster, so it needs an exception for KinD on CI runners.
 - Only the publishing job on `main` may write packages.
+
+**Choices made while building it, to be confirmed by the user:**
+
+- **Two replicas by default,** with a PodDisruptionBudget and spread over nodes if possible. Any author of a rule can choose `Block`, without a change of the installation, and with one replica a drained node means that manifests are admitted unjudged, or blocked. The cost: separate caches and limits, so some manifests are judged twice, and one user can cause twice as many judgments. The priority class isn't set, because some clusters reject `system-cluster-critical` outside `kube-system`.
+- **Names don't depend on the release.** Rules are cluster-wide, so a second dot-policy would fight with the first one.
+- **CRDs are templates with Helm's `keep` policy.** That is the only way to have both upgrades and an uninstall that keeps the rules.
+- **The CRDs of policy reports are off by default.** If dot-policy brought them, installing Kyverno later would fail. With `lookup`, the chart leaves CRDs of others alone. Argo CD has no `lookup`, so there the option takes over what exists; the README says so.
+- **The chart's CRDs and RBAC are generated from `config/`, the rest is compared by a test.** Generating everything would have made the templates unreadable.
+- **Values aren't repeated from the manager:** what isn't set isn't passed, so its defaults hold.
+- **A ValidatingAdmissionPolicy lets dot-policy's webhook configuration point only at its own Service.** It limits what is written, not who writes: a list of users would have to know Helm, Argo CD, cert-manager and administrators. It ignores deletions, so it can't lock anybody out.
+- **The version is counted up from the latest published chart.** `feat` raises the minor version, a breaking change the major one, or the minor one before 1.0.0. 1.0.0 is a decision: the `version` in `Chart.yaml` is the lowest one that is published next. To change it: `bump` in `hack/release.sh`.
+- **The chart is pushed after the image,** so it marks a release as complete. A run that failed in between can be repeated. If another merge comes first, that one takes the next version and the image stays without a chart.
+- **All checks run again on `main` before publishing,** because two pull requests can break each other. govulncheck isn't among them: a vulnerability published overnight must not stop fixes.
+- **The chart is `ghcr.io/vfarcic/charts/dot-policy`,** because under the image's name both would have the same tag.
+- **Image and chart get GitHub's signed provenance attestations.** That needs no keys, only two more permissions for the publishing job (`id-token`, `attestations`).
+- **The fake judges are a program of their own** outside `cmd/`, which the image's build context doesn't include.
 
 ### Limits that are accepted
 

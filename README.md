@@ -18,12 +18,92 @@ dot-policy doesn't replace Kyverno or Alertmanager. They handle what can be spel
 
 ## Status
 
-In development: a [CLI tests rules](#testing-rules), [audit mode](#audit) reports violations of existing resources, and the [webhook](#admission) rejects violations of rules with `mode: Enforce`. The webhook has been tested against a real API server, but not yet in a real cluster. See the PRDs:
+In development: a [CLI tests rules](#testing-rules), [audit mode](#audit) reports violations of existing resources, and the [webhook](#admission) rejects violations of rules with `mode: Enforce`. A [Helm chart](#installing) installs it. See the PRDs:
 
 | PRD | Status |
 |---|---|
 | [#1 Admission controller](prds/1-admission-controller.md) | In progress |
 | [#2 Scanner](prds/2-scanner.md) | Placeholder, after #1 |
+
+## Installing
+
+You need Kubernetes 1.30 or newer, Helm, and API keys for [Jev](https://typesafe.ai) and OpenAI (or [other models](#how-manifests-are-judged)).
+
+```sh
+kubectl create namespace dot-policy-system
+kubectl -n dot-policy-system create secret generic dot-policy-judges \
+  --from-literal=TYPESAFE_API_KEY=... --from-literal=OPENAI_API_KEY=...
+helm install dot-policy oci://ghcr.io/vfarcic/charts/dot-policy \
+  --namespace dot-policy-system --set policyReports.installCRDs=true
+```
+
+- **Keys** come only from that Secret (`judges.existingSecret`), never from chart values, which Helm would store. Without it dot-policy runs but judges nothing. Restart it after you create or change the Secret: `kubectl -n dot-policy-system rollout restart deployment dot-policy-controller-manager`.
+- **`policyReports.installCRDs=true`** installs the CRDs that [audit](#audit) needs for its results. Leave it out if Kyverno or another tool has installed them or will. Helm leaves CRDs that belong to somebody else alone and never deletes them.
+- **Each version of the chart runs the image published with it,** by digest. `image.tag` or `image.digest` override that. If you copy the image to your own registry, use a tool that keeps the digest, such as `crane copy`, or set `image.tag`.
+- One cluster can have one dot-policy. The names of its objects don't depend on the name of the release.
+
+Then write a [rule](#rules) in mode `Audit`, look at [what it reports](#results), and only then set `mode: Enforce`.
+
+To check where the image or the chart was built, use `gh attestation verify oci://ghcr.io/vfarcic/charts/dot-policy:<version> --repo vfarcic/dot-policy`, or `oci://ghcr.io/vfarcic/dot-policy:<version>` for the image.
+
+### Chart values
+
+All values, with comments, are in [`values.yaml`](charts/dot-policy/values.yaml), or `helm show values oci://ghcr.io/vfarcic/charts/dot-policy`. A misspelled value fails the installation. The most important ones:
+
+| Value | Default | |
+|---|---|---|
+| `replicas` | `2` | With one, manifests are admitted unjudged while its node is drained, or rejected by rules with `Block`. Each replica has its own cache and [limits per user](#limits-per-user) |
+| `priorityClassName`, `spreadOverNodes`, `podDisruptionBudget.enabled` | none, `ScheduleAnyway`, `true` | See [What `Block` needs](#how-it-cant-lock-the-cluster) |
+| `judges` | Jev and OpenAI | URLs, models, timeouts and the threshold |
+| `audit` | [Limits](#limits) | Interval and limits of audits |
+| `audit.customResources` | none | API groups of custom resources that audit may read |
+| `admission` | [Limits per user](#limits-per-user) | |
+| `excludedNamespaces`, `redactPaths` | [Limits](#limits) | |
+| `certManager.enabled` | `false` | Use cert-manager for the webhook's [certificate](#certificate) |
+| `networkPolicy.enabled` | `false` | Limit who [reaches the webhook](#limits-per-user) and the metrics |
+| `serviceMonitor.enabled` | `false` | For the Prometheus operator. Bind its service account to the ClusterRole `dot-policy-metrics-reader` |
+| `webhook.restrictAddress` | `true` | A ValidatingAdmissionPolicy that lets the webhook configuration point only at dot-policy's own Service |
+| `extraArgs`, `extraEnv` | none | Other flags, and variables such as `HTTPS_PROXY` |
+
+### Upgrading and uninstalling
+
+`helm upgrade` also updates the CRDs. It keeps your rules, the certificate, and audit's key and count. Don't use `--force-replace` (`--force` in Helm 3): it empties the [Secret](#the-secret), so everything is judged again.
+
+`helm uninstall dot-policy --namespace dot-policy-system` removes the webhook configuration first, so nothing is blocked, also if dot-policy doesn't run. The Secret with audit's key goes too. These stay:
+
+- the CRDs with your rules and exemptions. `kubectl delete crd rules.policy.devopstoolkit.ai exemptions.policy.devopstoolkit.ai` deletes them all
+- the policy reports and their CRDs. `kubectl delete policyreports --all-namespaces --field-selector metadata.name=dot-policy` deletes the first report of every namespace; big ones have [more](#results)
+- the Secret with your API keys, and the namespace
+
+If you install it again into another namespace, or after `kubectl apply -k config/default`, add `--take-ownership`, because Helm otherwise refuses to use objects that exist.
+
+### Argo CD and Flux
+
+The chart leaves out what the manager writes: `webhooks` in the `ValidatingWebhookConfiguration` and `data` in the Secret. Tools that apply only what is in the chart therefore don't touch them. **Never let a tool replace these objects** (`Replace=true` or `Force=true` in Argo CD, `upgrade.force` in Flux).
+
+**Argo CD** renders charts without access to the cluster:
+
+- With `policyReports.installCRDs: true` it takes over CRDs that already exist. Set it only if nothing else installs them.
+- These settings of the Application keep it from showing or undoing what the manager writes:
+
+  ```yaml
+  spec:
+    ignoreDifferences:
+      - group: admissionregistration.k8s.io
+        kind: ValidatingWebhookConfiguration
+        name: dot-policy-webhook
+        jqPathExpressions: [.webhooks, .metadata.ownerReferences]
+      - kind: Secret
+        name: dot-policy-webhook-certificate
+        jsonPointers: [/data]
+    syncPolicy:
+      syncOptions: [CreateNamespace=true, ServerSideApply=true, RespectIgnoreDifferences=true]
+  ```
+- Deleting the Application deletes the webhook configuration only if Argo CD tracks objects in the usual way, with its annotation or the label `app.kubernetes.io/instance`. The manager recognizes both. With another label, delete the configuration yourself: `kubectl delete validatingwebhookconfiguration dot-policy-webhook`. CRDs are kept.
+
+**Flux** installs charts with Helm's own code and access to the cluster, so everything works as with `helm`.
+
+These settings follow from the documentation and code of both tools. They haven't been tested with them yet.
 
 ## Rules
 
@@ -206,7 +286,7 @@ Before you set `mode: Enforce`, read what audit reports for the rule and [test i
 `kubectl get rules` shows whether a rule is enforced. If the column `Enforced` says `False`, or `Unknown` for longer than a few seconds, `kubectl describe rule` says why: the webhook configuration is missing or couldn't be updated, Kubernetes is too old, or there are no judges, for example. `dot_policy_rules_not_enforced` counts such rules, so you can alert on it.
 
 - **`Enforced` can't tell whether the API server reaches dot-policy.** It only says that the webhook configuration is right. If a firewall blocks port 9443 of the Pod from the control plane, as on some managed clusters, everything is admitted although the column says `True`. After the installation, check it with a violation and `--dry-run=server`.
-- **Tools that manage the webhook configuration must ignore its field `webhooks`,** because the manager writes it. In Argo CD that takes `ignoreDifferences` and the sync option `RespectIgnoreDifferences=true`. The manager notices changes and undoes them at once, but a tool that keeps resetting the field switches enforcement off for a moment each time.
+- **Tools that manage the webhook configuration must ignore its field `webhooks`,** because the manager writes it. See [Argo CD and Flux](#argo-cd-and-flux). The manager notices changes and undoes them at once, but a tool that keeps resetting the field switches enforcement off for a moment each time.
 
 ### What users see
 
@@ -282,15 +362,21 @@ Get limits that are hard to use up for one user. These are estimates for the wor
 - **A [rate limit](#rate-limits-of-the-providers) is different:** while it is reached, these exceptions don't hold. What an enforced rule covers and has to be judged is rejected with "try again", whatever the rule's `onJudgeFailure`. That includes nodes, and Pods that Kubernetes creates for an owner that the rule doesn't cover. It normally ends within minutes. If it doesn't, set `mode: Audit` in the rules that cover them, or delete the webhook configuration as shown below.
 - `Block` can't be combined with the API group `*`, so nobody blocks a kind without naming its group.
 - No rule covers dot-policy's namespace, its own CRDs or the rules themselves.
-- Deleting dot-policy's namespace also deletes the webhook configuration.
+- Deleting dot-policy's namespace also deletes the webhook configuration, unless [Argo CD](#argo-cd-and-flux) manages it. Uninstalling the chart deletes it too.
 
-**What `Block` needs.** While no replica of dot-policy answers, everything that rules with `Block` cover is rejected, except for the list above. `config/` runs one replica, so that happens whenever its Pod moves to another node. Before you use `Block`, set at least two replicas on different nodes, a PodDisruptionBudget and a high priority class. The Helm chart will do that.
+**What `Block` needs.** While no replica of dot-policy answers, everything that rules with `Block` cover is rejected, except for the list above. The chart runs two replicas, on different nodes if possible, with a PodDisruptionBudget. Before you use `Block`, make that certain and keep other Pods from taking their place. (`config/` runs one replica and has none of this.)
+
+```yaml
+replicas: 2                                # or more
+spreadOverNodes: DoNotSchedule             # needs as many nodes
+priorityClassName: system-cluster-critical # or your own
+```
 
 All rules with `Block` together have to fit into one expression of the webhook configuration, which is enough for hundreds of ordinary rules. Those that don't fit are enforced, but block nothing while dot-policy is down. Their condition `Enforced` then has the reason `ActiveWithoutBlocking`.
 
 Exclude the namespaces of your network, storage and DNS components from rules with `Block`, unless they are in `kube-system`. The same goes for their API groups, such as `cilium.io`.
 
-If something is blocked anyway, set `onJudgeFailure: Admit` in the rule, or delete the configuration if dot-policy is down. The manager can't create it again; run `make deploy` again, or `kubectl apply -k config/default`, when you want it back.
+If something is blocked anyway, set `onJudgeFailure: Admit` in the rule, or delete the configuration if dot-policy is down. The manager can't create it again. When you want it back, run `helm upgrade` with the values you use, or `kubectl apply -k config/default` if you installed it that way.
 
 ```sh
 kubectl delete validatingwebhookconfiguration dot-policy-webhook
@@ -323,7 +409,7 @@ spec:
 - `reason` is required and shown in policy reports, where the resource has the result `skip`.
 - After `expiresAt`, changes are judged again, and an audit follows at once. Without it, the exemption is valid until it is deleted.
 
-Whoever can write exemptions decides what the rules don't apply to. No default role allows it. `config/rbac/` has ClusterRoles for it: bind `dot-policy-exemption-editor-role` with a RoleBinding, in the namespaces somebody is responsible for, and not to those who deploy there.
+Whoever can write exemptions decides what the rules don't apply to. No default role allows it. dot-policy comes with ClusterRoles for it: bind `dot-policy-exemption-editor-role` with a RoleBinding, in the namespaces somebody is responsible for, and not to those who deploy there.
 
 Many exemptions in one namespace don't slow down the others. But the manager keeps all of them in memory, without their labels and annotations: one takes about 1 KB, and at most about 120 KB if it names 100 resources with the longest possible names. dot-policy doesn't limit how many there are. If you don't trust everybody who can write them that far, limit the number with a ResourceQuota in their namespace:
 
@@ -354,19 +440,19 @@ A manifest that waits too long is rejected, not admitted. Otherwise flooding dot
 
 If an operator stores results in annotations, as Crossplane does after it creates a cloud resource, "try again" can delay that. Try a rule with your operators before you enforce it on what they write.
 
-**Who can reach the webhook.** It can't tell the API server from another client. Whoever can reach its port can send it manifests under any username, cause paid calls, use up other users' shares and find out what a rule lets through, without a trace in the API server's audit log. Limit access with a network policy if your cluster's network allows it: `config/default` doesn't.
+**Who can reach the webhook.** It can't tell the API server from another client. Whoever can reach its port can send it manifests under any username, cause paid calls, use up other users' shares and find out what a rule lets through, without a trace in the API server's audit log. Limit access with a network policy if your cluster's network allows it: `networkPolicy.enabled` in the chart, with the addresses of the API server in `networkPolicy.webhookFrom`. They differ between clusters, so the default allows everybody.
 
-**Who can change the webhook configuration.** Whoever may update it, including whoever takes over the manager's service account, can send all writes in the cluster, also of Secrets, to a server of their choice. The manager may update and watch only its own configuration, by name.
+**Who can change the webhook configuration.** Whoever may update it, including whoever takes over the manager's service account, can send all writes in the cluster, also of Secrets, to a server of their choice. The manager may update and watch only its own configuration, by name. The chart also installs a ValidatingAdmissionPolicy that rejects every address but that of dot-policy's own Service in this configuration, whoever changes it (`webhook.restrictAddress`). Deleting the configuration and removing all webhooks from it are always allowed.
 
 ### Certificate
 
 dot-policy makes its own certificate, valid for 90 days, keeps it in the Secret `dot-policy-webhook-certificate` and renews it after 60 days. All replicas notice a new one without a restart, and use it only once the API server trusts it. The manager can read and update only this Secret, and only in its own namespace. Audit keeps its key and its count of judgments there too, so the Secret is needed even if the certificate comes from elsewhere.
 
-To use cert-manager instead, mount its Secret, set `-webhook-cert-path` to the directory, and add the annotation `cert-manager.io/inject-ca-from` to the webhook configuration. dot-policy then keeps the CA that cert-manager writes there. Without the annotation it uses `ca.crt` from the directory.
+To use cert-manager instead, set `certManager.enabled` in the chart. It makes a CA of its own, or uses your issuer (`certManager.issuerRef`), which has to provide a `ca.crt`. Without the chart, mount cert-manager's Secret, set `-webhook-cert-path` to the directory, and add the annotation `cert-manager.io/inject-ca-from` to the webhook configuration. dot-policy then keeps the CA that cert-manager writes there. Without the annotation it uses `ca.crt` from the directory.
 
 ### Webhook settings
 
-`config/default` sets these. Without `-webhook-configuration` there is no webhook.
+The chart and `config/default` set these. Without `-webhook-configuration` there is no webhook.
 
 | Flag | |
 |---|---|
@@ -382,14 +468,17 @@ The manager judges the resources that already exist against every rule that cove
 
 ### Setup
 
-1. Install the CRDs of the policy reports, unless Kyverno or another tool has: `policyreports` and `clusterpolicyreports` in `wgpolicyk8s.io/v1alpha2`, for example [from Kyverno](https://github.com/kyverno/kyverno/tree/main/config/crds/policyreport). Without them nothing is judged, because the results couldn't be remembered.
-2. Create the Secret with the API keys in the manager's namespace, then restart the manager. Without the keys it runs, but can't judge.
+1. Install the CRDs of the policy reports, unless Kyverno or another tool has: `policyreports` and `clusterpolicyreports` in `wgpolicyk8s.io/v1alpha2`. The chart does it with `policyReports.installCRDs=true`. Without them nothing is judged, because the results couldn't be remembered.
+2. Create the Secret with the API keys, see [Installing](#installing).
+3. Give audit access to your custom resources. It can read the built-in kinds, but no `Secret` and no custom resource. List their API groups in the chart's `audit.customResources`:
 
-   ```sh
-   kubectl -n dot-policy-system create secret generic dot-policy-judges \
-     --from-literal=TYPESAFE_API_KEY=... --from-literal=OPENAI_API_KEY=...
+   ```yaml
+   audit:
+     customResources:
+       - apiGroups: [s3.aws.m.upbound.io, rds.aws.m.upbound.io]
    ```
-3. Give audit access to your custom resources. It can read the built-in kinds, but no `Secret` and no custom resource. Every ClusterRole with this label is added to its permissions:
+
+   Every ClusterRole with this label is also added to audit's permissions, so that a tool can bring its own:
 
    ```yaml
    apiVersion: rbac.authorization.k8s.io/v1
@@ -603,15 +692,15 @@ Changing anything, even an annotation, gets a new judgment. Since answers vary s
 
 ## Development
 
-[Devbox](https://www.jetify.com/devbox) provides the tools. Nothing below needs a cluster, API keys or `USE_VALS`.
+[Devbox](https://www.jetify.com/devbox) provides the tools. Nothing below needs a cluster, API keys or `USE_VALS`. The chart is also installed in a KinD cluster, but only by CI, on GitHub's runners.
 
 | Command | What it does |
 |---|---|
 | `devbox run build` | Regenerates code and manifests, builds `bin/manager` and `bin/rule-test` |
-| `devbox run test` | Unit tests, and tests of the CRDs, the webhook, audit and the manager against a local kube-apiserver and etcd (envtest, downloaded to `bin/`) |
-| `devbox run lint` | Checks that versions kept in several files agree (`hack/check-versions.sh`) and that `config/default` builds with Kustomize, then runs golangci-lint and actionlint. The first run builds golangci-lint with the plugins in `.custom-gcl.yml`, which takes longer |
+| `devbox run test` | Unit tests, and tests of the CRDs, the webhook, audit, the manager and the Helm chart against a local kube-apiserver and etcd (envtest, downloaded to `bin/`), and of `hack/release.sh` |
+| `devbox run lint` | Checks that versions kept in several files agree (`hack/check-versions.sh`) that `config/default` builds with Kustomize and that the chart passes `helm lint`, then runs golangci-lint, actionlint and shellcheck. The first run builds golangci-lint with the plugins in `.custom-gcl.yml`, which takes longer |
 | `devbox run vulncheck` | govulncheck: known vulnerabilities in dependencies and the Go standard library that the code can reach. Needs network access |
-| `devbox run generate` | Regenerates the CRD and deepcopy code. Run it after changing `api/` and commit the result; CI fails if it is out of date |
+| `devbox run generate` | Regenerates the CRD and deepcopy code, and the CRDs and permissions in the chart. Run it after changing `api/` or `config/rbac/` and commit the result; CI fails if it is out of date |
 
 Redaction has fuzz tests. `devbox run test` runs only their fixed inputs and 300 generated manifests. After a change to `internal/redact`, run each for a few minutes:
 
@@ -647,9 +736,26 @@ USE_VALS=true devbox run -- go run ./cmd/evaluate -repeats 3 -concurrency 12 -ma
 
 The latest results are in [research/2026-12-judge-engine](research/2026-12-judge-engine/README.md). Run it after changing a prompt, a model or how fields are described.
 
+### The Helm chart
+
+`charts/dot-policy` and `config/` describe the same installation. The chart's `files/` are generated from `config/`, and `TestMatchesConfig` in `test/chart` compares everything else, such as flags, names, security settings and limits. Whatever may differ is listed there. After a change of one, change the other.
+
+- `charts/dot-policy/ci/` has values for tests. Add new ones to `all-values.yaml`: `TestValues` checks that the API server knows every field and the manager every flag.
+- `test/chart/install.sh` runs in CI: with fake judges (`test/fakejudges`), it installs, upgrades and uninstalls the chart in KinD, upgrades from the latest published chart, and tries cert-manager.
+
+### Releases
+
+A merge to `main` publishes the image and the chart with one version if something in either changed, after all checks have passed again. Documentation, tests and the command-line tools don't count. `hack/release.sh` decides it from what is in the registry:
+
+- Every release is at least a patch version, whatever the commits say, so that updates of dependencies are published. `feat:` raises the minor version, and `!` or `BREAKING CHANGE:` the major one, or the minor one before 1.0.0. Only commits that changed the image or the chart count.
+- To jump ahead, for example to 1.0.0, set `version` in `charts/dot-policy/Chart.yaml`. Otherwise leave it alone.
+- Published versions are never overwritten. A failed run can be repeated: it goes on with the image it has already published, unless a later merge was released since.
+- Releases have no Git tags. The chart says which commit it is from: `helm show chart oci://ghcr.io/vfarcic/charts/dot-policy | grep revision`.
+- Images are for amd64 and arm64. Image and chart have a signed provenance attestation.
+
 ### CI and updates
 
-CI runs the same commands through devbox, builds the image and checks that it starts. It also runs govulncheck every week. Renovate merges its own minor, patch, pin and digest updates once every check has passed; major updates, and new Python minors, are merged by hand.
+CI runs the same commands through devbox, builds the image, checks that it starts and [installs the chart](#the-helm-chart). It also runs govulncheck every week. Renovate merges its own minor, patch, pin and digest updates once every check has passed; major updates, and new Python minors, are merged by hand.
 
 Renovate doesn't track these pinned versions, so check them for updates by hand:
 
