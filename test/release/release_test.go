@@ -475,9 +475,13 @@ func TestWorkflow(t *testing.T) {
 // before the first release. Everything it could start is replaced.
 func TestUpgradeTest(t *testing.T) {
 	t.Parallel()
-	script, err := os.ReadFile("../chart/install.sh")
-	if err != nil {
-		t.Fatal(err)
+	scripts := map[string]string{}
+	for _, name := range []string{"install.sh", "debug.sh"} {
+		script, err := os.ReadFile("../chart/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scripts[name] = string(script)
 	}
 	const (
 		missing = `Error: GET "https://ghcr.io/v2/x/tags/list": response status code 404: name unknown`
@@ -504,7 +508,9 @@ func TestUpgradeTest(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			r := &repository{T: t, dir: dir}
-			r.write("test/chart/install.sh", string(script))
+			for name, script := range scripts {
+				r.write("test/chart/"+name, script)
+			}
 			if c.pending {
 				r.write(pending, "x")
 			}
