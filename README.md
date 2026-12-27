@@ -19,7 +19,7 @@ It does that in two places. **Audit** reports violations of resources that alrea
 
 ## Status
 
-In development. **Nothing is published yet:** until the first release, the chart and the image in the commands below don't exist. Audit, admission, exemptions, the rule-testing CLI and the documentation are done. The Helm chart passed its tests in CI: installing, upgrading and uninstalling it in a temporary cluster, with fake judges. An upgrade from a published chart is untested, because there is none. Error rates on real clusters haven't been measured.
+In development. **Nothing is published yet:** until the first release, the chart and the image in the commands below don't exist. Audit, admission, exemptions, the rule-testing CLI and the documentation are done. The Helm chart passed its tests in CI: installing, upgrading and uninstalling it in a temporary cluster, with fake judges. An upgrade from a published chart is untested, because there is none. Error rates on real clusters haven't been measured yet; [an evaluation with 40 rules](research/2026-12-cluster/README.md) is prepared.
 
 | PRD | Status |
 |---|---|

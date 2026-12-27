@@ -17,7 +17,8 @@ This is the only list of open choices. **The first table needs you:** the first 
 | Renovate merges updates by itself, and every merge that changes the image or the chart is published. No check on a PR notices a malicious or broken update of what only `publish.yml` uses (login, Buildx, BuildKit, attest). A malicious Go module or base image gets into the image | It stays that way (`renovate.json`) | No automatic merge for what only `publish.yml` uses, and a waiting period (`minimumReleaseAge`) of some days for the rest |
 | Anyone who can push to `main` can publish: the branch isn't protected | It stays that way | A ruleset in GitHub's settings that requires pull requests and their checks |
 | Which rate limits your accounts at OpenAI and Jev have, and whether Jev counts requests that it refuses | One user may be able to keep the rules from being judged for minutes, for everybody | Compare them with [the numbers in the documentation](../docs/admission.md#rate-limits-of-the-providers) |
-| Which cluster is used for "Evaluation on a real cluster" | The milestone waits | One with Crossplane, which also checks the limits for service accounts (choice 12) |
+| Running the evaluation in a cluster with the real judges. You allowed a KinD cluster and the costs on 2026-12-27, but a permission check on the machine blocked the run | There are no error rates from a cluster, and the milestone waits. [Script, rules and labels](../research/2026-12-cluster/README.md) are ready | Run the commands in [Evaluation in a cluster](../docs/development.md#evaluation-in-a-cluster), the small one first |
+| Whether the milestone also needs a cluster with Crossplane | KinD has no operators, so the limits for service accounts (choice 12) stay untested with real ones | Yes, but later, in `Audit` mode |
 
 **Judging and admission** ([When something can't be judged](#when-something-cant-be-judged), [Webhook](#webhook)):
 
