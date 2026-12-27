@@ -44,11 +44,8 @@ const (
 	timeout = 30 * time.Second
 	// answerTime is left to answer after the judges had their time.
 	answerTime = 3 * time.Second
-	// maxWait is how long a request waits for its author's share. It is longer than a
-	// judge that doesn't answer keeps its slot, so that a request that waits knows why.
+	// maxWait is how long a request waits for its author's share.
 	maxWait = 20 * time.Second
-	// patience is how long it waits if it is clear that the judges are the reason.
-	patience = 10 * time.Second
 	// readTime is how long the API server may take to send a request.
 	readTime = 10 * time.Second
 	// spareTime is what a request may lose before the judges have less than their normal
@@ -63,13 +60,15 @@ type decision struct {
 	allowed bool
 	// reason is for logs and metrics.
 	reason metrics.AdmissionReason
-	code   int32 // if it is denied
+	// unjudged says that at least one of the rules that matter has no answer.
+	unjudged bool
+	code     int32 // if it is denied
 	// retryAfter tells clients to try again by themselves, after so many seconds. client-go
 	// does it up to ten times.
 	retryAfter int32
 	message    string
 	warnings   []string
-	rules      []string // that weren't followed or couldn't be judged
+	rules      []string // that it violates or wasn't judged by
 }
 
 func admit(reason metrics.AdmissionReason) decision { return decision{allowed: true, reason: reason} }
@@ -84,7 +83,7 @@ type admissionHandler struct {
 	limits             *limiter
 	work, held         *pool
 	joint              joint
-	maxWait, patience  time.Duration
+	maxWait            time.Duration
 	excludedNamespaces []string
 	ownNamespace       string
 	// unjudged is called with the rules that something was admitted without.
@@ -99,7 +98,7 @@ func newHandler(users, serviceAccounts Limits, log logr.Logger) *admissionHandle
 		limits: newLimiter(users, serviceAccounts), exemptions: newExemptions(),
 		// One user can use the memory for the biggest manifest there is.
 		work: newPool(workMemory, workMemory/2), held: newPool(heldMemory, heldMemory/4),
-		maxWait: maxWait, patience: patience, now: time.Now, log: log,
+		maxWait: maxWait, now: time.Now, log: log,
 	}
 }
 
@@ -112,9 +111,8 @@ func (h *admissionHandler) needed() time.Duration {
 	return min(h.engine.Timeout(), most)
 }
 
-// ServeHTTP answers with an HTTP error only if dot-policy fails for a reason that has
-// nothing to do with the manifest. The API server then does what the webhook
-// configuration says for the case that dot-policy is down, which can be to admit.
+// ServeHTTP answers everything that the API server sends, whatever goes wrong: after an
+// HTTP error, the API server would admit without a warning.
 func (h *admissionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	limit := budget(r)
@@ -126,32 +124,52 @@ func (h *admissionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	request, err := readRequest(r.Body, r.ContentLength)
 	request.body.ended = ctx.Err
+	if err != nil && request.UID == "" { // there is nothing to answer
+		h.log.Error(err, "Could not read an admission request")
+		http.Error(w, "dot-policy could not read the admission request", http.StatusBadRequest)
+		return
+	}
 	var d decision
-	switch {
-	case err == nil:
-		s := &submission{
+	if err != nil {
+		d = withoutRules(r.URL.Path, unreadable(err))
+	} else {
+		d = h.decision(ctx, r.URL.Path, &submission{
 			admissionHandler: h, request: request, started: started, shortTimeout: limit < h.needed(),
 			readLimit: func() { _ = connection.SetReadDeadline(time.Now().Add(readTime)) },
 			readDone:  func() { _ = connection.SetReadDeadline(time.Time{}) },
-		}
-		d, err = s.review(ctx)
-	case request.UID != "":
-		d, err = unreadable(err), nil
-	}
-	if err != nil {
-		h.log.Error(err, "Could not answer an admission request")
-		metrics.Admission(false, metrics.AdmissionError, time.Since(started))
-		status := http.StatusInternalServerError
-		if request.UID == "" {
-			status = http.StatusBadRequest
-		}
-		http.Error(w, "dot-policy could not answer the admission request", status)
-		return
+		})
 	}
 	_ = connection.SetReadDeadline(time.Now().Add(readTime))
 	request.skip()
 	_ = connection.SetReadDeadline(time.Time{})
 	h.respond(w, r, started, request, d)
+}
+
+// decision always returns one. A mistake in dot-policy counts as a manifest that couldn't be
+// judged.
+func (h *admissionHandler) decision(ctx context.Context, path string, s *submission) decision {
+	d, err := safely(func() (decision, error) { return s.review(ctx) })
+	if err == nil {
+		return d
+	}
+	h.log.Error(err, "Could not judge a manifest because dot-policy failed")
+	if len(s.rules) > 0 {
+		if d, err = safely(func() (decision, error) { return s.without(mistake), nil }); err == nil {
+			return d
+		}
+		h.log.Error(err, "Could not say which rules a manifest wasn't judged by")
+	}
+	return withoutRules(path, mistake)
+}
+
+// safely turns a panic into an error, without the value, which could quote the manifest.
+func safely(work func() (decision, error)) (d decision, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			d, err = decision{}, fmt.Errorf("panic (%T)\n%s", p, debug.Stack())
+		}
+	}()
+	return work()
 }
 
 func (h *admissionHandler) respond(w http.ResponseWriter, r *http.Request, started time.Time, request *incoming, d decision) {
@@ -213,7 +231,7 @@ func (h *admissionHandler) record(request *incoming, d decision) {
 	switch {
 	case !d.allowed:
 		log.Info("Denied")
-	case d.reason == metrics.AdmissionUnjudged || d.reason == metrics.AdmissionFlagged || d.reason == metrics.AdmissionExempted:
+	case d.unjudged || d.reason == metrics.AdmissionExempted:
 		log.Info("Admitted without judging")
 	default:
 		log.V(1).Info("Admitted")
@@ -224,40 +242,31 @@ func isDryRun(request *incoming) bool {
 	return request.DryRun != nil && *request.DryRun
 }
 
-// review decides about a request, as far as possible without reading the objects. An
-// error means that dot-policy failed, and that the manifest can't be the reason.
+// review decides about a request, as far as possible without reading the objects. If there is
+// an error, dot-policy failed. The submission then has the rules, if they are known.
 func (s *submission) review(ctx context.Context) (d decision, err error) {
-	covered := false
-	defer func() {
-		if p := recover(); p != nil {
-			// The value could quote the manifest.
-			err = fmt.Errorf("panic (%T)\n%s", p, debug.Stack())
-			if covered { // the manifest may have caused it
-				s.log.Error(err, "Denied a manifest because of a mistake in dot-policy")
-				d, err = internalError(), nil
-			}
-		}
-	}()
 	request := &s.request.AdmissionRequest
 	if request.Operation != admissionv1.Create && request.Operation != updateOperation {
 		return admit(metrics.AdmissionNotCovered), nil
 	}
 	s.resource, s.hasStatus = s.admissionHandler.resource(ctx, request)
 	s.name = request.Name
+	if isOwnCRD(s.resource, s.name) {
+		return admit(metrics.AdmissionNotCovered), nil
+	}
 	if s.rules, err = s.enforced(ctx, s.resource); err != nil {
 		return decision{}, err
 	}
-	if len(s.rules) == 0 || isOwnCRD(s.resource, s.name) {
+	if len(s.rules) == 0 {
 		return admit(metrics.AdmissionNotCovered), nil
 	}
-	covered = true
 	// Of what Kubernetes itself writes, only what it creates for others matters.
 	if username := request.UserInfo.Username; match.IsKubernetes(username) && (username == match.APIServer ||
 		request.Operation != admissionv1.Create || match.IsCreatedWithoutOwner(groupResource(s.resource), s.name)) {
 		return admit(metrics.AdmissionKubernetes), nil
 	}
 	if s.name != "" {
-		if s.rules, err = s.notExempted(ctx, s.resource, s.name, s.rules); err != nil {
+		if err := s.dropExempted(ctx); err != nil {
 			return decision{}, err
 		}
 		if len(s.rules) == 0 {
@@ -324,13 +333,14 @@ func isOwnCRD(r match.Resource, name string) bool {
 	return r.Group == crdGroup && r.Resource == crdResource && strings.HasSuffix(name, ownCRDSuffix)
 }
 
-func (h *admissionHandler) notExempted(ctx context.Context, r match.Resource, name string, rules []*policyv1alpha1.Rule) (
-	[]*policyv1alpha1.Rule, error) {
-	if !r.Namespaced {
-		return rules, nil
+// dropExempted keeps the rules if there is an error.
+func (s *submission) dropExempted(ctx context.Context) error {
+	if !s.resource.Namespaced {
+		return nil
 	}
-	if err := h.exemptions.wait(ctx); err != nil {
-		return nil, fmt.Errorf("reading the exemptions: %w", err)
+	if err := s.exemptions.wait(ctx); err != nil {
+		return fmt.Errorf("reading the exemptions: %w", err)
 	}
-	return h.exemptions.without(rules, r, name, h.now()), nil
+	s.rules = s.exemptions.without(s.rules, s.resource, s.name, s.now())
+	return nil
 }

@@ -38,33 +38,36 @@ Creations and updates, also with `--dry-run=server`, which costs the same but ch
 
 ## When there is no answer
 
-| What happens | `onJudgeFailure: Admit` (default) | `onJudgeFailure: Block` |
+**By default, only a violation that the judges found is rejected.** Whatever they couldn't judge is admitted, with a warning that says so and why. A rule with `onJudgeFailure: Block` rejects it instead:
+
+| Why it couldn't be judged | `onJudgeFailure: Admit` (default) | `onJudgeFailure: Block` |
 |---|---|---|
-| A judge is down or slow, or refuses every request because of a wrong key or model name, its account has no credit, there are no API keys, or the rules that cover the manifest are together [too big](rules.md#fields) | Admitted with a warning, and audited about a minute later. If the judges still can't answer then, once they can | Rejected with "try again" |
-| dot-policy itself is down | Admitted. The next audit finds it | Rejected by the API server |
-| The LLM refuses to review the manifest, or its answer is cut off or unusable | Rejected | Rejected |
-| The manifest is too big or nested too deeply to judge, or dot-policy fails while it works on it | Rejected | Rejected |
-| The client's timeout is too short for the judges | Rejected with "try again" | Rejected with "try again" |
-| Somebody's [share](#limits-per-user) of the judges is used up, or all users together have too much to judge | Rejected with "try again" | Rejected with "try again" |
-| The [rate limit](#rate-limits-of-the-providers) at a judge's provider is reached (HTTP 429) | Rejected with "try again" | Rejected with "try again" |
+| A judge is down or too slow | Admitted with a warning | Rejected with "try again" |
+| A judge refuses every request: a wrong key or model name, or an account without credit | Admitted with a warning | Rejected with "try again" |
+| There are no API keys | Admitted with a warning | Rejected with "try again" |
+| The [rate limit](#rate-limits-of-the-providers) at a judge's provider is reached (HTTP 429) | Admitted with a warning | Rejected with "try again" |
+| Somebody's [share](#limits-per-user) of the judges is used up, or there is too much to judge or no memory for the request | Admitted with a warning | Rejected with "try again" |
+| The client's timeout is too short for the judges | Admitted with a warning | Rejected with "try again" |
+| The manifest is too big or nested too deeply | Admitted with a warning | Rejected |
+| The LLM refuses to review the manifest, or a judge's answer is cut off or unusable | Admitted with a warning | Rejected |
+| The rules that cover the manifest are together [too big](rules.md#fields) | Admitted with a warning | Rejected |
+| dot-policy fails while it works on the manifest | Admitted with a warning | Rejected |
+| dot-policy is down | Admitted without a warning | Rejected by the API server |
 
-Outages admit, authors don't: the author of a request can cause the last five, so admitting them would be a way around the rules. The LLM is asked only when the classifier has already flagged the manifest.
+**So by default, whoever wants to can get around a rule,** for example with a manifest that is too big, a timeout that is too short, or a text that the LLM refuses to read. Use `Block` for rules where that isn't acceptable, and prepare [what it needs](#what-block-needs). If several rules cover a manifest, one violation rejects it, and so does one rule with `Block` that couldn't be judged.
 
-- **An HTTP status such as 400, 401 or 404 from a judge counts as an outage,** because a wrong key or model name looks like that, and everything would be rejected otherwise. Refusals by a content filter don't count, nor does a manifest that is too big for the model: those are rejected.
-- **That time ran out doesn't count as an outage by itself.** When time runs out, a manifest is admitted without a judgment only if a judge failed when it was asked about this manifest, with all the time it is ever given, or if the manifest had to wait because the classifier didn't answer others. An LLM that takes long for some manifests is no reason to admit others: while it is down, a manifest that has to wait for flagged ones of the same author is rejected with "try again".
-- **An LLM that takes too long counts as an outage,** also for a manifest that the classifier flagged. The warning then says that it may violate the rule, and the reason in the metric is `JudgeFailedFlagged`. A manifest made to keep the LLM thinking could use this, until the audit a minute later finds it. Use `Block` where that matters.
+- **An audit follows** a minute after something was admitted without being judged, and then at most one every five minutes while it goes on. It finds the violations, also in what came in while dot-policy was down. What audit can't judge either, such as a manifest that is too big, stays visible as `error` in the [reports](audit.md) and in `notJudged` of the rule. [Audit's limits](audit.md#limits) apply.
+- **The warning says if the classifier had already flagged the manifest,** so that it may violate the rule. The reason in the metric is then `JudgeFailedFlagged` if the LLM was down or too slow. It never quotes the manifest.
 - **"Try again" comes with a `Retry-After` header.** `kubectl` and most controllers then retry by themselves, up to ten times, before they show the message. During an outage, a manifest under a rule with `Block` can therefore take minutes to be rejected.
 
-dot-policy answers within 27 of the 30 seconds that Kubernetes allows a webhook, or earlier if the client has a shorter timeout. Judges need up to 25 seconds when they are slow, so don't set a shorter `--request-timeout`. Keep `-jev-timeout` and `-llm-timeout` together at 25 seconds or less for the same reason: a judge that hangs for longer is no outage for the webhook, so flagged manifests are rejected with "try again". A judgment goes on when a client gives up, and the next try finds its answer.
+dot-policy answers within 27 of the 30 seconds that Kubernetes allows a webhook, or earlier if the client has a shorter timeout. Judges need up to 25 seconds when they are slow, so don't set a shorter `--request-timeout`. Keep `-jev-timeout` and `-llm-timeout` together at 25 seconds or less for the same reason. A judgment goes on when a client gives up, and the next try finds its answer.
 
 ## Rate limits of the providers
 
-Whoever sends many big manifests can reach the rate limit that you have with a provider. That is no outage, or it would be a way around the rules. **While a limit is reached, manifests that need that judge are rejected with "try again", whoever sends them,** also those that comply, and whatever `onJudgeFailure` says. The reason in the metric is `JudgeRateLimited`: alert on it. If the LLM has the limit, only manifests that the classifier flagged are affected.
+Whoever sends many big manifests can reach the rate limit that you have with a provider. **While it is reached, manifests that need that judge can't be judged, whoever sends them:** they are admitted with a warning, or rejected with "try again" by a rule with `Block`. If the LLM has the limit, only manifests that the classifier flagged are affected. The reason in the metric is `JudgeRateLimited`: alert on it.
 
-An account that can't pay or has reached a spending limit is an outage, because it lasts until somebody changes the account. OpenAI has [error codes](https://developers.openai.com/api/docs/guides/rate-limits) for that. Jev documents only HTTP 429 for its rate limit and nothing about credit. If it answered with 429 for an account without credit, manifests would be rejected until there is some.
-
-- **A user can reach a spending limit on purpose,** by sending a lot. From then on it is an outage, so violations are admitted unless the rule has `onJudgeFailure: Block`. The [limits per user](#limits-per-user) slow that down, and it costs you the whole budget. Set an alert well below the spending limit.
-- **If you host a model yourself, a proxy in front of it has to answer HTTP 429 when its own rate limit is reached.** Some answer 503 by default, for example nginx (`limit_req_status` and `limit_conn_status` change it). dot-policy takes a 503 for an outage, so whoever reaches that limit could get violations admitted.
+- **An account that can't pay or has reached a spending limit** has the same effect, but until somebody changes the account. A user can cause that on purpose by sending a lot. The [limits per user](#limits-per-user) slow it down. Set an alert well below the spending limit.
+- **If you host a model yourself, a proxy in front of it has to answer HTTP 429 when its own rate limit is reached.** Some answer 503 by default, for example nginx (`limit_req_status` and `limit_conn_status` change it). dot-policy takes a 503 for an outage: it asks once more, and doesn't count the judgment against its author's share.
 
 Get limits that are hard to use up for one user. These are estimates for the worst case with the default [limits per user](#limits-per-user), when all manifests are at the maximum of 128 KiB, about 40,000 tokens:
 
@@ -75,7 +78,7 @@ Get limits that are hard to use up for one user. These are estimates for the wor
 
 - Ordinary manifests have a few hundred to a few thousand tokens, so lower limits work until somebody uses them up on purpose. At the least, take those for one user. They don't cover the service accounts that the same person can use, see below.
 - In December 2026, OpenAI's limits for gpt-6-luna were 2, 10 or 180 million tokens per minute, depending on the account's usage tier. Jev's documentation gives no numbers, so ask for yours.
-- They can't prevent every rate limit. OpenAI also answers 429 (`slow_down`) when traffic grows too fast, even within the limits: above 1 million tokens per minute, it asks for at most 50% more every 15 minutes. A burst of big, flagged manifests from one user can be enough. Nothing is admitted because of it, but flagged manifests of others are rejected too until it is over.
+- They can't prevent every rate limit. OpenAI also answers 429 (`slow_down`) when traffic grows too fast, even within the limits: above 1 million tokens per minute, it asks for at most 50% more every 15 minutes. A burst of big, flagged manifests from one user can be enough.
 - Providers may count the requests that they refuse. Judgments that end in a rate limit therefore count against their author's share, so that nobody can keep a limit reached by trying again and again. After the burst, one user is left with the default of 2 judgments per second. For the same reason, a request that was refused with 429 is never repeated.
 - **One person can have several shares:** their own, and one for each namespace whose service accounts they can use, with 5 judgments per second. Your limits have to be above the sum, or that person can keep them reached: 2 + 5 + 5 per second are 720 requests per minute to the classifier, more than the 600 for one user.
 - Several users together can still reach a limit, and audit counts too: use a separate account or project for everything else that calls the models.
@@ -84,8 +87,7 @@ Get limits that are hard to use up for one user. These are estimates for the wor
 ## How it can't lock the cluster
 
 - Rules with `onJudgeFailure: Block` have a separate entry in the webhook configuration. For everything else, a dot-policy that is down admits.
-- That entry leaves out what a cluster needs to come back, for example after a restart of all nodes: Kubernetes' own components, `kube-system`, `kube-public`, `kube-node-lease`, dot-policy's namespace, nodes, RBAC, CRDs, webhook configurations, certificates, storage, priority classes, Karpenter and Cluster API. When a judge is down, these are admitted too. Violations in them are still rejected while dot-policy runs.
-- **A [rate limit](#rate-limits-of-the-providers) is different:** while it is reached, these exceptions don't hold. What an enforced rule covers and has to be judged is rejected with "try again", whatever the rule's `onJudgeFailure`. That includes nodes, and Pods that Kubernetes creates for an owner that the rule doesn't cover. It normally ends within minutes. If it doesn't, set `mode: Audit` in the rules that cover them, or [delete the webhook configuration](#when-something-is-blocked).
+- That entry leaves out what a cluster needs to come back, for example after a restart of all nodes: Kubernetes' own components, `kube-system`, `kube-public`, `kube-node-lease`, dot-policy's namespace, nodes, RBAC, CRDs, webhook configurations, certificates, storage, priority classes, Karpenter and Cluster API. If such a thing can't be judged, for whatever reason, it is admitted with a warning, although the rule says `Block`. Violations in them are still rejected while dot-policy runs.
 - `Block` can't be combined with the API group `*`, so nobody blocks a kind without naming its group.
 - No rule covers dot-policy's namespace, its own CRDs or the rules themselves.
 - Deleting dot-policy's namespace also deletes the webhook configuration, unless [Argo CD](installing.md#argo-cd-and-flux) manages it. The manager assumes that if the configuration has Argo CD's annotation or the label `app.kubernetes.io/instance`. If you set that label yourself, for example with Kustomize, delete the configuration together with the namespace. Uninstalling the chart deletes it too.
@@ -124,9 +126,7 @@ Nobody can use up the judges for the others. The service accounts of a namespace
 
 The flags end with `user` or `service-accounts`. Nobody can use more than half of the memory for reading manifests either, or a quarter of the one for waiting requests. What becomes free goes to those who use the least, and among equals to those whose last turn is longest ago. Small manifests don't wait for big ones.
 
-A manifest that waits too long is rejected, not admitted. Otherwise flooding dot-policy would be a way around the rules. If the wait is long because the classifier doesn't answer, that is an outage: at least half of the time of somebody's own slots, or of all slots, must have been lost to that.
-
-If an operator stores results in annotations, as Crossplane does after it creates a cloud resource, "try again" can delay that. Try a rule with your operators before you enforce it on what they write.
+A manifest that waits too long isn't judged. It is admitted with a warning, or rejected with "try again" by a rule with `Block`. If an operator stores results in annotations, as Crossplane does after it creates a cloud resource, a rejection can delay that. Try a rule with your operators before you enforce it on what they write.
 
 ### What it can cost
 
@@ -137,7 +137,7 @@ There is no limit for all users together. These are estimates for somebody who u
 | One user | 172,800 | $76 | $1,000 |
 | The service accounts of one namespace | 432,000 | $190 | $2,500 |
 
-The burst adds up to 500 or 5,000 judgments once. If requests have to be repeated, it can be about three times as much. [One person can have several shares](#rate-limits-of-the-providers), one for each namespace whose service accounts they can use, so only a spending limit with the providers really limits the bill. When it is reached, that is an [outage](#when-there-is-no-answer), so set an alert well below it.
+The burst adds up to 500 or 5,000 judgments once. If requests have to be repeated, it can be three to four times as much. Judgments that end in an outage don't count: if only the LLM is down and says so at once, the classifier is paid for every flagged manifest, limited only by how many are judged at the same time. [One person can have several shares](#rate-limits-of-the-providers), one for each namespace whose service accounts they can use, so only a spending limit with the providers really limits the bill. When it is reached, [nothing can be judged](#when-there-is-no-answer), so set an alert well below it.
 
 ### Who can reach the webhook
 

@@ -17,11 +17,9 @@ limitations under the License.
 package webhook
 
 import (
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/vfarcic/dot-policy/internal/judge"
@@ -37,8 +35,10 @@ const (
 	maxShown     = 5   // rules with details
 	maxRedacted  = 10  // paths
 	maxPathShown = 120
-	// Clients drop warnings that are much longer.
-	maxWarning = 240
+	// The API server cuts warnings after 256 characters if all of a request have more than
+	// 4,096, which includes those of other webhooks.
+	maxWarning   = 240
+	maxNameShown = 80 // of a rule, in a warning
 )
 
 // Seconds until a client should try again. client-go, and so kubectl, does it by itself
@@ -52,73 +52,59 @@ const (
 	retryBlocked = 5
 )
 
-func tooBig(message string) decision {
-	return decision{
-		reason: metrics.AdmissionTooBig, code: http.StatusForbidden,
-		message: "dot-policy rejected it: " + message + ". Make it smaller, for example by splitting it.",
-	}
+// rejection is what a rule with onJudgeFailure: Block answers if a manifest couldn't be
+// judged. Clients try again by themselves if there is a time after which they should, which
+// is only where that can help.
+type rejection struct {
+	code       int32
+	retryAfter int32 // seconds
+	spread     bool
+	advice     string
 }
 
-func tooDeep() decision {
-	return decision{
-		reason: metrics.AdmissionTooBig, code: http.StatusForbidden,
-		message: "dot-policy rejected it: its fields are nested too deeply to judge it.",
-	}
+var rejections = map[metrics.AdmissionReason]rejection{
+	metrics.AdmissionUnjudged: {code: http.StatusServiceUnavailable, retryAfter: retryBlocked, advice: "Try again later."},
+	metrics.AdmissionRateLimited: {code: http.StatusTooManyRequests, retryAfter: retryLimited, spread: true,
+		advice: "Try again in a minute. If it happens often, ask those who maintain dot-policy for a higher limit."},
+	metrics.AdmissionTooMany: {code: http.StatusTooManyRequests, retryAfter: retryQueued, spread: true, advice: "Try again in a moment."},
+	metrics.AdmissionTooShort: {code: http.StatusGatewayTimeout, retryAfter: retryShort,
+		advice: "Try again with a longer timeout, 30 seconds or more, for example with --request-timeout."},
+	metrics.AdmissionCanceled: {code: http.StatusGatewayTimeout, retryAfter: retryShort, advice: "Try again."},
+	metrics.AdmissionTooBig:   {code: http.StatusForbidden, advice: "Make it smaller, for example by splitting it."},
+	metrics.AdmissionRulesTooBig: {code: http.StatusForbidden,
+		advice: "Nothing is wrong with this manifest: those who maintain the rules have to shorten them, or let them cover less."},
+	metrics.AdmissionUnreviewable: {code: http.StatusForbidden, advice: "Something unusual in the manifest can cause that, so change it."},
+	metrics.AdmissionUnreadable:   {code: http.StatusForbidden, advice: "Check that it is valid."},
+	metrics.AdmissionError:        {code: http.StatusInternalServerError, advice: "Ask those who maintain dot-policy to look at its log."},
 }
 
-func unreadable(err error) decision {
-	if errors.Is(err, errBodyTooBig) {
-		return tooBig(fmt.Sprintf("the request is too big to judge: the limit is %d MiB", maxBody>>20))
+// reject returns a denial without a message.
+func (r rejection) reject(reason metrics.AdmissionReason) decision {
+	d := decision{reason: reason, unjudged: true, code: r.code, retryAfter: r.retryAfter}
+	if r.spread {
+		d.retryAfter += rand.Int32N(retrySpread)
 	}
-	return decision{
-		reason: metrics.AdmissionUnreadable, code: http.StatusForbidden,
-		message: "dot-policy rejected it: it couldn't be read, so it couldn't be judged.",
-	}
+	return d
 }
 
-func internalError() decision {
-	return decision{
-		reason: metrics.AdmissionUnreadable, code: http.StatusInternalServerError,
-		message: "dot-policy failed because of a mistake in it, and something in this manifest may be the cause. " +
-			"Ask those who maintain dot-policy to look at its log.",
+// withoutRules answers a request if not even its rules are known. Only what a rule with
+// onJudgeFailure: Block covers is sent to the entry for blocking, without what is needed to
+// recover, so there it is rejected.
+func withoutRules(path string, c cause) decision {
+	if path == blockingPath {
+		r := rejections[c.reason]
+		d := r.reject(c.reason)
+		d.message = fmt.Sprintf("dot-policy couldn't judge it: %s %s", sentence(c.text), r.advice)
+		return d
 	}
-}
-
-func tooMany() decision {
-	return decision{
-		reason: metrics.AdmissionTooMany, code: http.StatusTooManyRequests, retryAfter: retryQueued + rand.Int32N(retrySpread),
-		message: "dot-policy hasn't judged it: too many manifests, yours or those of others, are waiting for the judges. " +
-			"Nothing is wrong with this one. Try again in a moment.",
-	}
-}
-
-// rateLimited doesn't say that nothing is wrong: the decision model may have flagged it.
-func rateLimited() decision {
-	return decision{
-		reason: metrics.AdmissionRateLimited, code: http.StatusTooManyRequests, retryAfter: retryLimited + rand.Int32N(retrySpread),
-		message: "dot-policy hasn't judged it: the models that judge manifests have reached their rate limit. " +
-			"Try again in a minute. If it happens often, ask those who maintain dot-policy for a higher limit.",
-	}
-}
-
-// canceled is for the log and the metric, because nobody reads it.
-func canceled() decision {
-	return decision{
-		reason: metrics.AdmissionCanceled, code: http.StatusGatewayTimeout, retryAfter: retryShort,
-		message: "dot-policy hasn't judged it: the request was canceled. Try again.",
-	}
-}
-
-func tooShort() decision {
-	return decision{
-		reason: metrics.AdmissionTooShort, code: http.StatusGatewayTimeout, retryAfter: retryShort,
-		message: "dot-policy hasn't judged it: the client's timeout is too short for the judges. " +
-			"Nothing is wrong with this manifest. Try again with a longer timeout, 30 seconds or more, for example with --request-timeout.",
-	}
+	d := admit(c.reason)
+	d.unjudged = true
+	d.warnings = []string{"dot-policy: admitted without being judged. Reason: " + c.text}
+	return d
 }
 
 // denial says which rules keep the manifest out, why, and what to do about it.
-func (s *submission) denial(violated, unreviewable, blocked []finding, redacted []string) string {
+func (s *submission) denial(violated, blocked []finding, redacted []string, advice string) string {
 	var lines []string
 	add := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
 	details := func(findings []finding, explain func(finding) string) {
@@ -137,40 +123,61 @@ func (s *submission) denial(violated, unreviewable, blocked []finding, redacted 
 			return "Explanation, written by a model: " + sentence(f.verdict.Explanation)
 		})
 	}
-	if len(unreviewable) > 0 {
-		if slices.ContainsFunc(unreviewable, isFlagged) {
-			add("dot-policy rejected it because it seems to violate %s and couldn't be reviewed.", count(len(unreviewable)))
-		} else {
-			add("dot-policy rejected it because it couldn't be judged by %s.", count(len(unreviewable)))
+	if len(blocked) > 0 {
+		lets := "lets"
+		if len(blocked) > 1 {
+			lets = "let"
 		}
-		details(unreviewable, func(f finding) string {
-			return "Reason: " + sentence(f.verdict.Failure.Message) + " Something unusual in the manifest can cause that."
+		add("dot-policy couldn't judge it, and %s %s nothing in without being judged.", count(len(blocked)), lets)
+		details(blocked, func(f finding) string {
+			if isFlagged(f) {
+				return "Reason: it may violate the rule, and " + sentence(f.text)
+			}
+			return "Reason: " + sentence(f.text)
 		})
 	}
-	if len(blocked) > 0 {
-		add("dot-policy couldn't judge it, and %s let nothing in without being judged.", count(len(blocked)))
-		details(blocked, func(f finding) string { return "Reason: " + sentence(problem(f.verdict.Failure)) })
-	}
-	if len(redacted) > 0 && len(violated)+len(unreviewable) > 0 {
-		add("The models couldn't see these fields, because they look like secrets: %s.", paths(redacted))
-	}
-
-	switch {
-	case len(violated)+len(unreviewable) == 0:
-		add("Try again later.")
-	case !s.resource.Namespaced:
-		add("To fix it, change the manifest. If the rule is wrong, ask those who maintain it.")
-	case s.name == "":
-		add("To fix it, change the manifest. If the rule shouldn't apply here, give the resource a fixed name and ask for an Exemption for it.")
-	default:
-		resource := s.resource.Resource
-		if s.resource.Group != "" {
-			resource += "." + s.resource.Group
+	if len(violated) > 0 {
+		if len(redacted) > 0 {
+			add("The models couldn't see these fields, because they look like secrets: %s.", paths(redacted))
 		}
-		add("To fix it, change the manifest. If the rule shouldn't apply here, ask for an Exemption (%s) in the namespace %q for %s %q.",
-			strings.TrimPrefix(ownCRDSuffix, "."), s.resource.Namespace, resource, s.name)
+		advice = "To fix it, change the manifest."
+	}
+	if d := rejections[blockedReason(blocked)]; len(violated) == 0 && d.retryAfter > 0 {
+		add("%s", advice)
+	} else {
+		add("%s %s", advice, s.wayAround())
 	}
 	return strings.Join(lines, "\n")
+}
+
+// wayAround says what to do if a rule is wrong about the manifest.
+func (s *submission) wayAround() string {
+	switch {
+	case !s.resource.Namespaced:
+		return "If the rule is wrong, ask those who maintain it."
+	case s.name == "":
+		return "If the rule shouldn't apply here, give the resource a fixed name and ask for an Exemption for it."
+	}
+	resource := s.resource.Resource
+	if s.resource.Group != "" {
+		resource += "." + s.resource.Group
+	}
+	return fmt.Sprintf("If the rule shouldn't apply here, ask for an Exemption (%s) in the namespace %q for %s %q.",
+		strings.TrimPrefix(ownCRDSuffix, "."), s.resource.Namespace, resource, s.name)
+}
+
+// blockedReason returns the reason that decides about several rules: one for which trying
+// again doesn't help, if there is one.
+func blockedReason(blocked []finding) metrics.AdmissionReason {
+	for _, f := range blocked {
+		if rejections[f.reason].retryAfter == 0 {
+			return f.reason
+		}
+	}
+	if len(blocked) == 0 {
+		return ""
+	}
+	return blocked[0].reason
 }
 
 func count(rules int) string {
@@ -178,17 +185,6 @@ func count(rules int) string {
 		return "1 rule"
 	}
 	return fmt.Sprintf("%d rules", rules)
-}
-
-// problem describes a failure without details that only operators need.
-func problem(f judge.Failure) string {
-	switch {
-	case f.Reason == judge.ReasonRulesTooBig:
-		return f.Message
-	case f.Component == judge.ComponentEngine && f.Reason == judge.ReasonTimeout:
-		return "the judges didn't answer in time"
-	}
-	return fmt.Sprintf("the %s didn't answer (%s)", f.Component, f.Reason)
 }
 
 // unjudgedWarnings has one warning per rule, up to a limit.
@@ -202,8 +198,8 @@ func unjudgedWarnings(findings []finding) []string {
 		if isFlagged(f) {
 			flagged = ", which it may violate"
 		}
-		warnings = append(warnings, limit(fmt.Sprintf("dot-policy: admitted without being judged by rule %q%s; it will be audited. Reason: %s",
-			f.rule.Name, flagged, problem(f.verdict.Failure)), maxWarning))
+		warnings = append(warnings, limit(fmt.Sprintf("dot-policy: admitted without being judged by rule %q%s. Reason: %s",
+			limit(f.rule.Name, maxNameShown), flagged, f.text), maxWarning))
 	}
 	return warnings
 }

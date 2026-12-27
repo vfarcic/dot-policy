@@ -126,6 +126,7 @@ type Auditor struct {
 	limiter   *rate.Limiter
 	waiting   waiting
 	shares    shares
+	followUps followUps
 	random    func() uint32
 	now       func() time.Time
 }

@@ -48,7 +48,7 @@ func TestDecisions(t *testing.T) {
 	audited := rule("audited", func(s *policyv1alpha1.RuleSpec) { s.Mode = policyv1alpha1.AuditMode }, "")
 	f.enforce(rule("admits", on("configmaps", "serviceaccounts", "namespaces"), ""), audited)
 	seen := &warnings{}
-	user := as(t, "jane", seen)
+	user := as(t, userJane, seen)
 
 	t.Run("allow", func(t *testing.T) {
 		admitted(t, "create", user.Create(t.Context(), f.configMap("good", "fine")))
@@ -90,21 +90,19 @@ func TestDecisions(t *testing.T) {
 		f.judges.asked()
 		admitted(t, "Secret", user.Create(t.Context(), &corev1.Secret{Name: "s", Namespace: f.namespace, StringData: map[string]string{"a": bad}}))
 		admitted(t, "own namespace", user.Create(t.Context(), &corev1.ConfigMap{Name: "s", Namespace: ownNamespace, Data: map[string]string{"a": bad}}))
-		admitted(t, "kube-system", user.Create(t.Context(), &corev1.ConfigMap{Name: "s", Namespace: "kube-system", Data: map[string]string{"a": bad}}))
+		admitted(t, kubeSystem, user.Create(t.Context(), &corev1.ConfigMap{Name: "s", Namespace: kubeSystem, Data: map[string]string{"a": bad}}))
 		admitted(t, "only audited", user.Create(t.Context(), &corev1.Service{Name: "s", Namespace: f.namespace, Labels: map[string]string{"a": bad},
 			Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 1}}}}))
 		if calls := f.judges.asked(); calls != 0 {
 			t.Errorf("%d judgments", calls)
 		}
 	})
-	t.Run("refused and cut off", func(t *testing.T) {
-		denied(t, "refused", user.Create(t.Context(), f.configMap("refused", refused)), "couldn't be reviewed", `Rule "admits"`)
-		denied(t, "cut off", user.Create(t.Context(), f.configMap("cut-off", cutOff)), "couldn't be reviewed")
-	})
-	t.Run("outages admit with a warning", func(t *testing.T) {
+	t.Run("what can't be judged is admitted with a warning", func(t *testing.T) {
 		seen.take()
-		for _, reason := range []string{unanswered, noReview} {
-			admitted(t, reason, user.Create(t.Context(), f.configMap(reason, reason)))
+		for reason, value := range map[string]string{
+			unanswered: unanswered, noReview: noReview, refused: refused, cutOff: cutOff, "big": strings.Repeat("some words ", 20_000),
+		} {
+			admitted(t, reason, user.Create(t.Context(), f.configMap(reason, value)))
 			got := seen.take()
 			if !strings.Contains(got, `without being judged by rule "admits"`) || strings.Contains(got, "internal address") {
 				t.Errorf("%s: warnings = %q", reason, got)
@@ -131,9 +129,6 @@ func TestDecisions(t *testing.T) {
 		if err := <-first; err == nil {
 			t.Error("the first wasn't dropped")
 		}
-	})
-	t.Run("too big", func(t *testing.T) {
-		denied(t, "create", user.Create(t.Context(), f.configMap("big", strings.Repeat("some words ", 20_000))), "Make it smaller")
 	})
 	t.Run("dry run", func(t *testing.T) {
 		denied(t, "bad", user.Create(t.Context(), f.configMap("dry", bad), client.DryRunAll), `Rule "admits"`)
@@ -262,7 +257,7 @@ func TestWorkloads(t *testing.T) {
 	f.create(existing)
 	f.enforce(rule("both", on("pods", "replicasets", "deployments", "configmaps", "namespaces", "persistentvolumeclaims", "statefulsets", "resourceclaims"),
 		"", "apps", resourcev1.GroupName))
-	user := as(t, "jane", nil)
+	user := as(t, userJane, nil)
 	controller := as(t, "system:serviceaccount:kube-system:replicaset-controller", nil)
 	pod := func(name string) *corev1.Pod {
 		return &corev1.Pod{Name: name, Namespace: f.namespace, Spec: podSpec(bad),
@@ -351,12 +346,15 @@ func TestBlocking(t *testing.T) {
 	f.create(existing)
 	f.enforce(block, rule("admits", on("services"), ""))
 	seen := &warnings{}
-	user := as(t, "jane", seen)
+	user := as(t, userJane, seen)
 
 	denied(t, "violation", user.Create(t.Context(), f.configMap("x", bad)), `Rule "blocks"`)
-	for _, reason := range []string{unanswered, noReview} {
-		err := user.Create(t.Context(), f.configMap("x", reason))
-		denied(t, reason, err, "couldn't judge it", "Try again later")
+	for value, advice := range map[string]string{
+		unanswered: "Try again later", noReview: "Try again later", refused: "so change it", cutOff: "so change it",
+		strings.Repeat("some words ", 20_000): "Make it smaller",
+	} {
+		err := user.Create(t.Context(), f.configMap("x", value))
+		denied(t, value[:7], err, "couldn't judge it", `Rule "blocks"`, advice)
 		if strings.Contains(err.Error(), "internal address") {
 			t.Errorf("the message has details: %v", err)
 		}
@@ -403,7 +401,7 @@ func TestBlocking(t *testing.T) {
 	admitted(t, "delete the Node", user.Delete(t.Context(), node))
 	admitted(t, "Pod by a controller", as(t, "system:serviceaccount:kube-system:replicaset-controller", nil).Create(t.Context(), pod, client.DryRunAll))
 	admitted(t, "own Deployment", user.Create(t.Context(), deployment(ownNamespace), client.DryRunAll))
-	admitted(t, "kube-system", user.Create(t.Context(), deployment("kube-system"), client.DryRunAll))
+	admitted(t, kubeSystem, user.Create(t.Context(), deployment(kubeSystem), client.DryRunAll))
 	admitted(t, "excluded by the rule", user.Create(t.Context(), cm(infra.Name), client.DryRunAll))
 	admitted(t, "ClusterRole", user.Create(t.Context(), role("y", "x"), client.DryRunAll))
 	admitted(t, "deletion", user.Delete(t.Context(), existing))
@@ -429,14 +427,15 @@ func TestBlocking(t *testing.T) {
 	}
 }
 
-// TestDeadline: whoever sends a request chooses its timeout, so a short one must not
-// admit anything.
+// TestDeadline: whoever sends a request chooses its timeout, and gets an answer before it is over.
 func TestDeadline(t *testing.T) {
 	f := start(t, nil)
 	f.enforce(rule("admits", on("configmaps"), ""), rule("blocks", blocking("serviceaccounts"), ""))
 	// The API server passes on what is left of the time its caller gives it.
 	limited := rest.CopyConfig(config)
 	limited.Timeout = 5 * time.Second
+	seen := &warnings{}
+	limited.WarningHandler = seen
 	raw, err := client.New(limited, client.Options{Scheme: scheme})
 	if err != nil {
 		t.Fatal(err)
@@ -447,14 +446,14 @@ func TestDeadline(t *testing.T) {
 		return time.Since(started), err
 	}
 	took, err := try(f.configMap("slow", slow))
-	denied(t, "slow judge", err, "Try again with a longer timeout")
-	if !apierrors.IsTimeout(err) || took < 2*time.Second || took > 4900*time.Millisecond {
-		t.Errorf("after %s: %v", took, err)
+	admitted(t, "slow judge", err)
+	if got := seen.take(); !strings.Contains(got, "timeout is too short") || took < 2*time.Second || took > 4900*time.Millisecond {
+		t.Errorf("after %s: %q", took, got)
 	}
 	took, err = try(&corev1.ServiceAccount{Name: "slow", Namespace: f.namespace, Labels: map[string]string{"x": slow}})
 	denied(t, "slow judge, blocking rule", err, "Try again with a longer timeout")
-	if took > 4900*time.Millisecond {
-		t.Errorf("it took %s", took)
+	if !apierrors.IsTimeout(err) || took > 4900*time.Millisecond {
+		t.Errorf("after %s: %v", took, err)
 	}
 }
 
@@ -503,8 +502,8 @@ func TestCustomResources(t *testing.T) {
 
 func TestLimits(t *testing.T) {
 	f := start(t, func(o *Options) { o.Users.Rate, o.Users.Burst = 0.001, 3 })
-	f.enforce(rule("r", on("configmaps"), ""))
-	jane, joe := as(t, "jane", nil), as(t, "joe", nil)
+	f.enforce(rule("r", blocking("configmaps"), ""))
+	jane, joe := as(t, userJane, nil), as(t, "joe", nil)
 	create := func(c client.Client, name string) error {
 		return c.Create(t.Context(), f.configMap(name, name), client.DryRunAll)
 	}
@@ -521,7 +520,7 @@ func TestNoJudges(t *testing.T) {
 	f.create(rule("admits", on("serviceaccounts"), ""))
 	f.enforce(rule("blocks", blocking("configmaps"), ""))
 	seen := &warnings{}
-	user := as(t, "jane", seen)
+	user := as(t, userJane, seen)
 	denied(t, "blocking rule", user.Create(t.Context(), f.configMap("x", "fine")), "couldn't judge it")
 	eventually(t, "the warning", func() error {
 		admitted(t, "admitting rule", user.Create(t.Context(), &corev1.ServiceAccount{Name: "x", Namespace: f.namespace}, client.DryRunAll))

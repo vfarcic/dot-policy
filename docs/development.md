@@ -17,7 +17,7 @@ devbox run -- go test ./internal/redact -run xxx -fuzz FuzzGenerated -fuzztime 3
 devbox run -- go test ./internal/redact -run xxx -fuzz FuzzText -fuzztime 3m -parallel 3
 ```
 
-The webhook has a test that sends random sequences of requests, with duplicates, dropped connections, short timeouts and judges that are slow or down, and checks that a violation is admitted only if a judge was really down. It runs in simulated time, so thousands of sequences take seconds. After a change to `internal/webhook`, run more than the usual 300, and use `-first-seed 7 -seeds 1` to repeat the one called `TestGenerated/7`:
+The webhook has a test that sends random sequences of requests, with duplicates, dropped connections, short timeouts and judges that are slow or down, and checks that by default only what the judges found to be a violation is rejected, that nothing is admitted without a judgment or a warning, and that a rule with `Block` lets in only what complies. It runs in simulated time, so thousands of sequences take seconds. After a change to `internal/webhook`, run more than the usual 300, and use `-first-seed 7 -seeds 1` to repeat the one called `TestGenerated/7`:
 
 ```sh
 KUBEBUILDER_ASSETS=$(ls -d "$PWD"/bin/k8s/$(sed -n 's/^ENVTEST_K8S_VERSION ?= //p' Makefile)-*) \

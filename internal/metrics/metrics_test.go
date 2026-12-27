@@ -71,7 +71,7 @@ func TestMetrics(t *testing.T) {
 		"dot_policy_audit_daily_judgments":                 {},
 		"dot_policy_audit_daily_judgments_limit":           {},
 		"dot_policy_admission_duration_seconds": {
-			"decision=denied", "reason=Violated", "decision=admitted", "reason=JudgeFailed", "decision=failed", "reason=Error",
+			"decision=denied", "reason=Violated", "decision=admitted", "reason=JudgeFailed", "reason=Error",
 		},
 		"dot_policy_webhook_certificate_expiry_timestamp_seconds": {},
 	} {

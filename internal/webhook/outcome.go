@@ -17,108 +17,117 @@ limitations under the License.
 package webhook
 
 import (
+	"errors"
+	"fmt"
+
 	"github.com/vfarcic/dot-policy/internal/judge"
+	"github.com/vfarcic/dot-policy/internal/metrics"
 )
 
-// This file is the only place that decides who is to blame when a manifest wasn't
-// judged. Outages admit, authors don't: what the author of a request can cause has to
-// deny, whatever onJudgeFailure says, or it would be a way around the rules.
+// This file is the only place that decides what a verdict means for a request. By default,
+// only a violation that the judges found rejects a manifest. Whatever else happens, it is
+// admitted with a warning, also if its author caused it. Rules with onJudgeFailure: Block
+// reject whatever couldn't be judged, for every reason there is.
 //
-// Without a judgment, a manifest is admitted only if there is evidence of an outage that
-// its author can't have produced. That is one of two things:
-//   - a judge that was asked about this manifest failed, by itself and with all the time it
-//     is ever given
-//   - the request had to wait because the decision model didn't answer others. See
-//     judge.Failure.ProvesOutage for what counts.
-//
-// That time ran out is no evidence, and neither is that a provider's quota is used up:
-// whoever sends enough manifests can cause it. TestOutcomes has every way in which a judgment can end,
-// and fails when there is a new one. TestGenerated tries sequences of requests.
+// TestOutcomes has every way in which a judgment can end, and fails when there is a new one.
+// TestGenerated tries sequences of requests.
 
-// verdictKind is what a verdict means for a request.
-type verdictKind int
+// cause is why a manifest wasn't judged by a rule. The zero value means that it was.
+type cause struct {
+	reason metrics.AdmissionReason
+	// text is for users. It has neither the manifest nor details that only operators need.
+	text string
+}
+
+var (
+	tooMany = cause{metrics.AdmissionTooMany,
+		"the judges didn't get to it in time, because they are slow or too many manifests, yours or those of others, are waiting"}
+	tooShort  = cause{metrics.AdmissionTooShort, "the client's timeout is too short for the judges"}
+	canceled  = cause{metrics.AdmissionCanceled, "the request was canceled"}
+	tooDeep   = cause{metrics.AdmissionTooBig, "its fields are nested too deeply"}
+	noJudges  = cause{metrics.AdmissionUnjudged, "dot-policy has no judges"}
+	mistake   = cause{metrics.AdmissionError, "dot-policy failed"}
+	malformed = cause{metrics.AdmissionUnreadable, "it couldn't be read"}
+)
+
+func tooBig(text string) cause { return cause{metrics.AdmissionTooBig, text} }
+
+// unreadable is for a request that can't be read.
+func unreadable(err error) cause {
+	if errors.Is(err, errBodyTooBig) {
+		return tooBig(fmt.Sprintf("the request is too big to judge: the limit is %d MiB", maxBody>>20))
+	}
+	return malformed
+}
+
+// kind is what a verdict means.
+type kind int
 
 const (
-	// authorsFault denies: the author may have caused that there is no answer. It is the
-	// zero value, so it is what everything unknown means.
-	authorsFault verdictKind = iota
+	// unjudged is the zero value, so it is what everything unknown means.
+	unjudged kind = iota
 	complies
 	violates
-	tooBigToJudge
-	// tooLittleTime denies: the client's timeout was too short for the judges.
-	tooLittleTime
-	// busy denies: other manifests took the time, the author's own or everybody's.
-	busy
-	// limited denies: the quota at a provider is used up, by the author or by others.
-	limited
-	// abandoned denies: nobody waits for the answer.
-	abandoned
-	// outage leaves it to the rule's onJudgeFailure.
-	outage
 )
 
-// circumstances are what the engine doesn't know about a judgment.
-type circumstances struct {
-	// shortTimeout says that the client left less time than the judges may need.
-	shortTimeout bool
-	// judgesAreDown says that the request had to wait because the judges don't answer.
-	judgesAreDown bool
-}
-
-// isUnanswered reports whether a judgment shouldn't count against its author's share. One that
-// ends in a rate limit counts: providers may count what they refuse, so whoever sends again at
-// once, without any limit of their own, would keep the quota used up for everybody.
-func isUnanswered(v judge.Verdict) bool {
-	kind := kindOf(v, circumstances{})
-	return kind == outage || kind == busy
-}
-
-func kindOf(v judge.Verdict, c circumstances) verdictKind {
-	switch v.Outcome {
+func kindOf(o judge.Outcome) kind {
+	switch o {
 	case judge.Passed, judge.Overturned:
 		return complies
 	case judge.Violated:
 		return violates
-	case judge.ManifestTooBig:
-		return tooBigToJudge
-	case judge.RulesTooBig: // those who write rules cause it
-		return outage
-	case judge.CouldNotJudge:
-		return kindOfFailure(v.Failure, c)
+	case judge.CouldNotJudge, judge.ManifestTooBig, judge.RulesTooBig:
 	}
-	return authorsFault
+	return unjudged
 }
 
-func kindOfFailure(f judge.Failure, c circumstances) verdictKind {
+// causeOf returns why there is no answer in a verdict. shortTimeout says that the client left
+// less time than the judges may need.
+func causeOf(v judge.Verdict, shortTimeout bool) cause {
+	f := v.Failure
 	switch f.Reason {
-	case judge.ReasonTimeout:
-		// A judge that had all the time it is ever given is slow or down. For the LLM this
-		// is choice 5 in the PRD's list for the user, because a manifest that needs a lot of
-		// reasoning can cause it too: see "When a judge can't answer" there. To deny instead,
-		// return authorsFault for judge.ComponentLLM here.
-		switch {
-		case !f.Interrupted:
-			return outage
-		case c.shortTimeout:
-			return tooLittleTime
-		case c.judgesAreDown:
-			return outage
-		}
-		return busy
-	case judge.ReasonCanceled:
-		return abandoned
-	case judge.ReasonRateLimited:
-		return limited
-	case judge.ReasonUnavailable, judge.ReasonRejected, judge.ReasonRulesTooBig:
-		return outage
 	case judge.ReasonManifestTooBig:
-		return tooBigToJudge
-	case judge.ReasonInvalidAnswer:
-		// The LLM writes text, which a manifest can influence. The decision model doesn't.
-		if f.Component == judge.ComponentDecisionModel {
-			return outage
+		return tooBig(f.Message)
+	case judge.ReasonRulesTooBig:
+		return cause{metrics.AdmissionRulesTooBig, f.Message}
+	case judge.ReasonCanceled:
+		return canceled
+	case judge.ReasonRateLimited:
+		return cause{metrics.AdmissionRateLimited, fmt.Sprintf("the rate limit of the %s is reached", f.Component)}
+	case judge.ReasonTimeout:
+		switch {
+		case !f.Interrupted: // it had all the time that a judge is ever given
+		case shortTimeout:
+			return tooShort
+		default:
+			return tooMany
 		}
-	case judge.ReasonRefused, judge.ReasonCutOff, judge.ReasonInternal:
+	case judge.ReasonInvalidAnswer:
+		if f.Component != judge.ComponentDecisionModel {
+			return unusable(f)
+		}
+	case judge.ReasonRefused, judge.ReasonCutOff:
+		return unusable(f)
+	case judge.ReasonUnavailable, judge.ReasonRejected:
+	default: // judge.ReasonInternal, and what nobody knows
+		return mistake
 	}
-	return authorsFault
+	return cause{metrics.AdmissionUnjudged, fmt.Sprintf("the %s didn't answer (%s)", f.Component, f.Reason)}
+}
+
+// unusable is for an answer that something in the manifest can have caused.
+func unusable(f judge.Failure) cause {
+	return cause{metrics.AdmissionUnreviewable, fmt.Sprintf("the %s gave no usable answer (%s)", f.Component, f.Reason)}
+}
+
+// isFree reports whether a judgment shouldn't count against its author's share, because there
+// was an outage. One that ends in a rate limit counts: providers may count what they refuse,
+// so whoever sends again at once, without any limit of their own, would keep the quota used up
+// for everybody.
+func isFree(v judge.Verdict) bool {
+	if kindOf(v.Outcome) != unjudged {
+		return false
+	}
+	reason := causeOf(v, false).reason
+	return reason == metrics.AdmissionUnjudged || reason == metrics.AdmissionTooMany || reason == metrics.AdmissionRulesTooBig
 }

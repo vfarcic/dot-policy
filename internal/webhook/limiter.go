@@ -24,7 +24,6 @@ import (
 
 	admissionv1 "k8s.io/api/admission/v1"
 
-	"github.com/vfarcic/dot-policy/internal/judge"
 	"github.com/vfarcic/dot-policy/internal/match"
 )
 
@@ -53,8 +52,6 @@ type share struct {
 	name   string
 	slots  chan struct{}
 	bucket bucket
-	// outages is about the slots of this share.
-	outages *judge.Outages
 	// users are the requests and the judgments, which can take longer. Guarded by
 	// limiter.mu.
 	users int
@@ -95,7 +92,7 @@ func (l *limiter) join(request *admissionv1.AdmissionRequest) *share {
 		if serviceAccounts {
 			limits = l.serviceAccounts
 		}
-		s = &share{name: name, slots: make(chan struct{}, limits.Concurrency), bucket: newBucket(limits), outages: judge.NewOutages(limits.Concurrency)}
+		s = &share{name: name, slots: make(chan struct{}, limits.Concurrency), bucket: newBucket(limits)}
 		l.shares[name] = s
 	}
 	s.users++

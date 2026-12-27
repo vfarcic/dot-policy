@@ -7,7 +7,7 @@
 
 ## To be confirmed by the user
 
-This is the only list of open choices. **The first table needs you:** the first release and the evaluation on a real cluster wait for it. Choices 1 to 48 are built and in use, so nothing waits for an answer there. The sections below have the reasons.
+This is the only list of open choices. **The first table needs you:** the first release and the evaluation on a real cluster wait for it. Choices 1 to 48 are built and in use, so nothing waits for an answer there. The sections below have the reasons. Missing numbers are choices that the user has made since; they are under [Decided by the user](#decided-by-the-user).
 
 **Needs you, because nobody else can do or decide it:**
 
@@ -16,32 +16,27 @@ This is the only list of open choices. **The first table needs you:** the first 
 | The first release: merging to `main` publishes nothing until it is confirmed by hand | Nothing is published, and the publishing job fails for every merge | The three steps in [Releases](../docs/development.md#releases): confirm it, make both packages public, delete `hack/nothing-released-yet` |
 | Renovate merges updates by itself, and every merge that changes the image or the chart is published. No check on a PR notices a malicious or broken update of what only `publish.yml` uses (login, Buildx, BuildKit, attest). A malicious Go module or base image gets into the image | It stays that way (`renovate.json`) | No automatic merge for what only `publish.yml` uses, and a waiting period (`minimumReleaseAge`) of some days for the rest |
 | Anyone who can push to `main` can publish: the branch isn't protected | It stays that way | A ruleset in GitHub's settings that requires pull requests and their checks |
-| Which rate limits your accounts at OpenAI and Jev have, and whether Jev counts requests that it refuses | One user may be able to keep others out for minutes | Compare them with [the numbers in the documentation](../docs/admission.md#rate-limits-of-the-providers) |
+| Which rate limits your accounts at OpenAI and Jev have, and whether Jev counts requests that it refuses | One user may be able to keep the rules from being judged for minutes, for everybody | Compare them with [the numbers in the documentation](../docs/admission.md#rate-limits-of-the-providers) |
 | Which cluster is used for "Evaluation on a real cluster" | The milestone waits | One with Crossplane, which also checks the limits for service accounts (choice 12) |
 
-**Judging and admission** ([When a judge can't answer](#when-a-judge-cant-answer), [Webhook](#webhook)):
+**Judging and admission** ([When something can't be judged](#when-something-cant-be-judged), [Webhook](#webhook)):
 
 | # | Choice in use | Where to change it |
 |---|---|---|
 | 1 | What a Kubernetes controller creates is skipped only if the rule also covers the owner's kind. Otherwise it is judged | `match.CreatedFor` and the lists in `internal/match/kubernetes.go` |
 | 2 | Requests to `status` and `finalize` that also change something else, such as a label, are judged | `match.StatusCarriesObject`, `match.Subresources` |
 | 3 | Updates that only remove finalizers from an object that is being deleted are admitted | `judge.FinalizersRemoved` in `internal/webhook/submission.go` |
-| 4 | An LLM that refuses, or whose answer is cut off or unusable, denies | `kindOfFailure` in `internal/webhook/outcome.go` |
-| 5 | An LLM that takes too long for a flagged manifest admits it, with a warning, and audit follows | `kindOfFailure`, one line |
-| 6 | Only a judge that failed by itself, or a classifier that didn't answer others, is evidence of an outage | `Failure.ProvesOutage` in `internal/judge/outage.go` |
-| 7 | A provider's rate limit denies with "try again", also for what a cluster needs to recover, counts against the author's share, and is never retried | `ReasonRateLimited` in `kindOfFailure`, `isUnanswered` in the same file, `try` in `internal/judge/internal/api/api.go` |
-| 8 | An account without credit is an outage, and so are HTTP 400 and rules that are too big for one request | `noCredit` in `internal/judge/internal/api/api.go`, `kindOf` and `kindOfFailure` in `outcome.go` |
-| 9 | A mistake in dot-policy (a panic) while it works on a manifest denies | `recover` in `internal/webhook/submission.go`, `ReasonInternal` in `kindOfFailure` |
+| 7 | A judgment that ends in a provider's rate limit counts against the author's share, and is never retried | `isFree` in `internal/webhook/outcome.go`, `try` in `internal/judge/internal/api/api.go` |
 | 10 | Denials list the paths of redacted fields, without values | `denial` in `internal/webhook/message.go` |
 | 11 | Rules in `Audit` mode aren't judged at admission, so they cause no warnings | `isEnforced` in `internal/webhook/` |
-| 12 | Shares of the judges per user (4 at a time, 500 at once, then 2 per second) and per namespace for service accounts (8, 5,000, 5). Above them: "try again" | Flags `-admission-…`, defaults in `internal/webhook/webhook.go` |
-| 13 | A request waits up to 20 s for its share, 10 s if the judges are the reason, and is answered within 27 s | `maxWait`, `patience`, `answerTime` in `internal/webhook/handler.go` |
+| 12 | Shares of the judges per user (4 at a time, 500 at once, then 2 per second) and per namespace for service accounts (8, 5,000, 5). Above them nothing is judged | Flags `-admission-…`, defaults in `internal/webhook/webhook.go` |
+| 13 | A request waits up to 20 s for its share, and is answered within 27 s | `maxWait`, `answerTime` in `internal/webhook/handler.go` |
 | 14 | "Try again" says after how many seconds: 2 to 9 | `retry…` in `internal/webhook/message.go` |
 | 15 | `onJudgeFailure: Block` can't be combined with the API group `*` | The validation on `RuleSpec` in `api/v1alpha1/rule_types.go` |
 | 16 | `Block` has a fixed list of exceptions, and changes to dot-policy's own CRDs are never judged | `match.Recovery*` in `internal/match/kubernetes.go`, `internal/webhook/configuration.go` |
 | 17 | Rules with `Block` that don't fit into the configuration are enforced, but don't block during outages | `maxExpression` in `internal/webhook/configuration.go` |
 | 18 | No circuit breaker at admission | It would be new, in `internal/webhook/` |
-| 19 | Memory for requests is limited and shared, 40 MiB is the biggest request, and manifests nested deeper than 1,000 levels are denied | `internal/webhook/pool.go`, `request.go`, `maxDepth` in `internal/judge/object.go` |
+| 19 | Memory for requests is limited and shared, 40 MiB is the biggest request, and manifests nested deeper than 1,000 levels aren't judged | `internal/webhook/pool.go`, `request.go`, `maxDepth` in `internal/judge/object.go` |
 | 20 | The manager can't create the webhook configuration, only change it. dot-policy's namespace owns it, except with Argo CD | `isInArgoCD` in `internal/webhook/reconciler.go`, RBAC markers there |
 | 21 | It watches the configuration to undo changes at once | The RBAC marker in `internal/webhook/reconciler.go` |
 | 22 | Its own certificate is valid for 90 days | `certificateLifetime` in `internal/webhook/certificate.go` |
@@ -56,7 +51,7 @@ This is the only list of open choices. **The first table needs you:** the first 
 | 26 | The reports are also audit's memory. Without their CRDs nothing is judged | `internal/audit/store.go`, `subject.go` |
 | 27 | Whoever can write reports can hide a violation until the next audit | `internal/audit/seal.go` keeps it from lasting longer |
 | 28 | Audit's key and count are in the Secret of the webhook's certificate, so that no other permission is needed | `internal/audit/state.go` |
-| 29 | An audit every hour, at most 1,000 judgments each and 5,000 a day, 5 per second | Flags `-audit-…`, `audit` in the chart |
+| 29 | An audit every hour, 5 judgments per second, and at most one audit every five minutes because of what was admitted without being judged | Flags `-audit-…`, `audit` in the chart, `followUpPause` in `internal/audit/controller.go` |
 | 30 | Half of the daily limit is a reserve for quiet namespaces | `shares` in `internal/audit/state.go` |
 | 31 | Failures pause only their namespace. Five namespaces, or 20 that failed before, pause everything | `internal/audit/breaker.go` |
 | 32 | Results that cost no judgment: at most 1,000 per namespace and 20,000 in all | `maxFreeInNamespace`, `maxFree` in `internal/audit/report.go` |
@@ -86,6 +81,15 @@ This is the only list of open choices. **The first table needs you:** the first 
 | 46 | The chart is `ghcr.io/vfarcic/charts/dot-policy`. It is the record of the last version, so there are no Git tags | `.github/workflows/publish.yml`, `hack/release.sh` |
 | 47 | All checks except govulncheck run again before publishing, and image and chart get GitHub's signed attestations | `.github/workflows/publish.yml` |
 | 48 | The publishing job doesn't use devbox, so Renovate can't update its Helm | `hack/install-helm.sh` |
+
+## Decided by the user
+
+On 2026-12-27. These aren't open any more, and they replace the earlier principle "outages admit, authors don't".
+
+| Decision | Details |
+|---|---|
+| **By default, only a judged violation is rejected.** Whatever couldn't be judged is admitted with a warning, whatever the reason. `onJudgeFailure: Block` rejects it instead | [When something can't be judged](#when-something-cant-be-judged) |
+| Audit's limits, 5,000 judgments a day and 1,000 per audit, stay on by default | [Audit](#audit) |
 
 ## Problem
 
@@ -118,7 +122,7 @@ Kyverno and Alertmanager stay. They handle rules that can be spelled out exactly
 | Go with Kubebuilder | Same stack as dot-ai-controller; the Python experiment stays as the evaluation baseline |
 | API group `policy.devopstoolkit.ai`; rules are cluster-scoped, exemptions namespaced | Rules are platform guardrails; RBAC limits who can create exemptions |
 | Decision model and LLM are both pluggable | Users pick any model, including self-hosted ones. Jev and gpt-6-luna are what we test with |
-| Judges that are down admit | Jev alone blocked 5/47 clean manifests, so a rejection counts only once the LLM confirms it |
+| Only a judged violation is rejected; what can't be judged is admitted with a warning, unless the rule says `Block` (decided by the user) | A policy tool that rejects for reasons of its own gets switched off. Whoever needs a rule that can't be avoided on purpose chooses `Block` |
 | A Helm chart is the main way to install dot-policy: CRDs, manager, permissions, webhook service and certificates | One chart sets everything up. The manager still generates the webhook configuration from the rules, and API keys come from an existing `Secret`, never from chart values |
 | The published chart in the registry is the record of the last version and its commit; there are no Git tags | The publishing job needs no permission to write to the repository |
 | dot-policy creates and renews its own webhook certificates; cert-manager is optional | The chart works without anything else installed |
@@ -176,7 +180,7 @@ spec:
   - A Pod only names the template of its ResourceClaims. What Kubernetes creates from one is therefore skipped by rules that cover `resourceclaimtemplates`, not by those that cover `pods`.
   - Some objects have no owner reference, such as the PersistentVolumeClaims from a StatefulSet's `volumeClaimTemplates` with the default retention policy. They are judged.
   - A short explicit list of objects is skipped regardless when Kubernetes creates them: the kinds that audit skips (see [Audit](#audit)), the `kube-root-ca.crt` ConfigMap and the `default` ServiceAccount. The list is in `internal/match/kubernetes.go`, for webhook and audit.
-  - Remaining limit: a covered owner may never have been judged, because it predates the rule or was admitted during an outage. What is created for it is then skipped at admission, and only audit reports the violation.
+  - Remaining limit: a covered owner may never have been judged, because it predates the rule or was admitted without being judged. What is created for it is then skipped at admission, and only audit reports the violation.
 - Kubernetes' own components are recognized only by the authenticated username in the admission request, matched against an exact list. The list includes the controllers' own service accounts and `system:kube-controller-manager`, which all controllers share on some clusters. These are never used:
   - anything in the object, such as owner references or manager names in `managedFields`, because users can set it
   - the `kube-system` service account group, because operators can run there too
@@ -196,34 +200,24 @@ spec:
 - **LLM:** confirms or overturns a rejection and explains it. First adapter: OpenAI-compatible, with configurable URL and model.
 - **Threshold:** scores at or above it are admitted, lower ones go to the LLM. The default is 0.7. Scores of different models aren't comparable, so it is set with the decision model, with an optional override per rule (`spec.thresholdPercent`, 1 to 100). Expect to adjust it as we learn.
 
-### When a judge can't answer
+### When something can't be judged
 
-- **Decision model or LLM down:** admit, log it, count it in a metric, return an admission warning, and have audit recheck the resource. Never cache it as a pass. A rule can opt into blocking instead (`spec.onJudgeFailure: Block`; the default is `Admit`).
-- **dot-policy itself down:** admit by default (webhook `failurePolicy: Ignore`). Kubernetes sets this per webhook, so rules that opt into blocking need a separate webhook entry.
-- **The manifest is the cause** (too big to judge, or too much work to redact): deny with a clear message. Admitting it would be a way around the rules.
-- **Outages admit, authors don't** (decided by the user). If the judges are really down, the default admits, visibly. Whatever the author of a request can cause must deny: a short client timeout, their own queue, a manifest that can't be read, an LLM that refuses or gives an unusable answer. **Admitting without a judgment requires evidence of an outage that this user could not have produced;** everything else denies with "try again". `internal/webhook/outcome.go` is the only place that decides which it is, and `TestOutcomes` fails when a judgment can end in a way that nobody decided on.
-- **One user can't affect others** (decided by the user): not through memory, time, limits or the size of the configuration.
+Decided by the user on 2026-12-27.
 
-**What counts as evidence:**
+- **`onJudgeFailure: Admit` (default) rejects only what the judges found to be a violation.** Everything else that can happen admits, with a warning that says that the manifest wasn't judged and why, without quoting it: an outage, a rate limit, a manifest or rules that are too big, an LLM that refuses or gives no usable answer, a timeout that is too short, a share that is used up, no memory, a panic. `internal/webhook/outcome.go` is the only place that says which of these it was, and `TestOutcomes` fails when a judgment can end in a way that isn't listed there.
+- **`onJudgeFailure: Block` rejects whatever couldn't be judged,** for the same reasons. It says "try again" only where trying again can help. The exceptions for what a cluster needs to recover (`match.Recovery*`) hold for every reason: no judgment, no rejection.
+- **With several rules,** one with `Block` that couldn't be judged rejects, and a confirmed violation always does.
+- **The price: by default, somebody can get around a rule on purpose,** with a manifest that is too big, for example. The documentation says so. Audit follows, and what audit can't judge either stays visible as `error` and `notJudged`.
+- **dot-policy itself down:** admitted by default (webhook `failurePolicy: Ignore`). Kubernetes sets this per webhook, so rules with `Block` have an entry of their own.
+- Nothing without a verdict is ever cached as a pass, and each case is counted in a metric with its reason.
+- **One user can't affect others** (decided by the user): not through memory, time, limits or the size of the configuration. Shares, limits and queues only decide who is judged, not what happens then.
 
-- A judge that was asked about this manifest and failed by itself, with all the time it is ever given.
-- For a request that had to wait: the decision model timed out or was unavailable for others, and that took at least half of the time of the slots, either those of its own share or all of them. Only the decision model counts, because no manifest influences how long it takes.
-- Nothing else. In particular not that a provider's rate limit is reached, that time ran out, that the client is gone, that the LLM took too long for other manifests, or that there was a queue of working judges.
-- The cost: while only the LLM hangs, a user who sends many flagged manifests gets some of them admitted and "try again" for the rest, also for manifests that comply.
+**What the failures mean for the shares and for asking again:**
 
-**What the other failures mean:**
-
-- In `Enforce` mode, a manifest is denied whatever `onJudgeFailure` says when the LLM refused (`Refused`) or its answer was cut off (`CutOff`). The author can provoke either, after the decision model has already flagged the manifest. The message says that it couldn't be reviewed. The same goes for an answer of the LLM that can't be used (`InvalidAnswer`). A violation without an explanation stays a violation.
-- **An LLM timeout on a flagged manifest admits by default,** like any outage, if the LLM had its normal time. The warning says that the manifest may violate the rule, audit follows, and the metric has the reason `JudgeFailedFlagged`. The trade-off: a manifest built to need a lot of reasoning can get in this way until audit finds it. Denying would close that gap, but an outage of the LLM would then reject every flagged manifest, which in our evaluation were about 5 of 47 clean ones.
-- **A provider's rate limit (HTTP 429) is no outage,** for either judge, neither for the manifest itself nor as evidence for others. It denies with "try again" and `Retry-After`, whatever `onJudgeFailure` says, because whoever sends many big manifests can use up the quota.
-  - Such a judgment counts against its author's share, unlike one that ends in an outage. Providers may count what they refuse (OpenAI says so, Jev doesn't say), so an author who tries again at once could otherwise keep the quota used up for as long as they like. The cost: whoever sends a lot while others have used up the quota loses part of their own share.
-  - A judge that answers 429 is never asked a second time, whatever its `Retry-After` says. Limits are per minute, so another attempt rarely helps. It would also double the requests that a share allows: in a simulation with a quota below the documented numbers, that was enough to keep it used up. At admission the client tries again, and audit does later. This also applies to `rule-test`, where an example is then `notJudged`.
-  - The exceptions for what a cluster needs to recover don't hold for a rate limit: admitting a ClusterRole, for example, would be a way around the rules. The way out is `mode: Audit` or deleting the webhook configuration.
-  - The cost: while the quota is used up, manifests of everybody are rejected with "try again", also those that comply. One user can then keep others out, unless the quota is above what the limits per user allow. [Admission](../docs/admission.md#rate-limits-of-the-providers) says how much that is. The quota for one user doesn't cover the service accounts that the same person can use: each namespace has a share of its own.
-  - An account without credit, or at a spending limit, is an outage, or else everything would be rejected until somebody pays. OpenAI documents codes for it. An author who can spend all of a budget can cause it too, but slowly: the limits per user slow it down, and it shows on the bill.
-  - Jev documents no code for credit, checked in December 2026. A 429 from it always counts as a rate limit.
-- **HTTP 400 from a judge counts as an outage.** A wrong model name or key looks the same, and denying would then reject everything. A manifest that a provider refuses this way would be admitted, with a warning.
-- **A mistake in dot-policy (a panic) while it works on a manifest denies,** because the manifest may be the cause. Before it knows that a rule covers the request, it answers with an HTTP error, and the failure policy decides.
+- **A provider's rate limit (HTTP 429)** counts against its author's share, unlike an outage. Providers may count what they refuse (OpenAI says so, Jev doesn't say), so an author who tries again at once could otherwise keep the quota used up for as long as they like. The cost: whoever sends a lot while others have used up the quota loses part of their own share.
+  - A judge that answers 429 is never asked a second time, whatever its `Retry-After` says. Limits are per minute, so another attempt rarely helps. It would also double the requests that a share allows: in a simulation with a quota below the documented numbers, that was enough to keep it used up. This also applies to `rule-test`, where an example is then `notJudged`.
+  - While the quota is used up, nothing that needs that judge is judged, whoever sends it. One user can cause that, unless the quota is above what the limits per user allow. [Admission](../docs/admission.md#rate-limits-of-the-providers) says how much that is. The quota for one user doesn't cover the service accounts that the same person can use: each namespace has a share of its own.
+- **An account without credit, or at a spending limit, is an outage,** so it doesn't use up shares. OpenAI documents codes for it. Jev documents none, checked in December 2026: a 429 from it always counts as a rate limit.
 - Denials list the paths of redacted fields, without values.
 
 ### Webhook
@@ -232,24 +226,23 @@ spec:
 
 - **Rules in `Audit` mode aren't judged at admission,** not even for warnings. All rules of a manifest are judged in one request, but a low score for an audited rule would add a request to the LLM, and with it seconds and costs. It also means that a manifest is judged only against the `Enforce` rules that cover it, so a rule in `Audit` mode can't change an enforced answer.
 - **`onJudgeFailure: Block` is rejected together with the API group `*`.** It could otherwise block kinds that nobody thought of while the cluster recovers.
-- **Blocking has a fixed list of exceptions** (`match.Recovery*`): what nodes, networking and dot-policy itself need after an outage. For these, no answer means admitted, although the rule says `Block`. The documentation lists them. Users have to exclude network and storage components outside `kube-system` themselves.
+- **Blocking has a fixed list of exceptions** (`match.Recovery*`): what nodes, networking and dot-policy itself need after an outage. For these, whatever can't be judged is admitted, although the rule says `Block`, also because of a rate limit. The documentation lists them. Users have to exclude network and storage components outside `kube-system` themselves.
 - **Changes to the CRDs of `policy.devopstoolkit.ai` are never judged,** so that dot-policy can be repaired.
-- **One share of the judges per user** (4 at a time, 500 at once, then 2 per second), and one per namespace for service accounts (8, 5000, 5). Above it a request is denied with "try again". Admitting would make flooding a way around the rules.
+- **One share of the judges per user** (4 at a time, 500 at once, then 2 per second), and one per namespace for service accounts (8, 5000, 5). Above it nothing is judged for that user, so that others still are.
   - The numbers for service accounts are estimates: a bootstrap of 1,000 Crossplane resources with four or five writes each is about 5,000 judgments, and one judgment takes one to two seconds, so 8 slots allow about 5 per second. At the prices in [Cost](../docs/audit.md#cost), 5,000 judgments cost up to $2, per namespace and replica. Check it with Crossplane before a release.
-  - Judgments without an answer don't use up a share, except for those that end in a provider's rate limit, and the two webhook entries of one request count once.
-- **Waiting because the judges hang is an outage, waiting because of a flood is not.** [What counts as evidence](#when-a-judge-cant-answer) says how the two are told apart. With evidence, a request that got no slot is treated like an outage after 10 s, otherwise it is denied after 20 s. A manifest that got a slot of its share but none at the judges within their 25 s is treated the same way.
+  - Judgments that end in an outage don't use up a share, those that end in a provider's rate limit do, and the two webhook entries of one request count once.
 - **Identical requests at the same time share a judgment, never a decision.** The judgment belongs to none of them: it goes on when the first client is gone. Each request decides by its own timeout.
-- **A client's timeout below what the judges may need denies** when it is the reason that there is no answer. The judgment goes on, so the next try finds it.
-- **"Try again" has a `Retry-After`** of 2 s after a short timeout, 3 to 8 s for a queue, 5 to 9 s for a rate limit and 5 s when a rule blocks. client-go retries ten times before it shows the message, so longer times would look like a hang.
+- **When a client's timeout ends before there is an answer,** the judgment goes on, so the next try finds it.
+- **"Try again" has a `Retry-After`** of 2 s after a short timeout, 3 to 8 s for a queue, 5 to 9 s for a rate limit and 5 s for an outage. Only rejections by `Block` have it, and only where trying again can help. client-go retries ten times before it shows the message, so longer times would look like a hang.
 - **Memory is reserved before a manifest is read,** by its size: 1,000 times the size, up to 64 MiB, while it is read and prepared, which is what the worst manifests take. Of the 160 MiB for that, one user gets half. It is given back before the judges are asked. Waiting requests keep twice their size, up to 512 KiB, of 48 MiB, of which one user gets a quarter. What becomes free goes to those who use the least, and among equals to those whose last turn is longest ago, so several identities of one person can't keep others waiting for long by queueing a lot. Claims of up to 16 MiB pass bigger ones, and there is always room left for them; while a big one waits, they get 40 MiB together, so that it has a turn too. Objects are read as a stream, and only what can be judged is kept.
   - Requests of up to 40 MiB are read, which holds two objects of the API server's maximum with every character escaped. Finalizers can therefore be removed, and exempted resources are admitted unread. From an object with more than 10,000 finalizers, they can only be removed all at once.
   - Two versions of an object are compared by hashes, in linear time. An update that only changes the order of finalizers, or repeats some, is judged.
-  - Manifests nested deeper than 1,000 levels are denied.
+  - Manifests nested deeper than 1,000 levels aren't judged.
 - **No circuit breaker,** unlike audit. Whoever can make the judges fail would otherwise switch off the rules for everybody.
 - **Requests are answered within 27 s,** with `timeoutSeconds: 30`. If a judge takes longer, that is a judge failure.
 - **Blocking rules that don't fit don't block.** The expression for them is limited to 90,000 of the 100,000 characters that the API server accepts. In the order of their names, rules that don't fit are left out of the blocking entry, and stay enforced. If the API server refuses a configuration, the manager writes it without the blocking entry, and if that fails too, only the certificate.
 - **The condition `Enforced`** says whether a rule is enforced, and why not. The leader's webhook controller writes it, audit writes the rest of the status, and neither touches the other's part. It is derived from the configuration that the API server has now, not from what was true before, so it turns `False` if somebody empties the configuration and it can't be repaired, and `Unknown` if it can't be read. For 5 s after a change of the configuration it is `Unknown`, because nothing says when the API servers have noticed.
-- **What was admitted without an answer is audited about a minute later.** The webhook sets `status.lastAdmittedUnjudged` in the rule, because only the leader audits. What is admitted while dot-policy is down is found by the next regular audit; the audit at its start finds it if all replicas were down.
+- **What was admitted without being judged is audited about a minute later,** and while it goes on, every five minutes. Everybody can cause it, with manifests that are too big for example, and an audit reads all that the rules cover. The limits per audit, per day and per namespace bound what it judges. The webhook sets `status.lastAdmittedUnjudged` in the rule, because only the leader audits. What is admitted while dot-policy is down is found by the next regular audit; the audit at its start finds it if all replicas were down.
 - **The manager watches the webhook configuration,** so that changes are undone at once and not after up to a minute. That added the verb `watch`, for this one object that the manager could already read. Without the permission it looks once a minute.
 - **The manager can't create the webhook configuration.** Deleting it is the way out of a locked cluster. dot-policy's namespace owns it, so it disappears with the namespace. The exception is Argo CD: it doesn't delete objects that have an owner together with their Application, so the configuration would stay behind and block. The manager recognizes Argo CD by what it uses to track objects and then sets no owner (`isInArgoCD` in `internal/webhook/reconciler.go`).
 - **The certificate signs itself,** for 90 days. The API server is told to trust a new one before any replica serves it. With cert-manager, the CA that it injects is kept.
@@ -260,9 +253,9 @@ Known limits:
 - The webhook doesn't authenticate its callers, as is usual. Whoever reaches the port can cause paid calls under any username. A network policy is the remedy, but the API server often has no address or label to select.
 - Several replicas have separate caches and limits.
 - `Enforced` can't tell whether the API server reaches dot-policy.
-- Whoever has the shares of 16 users, or of the service accounts of 8 namespaces, and manifests that the LLM needs too long for, can take all 64 slots at the judges. Others then get "try again", and nothing is admitted.
-- A burst of one user can use up the quota at a judge's provider. Everybody then gets "try again", see [When a judge can't answer](#when-a-judge-cant-answer). The remedy is a quota above the limits, and an alert. OpenAI also refuses traffic that grows too fast, which no quota prevents.
-- The schemas of CRDs in the cache take at most about 32 MiB, and manifests that wait don't hold one. What the API server sends is not in any memory budget: up to four whole CRDs are read at the same time, with all their versions. At most four manifests have a schema at the same time, or read it again because the cache has dropped it. Only built-in kinds never wait for that. Custom resources do, and so do kinds of aggregated API servers, because dot-policy has to ask to know that they have no CRD. With a slow API server, or with very big CRDs, a user who creates resources of more than 20 custom kinds delays the custom resources of others, and some get "try again". With CRDs of 1 MiB, others waited about 20 s in a measurement.
+- Whoever has the shares of 16 users, or of the service accounts of 8 namespaces, and manifests that the LLM needs too long for, can take all 64 slots at the judges. What others send isn't judged then.
+- A burst of one user can use up the quota at a judge's provider. Nothing that needs that judge is judged then, see [When something can't be judged](#when-something-cant-be-judged). The remedy is a quota above the limits, and an alert. OpenAI also refuses traffic that grows too fast, which no quota prevents.
+- The schemas of CRDs in the cache take at most about 32 MiB, and manifests that wait don't hold one. What the API server sends is not in any memory budget: up to four whole CRDs are read at the same time, with all their versions. At most four manifests have a schema at the same time, or read it again because the cache has dropped it. Only built-in kinds never wait for that. Custom resources do, and so do kinds of aggregated API servers, because dot-policy has to ask to know that they have no CRD. With a slow API server, or with very big CRDs, a user who creates resources of more than 20 custom kinds delays the custom resources of others, and some aren't judged. With CRDs of 1 MiB, others waited about 20 s in a measurement.
 - `pods/binding` can add labels and annotations to a Pod and isn't judged. Usually only schedulers may use it.
 - Cloud controller managers count as users.
 - Whoever may update the webhook configuration can read all writes in the cluster. With the chart, a ValidatingAdmissionPolicy keeps dot-policy's own configuration from being used for that.
@@ -365,7 +358,7 @@ Uninstalling the chart leaves the reports behind.
 - Values are redacted on a best-effort basis: known formats (private keys, AWS keys, JWTs, tokens with a known prefix), field names such as `password` or `token`, CRD fields with `format: password`, and paths users add. A `<redacted>` marker shows the judge that a value was there.
 - Secrets are replaced where they are. YAML and JSON in strings are parsed to find them, but never written back, so only the markers add to their size.
 - Only what looks like a secret is hidden, not what surrounds it. Otherwise a fake private-key header in a comment would hide content from the judges. Keys are therefore recognized by their content, line by line.
-- All work on a manifest counts against one budget. When it is used up, the manifest is the cause: it is refused like one that is too big, and nothing is sent.
+- All work on a manifest counts against one budget. When it is used up, the manifest isn't judged, like one that is too big, and nothing is sent.
 - API keys go over https only. Plain http with a key has to be allowed explicitly, for models inside the cluster. Without a key, http is accepted, and manifests are sent unencrypted. The manager warns about judges reached over http at startup.
 - Redaction can't find every secret. The documentation says so.
 
@@ -429,7 +422,7 @@ A simulation on 2026-12-26: 6 plain-English rules, 115 manifests valid against r
 | More rules mean more wrong blocks | API-group scoping; measure with tens of rules |
 | Rules written by other people | Audit mode on real clusters before enforcement |
 | Rules that need numbers, dates or other objects | Keep them in Kyverno or code; route "can't tell from the manifest" to the LLM instead of admitting |
-| Jev or the LLM unavailable | Admit by default, visibly; blocking is opt-in per rule. See [When a judge can't answer](#when-a-judge-cant-answer) |
+| Jev or the LLM unavailable | Admit by default, visibly; blocking is opt-in per rule. See [When something can't be judged](#when-something-cant-be-judged) |
 | Manifests contain secrets outside `Secret` objects | Rule scope limits what is sent, best-effort redaction, self-hosted models |
 | GitOps tools apply related objects in one sync | Rejections must read well in Argo CD and Flux sync status |
 | A malicious update or a push to `main` gets published | Two decisions for the user, see [the list at the top](#to-be-confirmed-by-the-user) |

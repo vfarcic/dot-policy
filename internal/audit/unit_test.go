@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -848,3 +849,39 @@ func TestManyExemptions(t *testing.T) {
 		t.Errorf("%d objects took %s", objects, took)
 	}
 }
+
+// TestFollowUps: everybody can cause that something is admitted without being judged, so it
+// must not cause audits all the time. But one always follows.
+func TestFollowUps(t *testing.T) {
+	var f followUps
+	begin := time.Now()
+	var audits []time.Duration
+	const lasts = time.Hour
+	last := time.Duration(0) // when the webhook last told about it
+	due := time.Duration(math.MaxInt64)
+	for at := time.Duration(0); at < 2*lasts; at += time.Second {
+		now := begin.Add(at)
+		if at >= due {
+			audits = append(audits, at)
+			if due = at + f.limit(24*time.Hour, now); due == at {
+				t.Fatal("the next audit is due at once")
+			}
+		}
+		if at < lasts && at%signalled == 0 {
+			last = at
+			due = min(due, at+f.ask(now, now)) // the queue keeps the first
+		}
+	}
+	if audits[0] != followUpTime || len(audits) > int(lasts/followUpPause)+2 {
+		t.Errorf("%d audits, the first after %s", len(audits), audits[0])
+	}
+	if end := audits[len(audits)-1]; end < last+signalled || end > last+followUpPause+followUpTime {
+		t.Errorf("the last audit is at %s, but something was admitted until %s", end, last+signalled)
+	}
+	if wait := f.ask(begin.Add(3*lasts), begin.Add(3*lasts+time.Hour)); wait != time.Hour {
+		t.Errorf("while the judges are down, an audit follows after %s", wait)
+	}
+}
+
+// signalled is how often the webhook tells about it, signalInterval in its package.
+const signalled = 30 * time.Second

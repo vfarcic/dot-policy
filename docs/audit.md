@@ -47,7 +47,7 @@ The manager judges the resources that already exist against every rule that cove
 | `unreadableKinds` | Kinds the rule covers that audit couldn't read, usually because of missing access, and kinds it names that are [never audited](#what-isnt-judged) |
 | `lastAuditStarted` | When an audit last started. If it is later than `lastAuditTime`, that audit is still running or was cut off |
 | `lastAuditTime` | When the last audit finished. The numbers are from then |
-| `lastAdmittedUnjudged` | When the webhook last admitted something because a judge didn't answer. An audit follows about a minute later |
+| `lastAdmittedUnjudged` | When the webhook last admitted something [without a judgment](admission.md#when-there-is-no-answer). An audit follows |
 | `conditions` | `Audited` is `True` if everything was judged, `Unknown` if the rule changed or an audit was cut off since (`Unfinished`), and otherwise `False`, with a message and a reason: `JudgesNotConfigured`, `AuditFailed`, `ReportsUnavailable`, `JudgeFailing`, `LimitReached`, `DailyLimitReached`, `KindsUnreadable`, `KindsNotAudited` or `NotJudged` |
 
 A manager that doesn't run can't update the status. To notice that, alert when `lastAuditTime` or the metric `dot_policy_audit_last_finished_timestamp_seconds` gets old.
@@ -111,7 +111,7 @@ The manager makes that key when it starts for the first time. It keeps it in the
 
 ## Limits
 
-An audit runs when the manager starts, a few seconds after a rule changes, about a minute after an exemption changes or something was admitted without an answer from the judges, when an exemption expires, and at every interval. Changed resources are noticed by the next audit, not at once.
+An audit runs when the manager starts, a few seconds after a rule changes, about a minute after an exemption changes or something was admitted without being judged, when an exemption expires, and at every interval. While things keep being admitted without a judgment, there is at most one audit every five minutes for them, because everybody can cause that. Changed resources are noticed by the next audit, not at once.
 
 | Flag | Default | |
 |---|---|---|

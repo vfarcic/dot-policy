@@ -63,9 +63,9 @@ const (
 type JudgeFailureAction string
 
 const (
-	// AdmitOnJudgeFailure admits the manifest, visibly. It is the default.
+	// AdmitOnJudgeFailure admits the manifest with a warning. It is the default.
 	AdmitOnJudgeFailure JudgeFailureAction = "Admit"
-	// BlockOnJudgeFailure rejects the manifest until it can be judged.
+	// BlockOnJudgeFailure rejects the manifest unless it is judged.
 	BlockOnJudgeFailure JudgeFailureAction = "Block"
 )
 
@@ -115,10 +115,11 @@ type RuleSpec struct {
 	// +kubebuilder:validation:Maximum=100
 	ThresholdPercent *int32 `json:"thresholdPercent,omitempty"`
 
-	// onJudgeFailure is what happens at admission when the decision model or the
-	// LLM can't answer, because it is down for example. Admit lets the manifest
-	// through with a warning. Block rejects it until it can be judged, also when
-	// dot-policy itself is down. It has no effect in Audit mode, which never blocks.
+	// onJudgeFailure is what happens at admission to a manifest that couldn't be
+	// judged, whatever the reason: a judge is down, or the manifest is too big, for
+	// example. Admit lets it through with a warning, so whoever wants to can get around
+	// the rule. Block rejects it, also when dot-policy itself is down. It has no effect
+	// in Audit mode, which never blocks.
 	//
 	// Block can't be combined with the API group "*", and it never keeps out what a
 	// cluster needs to recover: nodes, RBAC, CRDs, what Kubernetes' own controllers
@@ -295,8 +296,8 @@ type RuleStatus struct {
 	// +optional
 	LastAuditTime *metav1.Time `json:"lastAuditTime,omitempty"`
 
-	// lastAdmittedUnjudged is when a resource was last admitted without an answer from
-	// the judges. An audit follows soon.
+	// lastAdmittedUnjudged is when a resource was last admitted without being judged. An
+	// audit follows soon.
 	// +optional
 	LastAdmittedUnjudged *metav1.Time `json:"lastAdmittedUnjudged,omitempty"`
 

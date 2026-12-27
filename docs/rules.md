@@ -28,7 +28,7 @@ spec:
 | `severity` | `medium` | `low`, `medium` or `high`: how much a violation matters. Used only for reporting; it never affects admission |
 | `mode` | `Audit` | `Audit` reports violations without blocking. `Enforce` also rejects at admission |
 | `thresholdPercent` | the manager's `-threshold` (70) | 1 to 100: the score a manifest needs from the classifier to be admitted without asking the LLM. Higher values send more manifests to the LLM |
-| `onJudgeFailure` | `Admit` | What happens at admission when a judge can't answer: `Admit` lets the manifest through with a warning, `Block` rejects it, also when dot-policy is down. `Block` needs named API groups, not `*`. No effect in `Audit` mode. See [When there is no answer](admission.md#when-there-is-no-answer) |
+| `onJudgeFailure` | `Admit` | What happens at admission to a manifest that couldn't be judged, whatever the reason: `Admit` lets it through with a warning, `Block` rejects it, also when dot-policy is down. By default, somebody can therefore get around a rule on purpose. `Block` needs named API groups, not `*`. No effect in `Audit` mode. See [When there is no answer](admission.md#when-there-is-no-answer) |
 
 | Field in `spec.match` | Default | Values |
 |---|---|---|
@@ -41,7 +41,7 @@ A wildcard in `namespaces.exclude` lets anyone who can create a namespace with a
 
 `rule` can have up to 4000 characters, and each list in `match` up to 100 entries.
 
-**All rules that cover a manifest go to the classifier in one request, and together they can be too big for it.** The limit is about 12,000 tokens, estimated at one for three characters, so about nine rules of the maximum length on one kind reach it, or two in a script such as Chinese. Then the manifest isn't judged: admission [treats it as an outage](admission.md#when-there-is-no-answer), so by default it admits with a warning although `Enforced` is `True`, and audit counts the resources in `notJudged`. At admission only rules in `Enforce` mode count, in audits all.
+**All rules that cover a manifest go to the classifier in one request, and together they can be too big for it.** The limit is about 12,000 tokens, estimated at one for three characters, so about nine rules of the maximum length on one kind reach it, or two in a script such as Chinese. Then the manifest [isn't judged](admission.md#when-there-is-no-answer): by default, admission lets it through with a warning although `Enforced` is `True`, and audit counts the resources in `notJudged`. Shorten the rules, or let them cover less. At admission only rules in `Enforce` mode count, in audits all.
 
 ## What rules never cover
 

@@ -60,21 +60,12 @@ type world struct {
 	modelQuota, llmQuota int
 
 	mu     sync.Mutex
-	asked  []string
-	failed []failedCall
+	asked  []string                        // the manifests
+	failed []string                        // those for which a judge was down
 	recent map[judge.Component][]time.Time // the requests that count for the quota
 	// limited counts those that were refused because of it.
 	limited int
 }
-
-// failedCall is a judge that was down when it was asked.
-type failedCall struct {
-	judge.Component
-	manifest   string
-	start, end time.Time
-}
-
-func (f failedCall) isAbout(manifest string) bool { return strings.Contains(f.manifest, manifest+"\n") }
 
 func up() (down, hangs bool) { return false, false }
 
@@ -111,7 +102,6 @@ func (w *world) overQuota(component judge.Component) bool {
 
 // call takes the time that a judge needs, up to its limit.
 func (w *world) call(ctx context.Context, component judge.Component, manifest string, needs, limit time.Duration, state func() (bool, bool)) error {
-	started := time.Now()
 	down, hangs := state()
 	if down {
 		needs = 10 * time.Millisecond
@@ -138,7 +128,7 @@ func (w *world) call(ctx context.Context, component judge.Component, manifest st
 	defer w.mu.Unlock()
 	w.asked = append(w.asked, manifest)
 	if down {
-		w.failed = append(w.failed, failedCall{component, manifest, started, time.Now()})
+		w.failed = append(w.failed, manifest)
 	}
 	return err
 }
@@ -218,6 +208,16 @@ func (a *attempt) String() string {
 		a.manifest, a.username, a.after, a.timeout, a.cancel, a.answer.Allowed, a.end.Sub(a.start), a.answer.Result, a.answer.Warnings)
 }
 
+// isIn reports whether the manifest is one of those that the judges were sent.
+func (a *attempt) isIn(sent []string) bool {
+	return slices.ContainsFunc(sent, func(manifest string) bool { return strings.Contains(manifest, a.manifest+"\n") })
+}
+
+// unjudged reports whether it was admitted with a warning that has the text.
+func (a *attempt) unjudged(text string) bool {
+	return a.answer.Allowed && strings.Contains(strings.Join(a.answer.Warnings, "\n"), text)
+}
+
 // denied reports whether it was denied with one of the codes.
 func (a *attempt) denied(codes ...int32) bool {
 	return !a.answer.Allowed && slices.Contains(codes, a.answer.Result.Code)
@@ -238,7 +238,7 @@ func TestDroppedDuplicate(t *testing.T) {
 					attempts = append(attempts, &attempt{manifest: fmt.Sprint(violation, i)})
 				}
 				play(t, h, attempts)
-				if !first.denied(http.StatusGatewayTimeout) || !second.denied(http.StatusForbidden) ||
+				if !first.unjudged("canceled") || !second.denied(http.StatusForbidden) ||
 					!strings.Contains(second.answer.Result.Message, "violates 1 rule") {
 					t.Errorf("%s\n%s", first, second)
 				}
@@ -250,62 +250,72 @@ func TestDroppedDuplicate(t *testing.T) {
 	}
 }
 
-// TestSlowReviews: manifests that keep the LLM busy say nothing about others.
+// TestSlowReviews has a user whose manifests keep the LLM busy. That takes only their own
+// share of the judges.
 func TestSlowReviews(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld()
 		h := handlerFor(t, judge.Config{DecisionModel: w, LLM: w, MaxConcurrent: 64}, Limits{4, 10, 100}, rule("r", nil, ""))
-		junk, violations := make([]*attempt, 0, 12), make([]*attempt, 0, 3)
+		slow, others := make([]*attempt, 0, 12), make([]*attempt, 0, 3)
 		for i := range 12 {
-			junk = append(junk, &attempt{manifest: fmt.Sprint(thinking, i)})
+			slow = append(slow, &attempt{username: "mallory", manifest: fmt.Sprint(thinking, i)})
 		}
 		for i := range 3 {
-			violations = append(violations, &attempt{manifest: fmt.Sprint(violation, i), after: time.Second})
+			others = append(others, &attempt{manifest: fmt.Sprint(violation, i), after: time.Second})
 		}
-		play(t, h, slices.Concat(junk, violations))
-		for _, a := range violations {
-			if !a.denied(http.StatusTooManyRequests) {
+		play(t, h, slices.Concat(slow, others))
+		for _, a := range others {
+			if !a.denied(http.StatusForbidden) {
 				t.Error(a)
 			}
 		}
-		// Choice 5 in the PRD: the manifests themselves get in.
-		if n := len(slices.DeleteFunc(junk, func(a *attempt) bool { return !a.answer.Allowed })); n != 4 {
-			t.Errorf("%d manifests that the LLM takes too long for are admitted, want those that got a slot", n)
+		for _, a := range slow {
+			if !a.unjudged("without being judged") {
+				t.Error(a)
+			}
 		}
 	})
 }
 
-// TestQuota: an author who uses up the quota gets nothing in, and neither do others.
+// TestQuota has more to judge than a provider answers. What is over its limit is admitted
+// with a warning, or rejected by a rule that blocks.
 func TestQuota(t *testing.T) {
 	for name, set := range map[string]func(*world){
 		"decision model": func(w *world) { w.modelQuota = 5 },
 		"LLM":            func(w *world) { w.llmQuota = 5 },
 	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				w := newWorld()
-				set(w)
-				h := handlerFor(t, judge.Config{DecisionModel: w, LLM: w}, Limits{4, 100, 100}, rule("r", nil, ""))
-				attempts := make([]*attempt, 0, 60)
-				for i := range 60 {
-					attempts = append(attempts, &attempt{username: fmt.Sprint("user", i%3), manifest: fmt.Sprint(violation, i)})
-				}
-				play(t, h, attempts)
-				limited := 0
-				for _, a := range attempts {
-					if a.denied(http.StatusTooManyRequests) && strings.Contains(a.answer.Result.Message, "rate limit") &&
-						a.answer.Result.Details.RetryAfterSeconds >= retryLimited {
-						limited++
+		for _, blocks := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, blocks: %v", name, blocks), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					w := newWorld()
+					set(w)
+					r := rule("r", nil, "")
+					if blocks {
+						r = rule("r", blocking(), "")
 					}
-					if a.answer.Allowed {
-						t.Error(a)
+					h := handlerFor(t, judge.Config{DecisionModel: w, LLM: w}, Limits{4, 100, 100}, r)
+					attempts := make([]*attempt, 0, 60)
+					for i := range 60 {
+						attempts = append(attempts, &attempt{username: fmt.Sprint("user", i%3), manifest: fmt.Sprint(violation, i)})
 					}
-				}
-				if limited < 20 {
-					t.Errorf("%d were told about the limit", limited)
-				}
+					play(t, h, attempts)
+					limited := 0
+					for _, a := range attempts {
+						switch {
+						case a.denied(http.StatusForbidden):
+						case !blocks && a.unjudged("rate limit"), blocks && a.denied(http.StatusTooManyRequests) &&
+							strings.Contains(a.answer.Result.Message, "rate limit") && a.answer.Result.Details.RetryAfterSeconds >= retryLimited:
+							limited++
+						default:
+							t.Error(a)
+						}
+					}
+					if limited < 20 || limited == len(attempts) {
+						t.Errorf("%d were over the limit", limited)
+					}
+				})
 			})
-		})
+		}
 	}
 }
 
@@ -336,7 +346,7 @@ func (p *provider) RoundTrip(*http.Request) (*http.Response, error) {
 }
 
 // TestQuotaRecovers has a user who sends again at once, whatever the answer is. Their share has
-// to stop them, so that the others are served again although refused requests count too.
+// to stop them, so that those of others are judged again although refused requests count too.
 func TestQuotaRecovers(t *testing.T) {
 	t.Setenv(jev.KeyEnv, "test-key-value")
 	for name, retryAfter := range map[string]string{"the provider doesn't say when": "", "it says when": "1"} {
@@ -349,14 +359,14 @@ func TestQuotaRecovers(t *testing.T) {
 				h := handlerFor(t, judge.Config{DecisionModel: model, LLM: newWorld(), MaxConcurrent: 64}, Limits{4, 2, 500}, rule("r", nil, ""))
 				const lasts, recovered = 5 * time.Minute, 3 * time.Minute
 				begin := time.Now()
-				ask := func(username string, i int) bool {
-					return send(t, h, call{username: username, object: configMapJSON(fmt.Sprintf(`"note":"%s %d"`, username, i))}.request()).Allowed
+				isJudged := func(username string, i int) bool {
+					return len(send(t, h, call{username: username, object: configMapJSON(fmt.Sprintf(`"note":"%s %d"`, username, i))}.request()).Warnings) == 0
 				}
 				var wg sync.WaitGroup
 				for user := range 8 {
 					wg.Go(func() {
 						for i := user; time.Since(begin) < lasts; i += 8 {
-							ask("mallory", i)
+							isJudged("mallory", i)
 							time.Sleep(200 * time.Millisecond)
 						}
 					})
@@ -364,7 +374,7 @@ func TestQuotaRecovers(t *testing.T) {
 				before, after := 0, 0
 				for i := 0; time.Since(begin) < lasts; i++ {
 					at := time.Since(begin)
-					if !ask("jane", i) {
+					if !isJudged(userJane, i) {
 						if at < recovered {
 							before++
 						} else {
@@ -375,7 +385,7 @@ func TestQuotaRecovers(t *testing.T) {
 				}
 				wg.Wait()
 				if before == 0 || after > 0 {
-					t.Errorf("%d manifests of somebody else were rejected at first, and %d after %s", before, after, recovered)
+					t.Errorf("%d manifests of somebody else weren't judged at first, and %d after %s", before, after, recovered)
 				}
 			})
 		})
@@ -384,52 +394,50 @@ func TestQuotaRecovers(t *testing.T) {
 
 // TestFullEngine has more to judge than the judges can do, for many users.
 func TestFullEngine(t *testing.T) {
-	for name, down := range map[string]bool{"the judges work": false, "the judges are down": true} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				w := newWorld()
-				w.llmTime = 3 * time.Second
-				w.modelDown = func() (bool, bool) { return down, true }
-				h := handlerFor(t, judge.Config{DecisionModel: w, LLM: w, MaxConcurrent: 2}, Limits{4, 10, 100}, rule("r", nil, ""))
-				attempts := make([]*attempt, 0, 40)
-				for i := range 40 {
-					attempts = append(attempts, &attempt{username: fmt.Sprint("user", i), manifest: fmt.Sprint(violation, i)})
-				}
-				play(t, h, attempts)
-				waited := 0
-				for _, a := range attempts {
-					if a.denied(http.StatusTooManyRequests) {
-						waited++
-					}
-					if a.answer.Allowed != down {
-						t.Error(a)
-					}
-				}
-				if !down && waited < 10 {
-					t.Errorf("%d waited for too long", waited)
-				}
-			})
-		})
-	}
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld()
+		w.llmTime = 3 * time.Second
+		h := handlerFor(t, judge.Config{DecisionModel: w, LLM: w, MaxConcurrent: 2}, Limits{4, 10, 100}, rule("r", nil, ""))
+		attempts := make([]*attempt, 0, 40)
+		for i := range 40 {
+			attempts = append(attempts, &attempt{username: fmt.Sprint("user", i), manifest: fmt.Sprint(violation, i)})
+		}
+		play(t, h, attempts)
+		waited := 0
+		for _, a := range attempts {
+			if a.unjudged("in time") {
+				waited++
+			} else if !a.denied(http.StatusForbidden) {
+				t.Error(a)
+			}
+		}
+		if waited < 10 || waited > 30 {
+			t.Errorf("%d waited for too long", waited)
+		}
+	})
 }
 
-// TestGenerated sends random sequences of requests. Whatever their authors do, a violation
-// is admitted only if a judge was really down.
+// seen counts what the sequences of TestGenerated led to.
+type seen struct{ complied, rejected, unjudged, blocked, limited atomic.Int32 }
+
+// TestGenerated sends random sequences of requests. Whatever happens, by default only a
+// violation that the judges found is rejected, and what is admitted without being judged has a
+// warning with a reason that is true. A rule that blocks lets in only what complies.
 func TestGenerated(t *testing.T) {
-	var admitted, unjudged, waited, limited atomic.Int32
+	var all seen
 	for seed := *firstSeed; seed < *firstSeed+*seeds; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) { generated(t, seed, &admitted, &unjudged, &waited, &limited) })
+			synctest.Test(t, func(t *testing.T) { generated(t, seed, &all) })
 		})
 	}
-	t.Logf("%d violations were admitted during an outage, %d of them because of others, and %d other manifests; %d requests were over a quota",
-		unjudged.Load(), waited.Load(), admitted.Load(), limited.Load())
-	if *seeds >= 100 && min(admitted.Load(), unjudged.Load(), limited.Load(), 5*waited.Load()) < 100 {
+	t.Logf("%d complied, %d violations were rejected, %d were admitted without being judged and %d blocked; %d requests were over a quota",
+		all.complied.Load(), all.rejected.Load(), all.unjudged.Load(), all.blocked.Load(), all.limited.Load())
+	if *seeds >= 100 && min(all.complied.Load(), all.rejected.Load(), all.unjudged.Load(), all.blocked.Load(), all.limited.Load()) < 100 {
 		t.Error("the sequences test too little")
 	}
 }
 
-func generated(t *testing.T, seed uint64, admitted, unjudged, waited, limited *atomic.Int32) {
+func generated(t *testing.T, seed uint64, all *seen) {
 	random := rand.New(rand.NewPCG(seed, 0))
 	between := func(low, high time.Duration) time.Duration {
 		return low + time.Duration(random.Int64N(int64(high-low)))
@@ -454,7 +462,7 @@ func generated(t *testing.T, seed uint64, admitted, unjudged, waited, limited *a
 		w.modelQuota, w.llmQuota = quota.IntN(20), quota.IntN(10)
 	}
 
-	blocks := random.IntN(8) == 0
+	blocks := random.IntN(4) == 0
 	enforced := rule("r", nil, "")
 	if blocks {
 		enforced = rule("r", blocking(), "")
@@ -487,67 +495,64 @@ func generated(t *testing.T, seed uint64, admitted, unjudged, waited, limited *a
 		attempts = append(attempts, a)
 	}
 	play(t, h, attempts)
-	limited.Add(int32(w.limited))
+	all.limited.Add(int32(w.limited))
 
-	authors := map[string]string{}
+	byAuthor, begun := map[string]int{}, map[string]time.Time{}
 	for _, a := range attempts {
-		authors[a.manifest] = a.username
+		byAuthor[a.username]++
+		// Identical manifests share a judgment, and the time for it.
+		if first, ok := begun[a.manifest]; !ok || a.start.Before(first) {
+			begun[a.manifest] = a.start
+		}
 	}
 	for _, a := range attempts {
-		if strings.Contains(a.manifest, complying) {
-			if !a.answer.Allowed && !a.denied(http.StatusTooManyRequests, http.StatusGatewayTimeout, http.StatusServiceUnavailable) {
-				t.Errorf("it complies: %s", a)
+		warnings := strings.Join(a.answer.Warnings, "\n")
+		mayComply := strings.Contains(a.manifest, complying)
+		switch {
+		case a.denied(http.StatusForbidden) && strings.Contains(a.answer.Result.Message, "violates"):
+			all.rejected.Add(1)
+			if !strings.Contains(a.manifest, violation) {
+				t.Errorf("the judges didn't say so: %s", a)
 			}
-			if a.answer.Allowed {
-				admitted.Add(1)
+		case !a.answer.Allowed:
+			all.blocked.Add(1)
+			if !blocks || !strings.Contains(a.answer.Result.Message, "couldn't judge") {
+				t.Errorf("nothing says that it violates the rule: %s", a)
 			}
-			continue
-		}
-		if !a.answer.Allowed {
-			continue
-		}
-		unjudged.Add(1)
-		excused, byOthers := w.excuses(a, authors, slots, limits.Concurrency)
-		if byOthers {
-			waited.Add(1)
-		}
-		// Choice 5 in the PRD.
-		tooSlow := strings.Contains(a.manifest, thinking) && slices.ContainsFunc(w.asked, func(m string) bool { return strings.Contains(m, a.manifest+"\n") })
-		if blocks || !excused && !tooSlow {
-			t.Errorf("no judge was down: %s", a)
+		case warnings == "":
+			// The entry for blocking doesn't warn.
+			if !mayComply && (blocks || a.path != blockingPath) {
+				t.Errorf("nobody notices that it wasn't judged: %s", a)
+			}
+			all.complied.Add(1)
+		default:
+			all.unjudged.Add(1)
+			if blocks {
+				t.Errorf("the rule blocks: %s", a)
+			}
+			if reason := untrue(a, w, begun[a.manifest], byAuthor[a.username] > limits.Burst); reason != "" {
+				t.Errorf("the reason isn't true (%s): %s", reason, a)
+			}
 		}
 	}
 }
 
-// excuses reports whether judges that were down are a reason to admit a manifest without a
-// judgment, and whether only others were affected. authors has the author of each manifest.
-func (w *world) excuses(a *attempt, authors map[string]string, slots, slotsOfAuthor int) (excused, byOthers bool) {
-	// What fails for the manifest itself is a reason. For others only the decision model
-	// counts, and only if half of the time of the slots was lost to it meanwhile, those of
-	// the author or all of them.
-	var lost, lostByAuthor time.Duration
-	for _, f := range w.failed {
-		if f.start.After(a.end) || f.end.Before(a.start) {
-			continue
-		}
-		if f.isAbout(a.manifest) {
-			return true, false
-		}
-		if f.Component != judge.ComponentDecisionModel || f.end.After(a.end) {
-			continue
-		}
-		from := f.start
-		if from.Before(a.start) {
-			from = a.start
-		}
-		lost += f.end.Sub(from)
-		for manifest, author := range authors {
-			if author == a.username && f.isAbout(manifest) {
-				lostByAuthor += f.end.Sub(from)
-			}
+// untrue returns what a warning says if it can't be the reason. begun is when the first of
+// those with the same manifest was sent.
+func untrue(a *attempt, w *world, begun time.Time, overBurst bool) string {
+	warnings := strings.Join(a.answer.Warnings, "\n")
+	for text, isTrue := range map[string]bool{
+		"in time":               a.end.Sub(begun) >= maxWait || overBurst,
+		"timeout is too short":  a.timeout != "30s",
+		"canceled":              a.cancel > 0,
+		"rate limit":            w.limited > 0,
+		"no usable answer":      strings.Contains(a.manifest, confusing),
+		"the decision model di": a.isIn(w.failed),
+		"the LLM didn't answer": a.isIn(w.failed) || strings.Contains(a.manifest, thinking) && a.isIn(w.asked),
+	} {
+		if strings.Contains(warnings, text) && !isTrue {
+			return text
 		}
 	}
-	half := a.end.Sub(a.start) / 2
-	enough := half > 0 && (lost >= time.Duration(slots)*half || lostByAuthor >= time.Duration(slotsOfAuthor)*half)
-	return enough, enough
+	return ""
 }

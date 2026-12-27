@@ -636,7 +636,7 @@ func TestCovers(t *testing.T) {
 		}
 		for _, group := range groups {
 			for _, resource := range []string{podResource, namespaceResource, "nodes"} {
-				for _, namespace := range []string{"", "a", "kube-system", "team-1", "b.c", "bxc", ownNamespace} {
+				for _, namespace := range []string{"", "a", kubeSystem, "team-1", "b.c", "bxc", ownNamespace} {
 					request := map[string]any{"resource": map[string]any{"group": group, "resource": resource}}
 					inNamespace := namespace != "" && (resource != namespaceResource || group != "")
 					if namespace != "" {
@@ -704,7 +704,7 @@ func TestWebhooks(t *testing.T) {
 	if values := got[0].NamespaceSelector.MatchExpressions[0].Values; !slices.Equal(values, []string{"b", ownNamespace}) {
 		t.Errorf("excluded: %q", values)
 	}
-	if values := got[1].NamespaceSelector.MatchExpressions[0].Values; !slices.Contains(values, "kube-system") {
+	if values := got[1].NamespaceSelector.MatchExpressions[0].Values; !slices.Contains(values, kubeSystem) {
 		t.Errorf("excluded from blocking: %q", values)
 	}
 }

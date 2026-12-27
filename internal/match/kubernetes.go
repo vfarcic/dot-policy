@@ -244,8 +244,8 @@ func contentOf(r schema.GroupResource, o owner) schema.GroupResource {
 }
 
 // What a cluster needs to start nodes and to repair dot-policy. A rule with
-// onJudgeFailure: Block can reject violations here, but never blocks because there is
-// no answer: dot-policy or the network to the judges may depend on the request.
+// onJudgeFailure: Block can reject violations here, but never blocks because they
+// couldn't be judged: dot-policy or the network to the judges may depend on the request.
 var (
 	// RecoveryGroups are whole API groups.
 	RecoveryGroups = []string{

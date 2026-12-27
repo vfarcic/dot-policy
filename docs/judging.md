@@ -14,9 +14,9 @@ How often they are wrong is in the [README](../README.md#how-often-it-is-wrong).
 | `Passed` | The score reached the threshold |
 | `Overturned` | The score was too low, but the LLM found no violation |
 | `Violated` | The LLM confirmed the violation |
-| `CouldNotJudge` | A judge failed. The verdict says which one and why; refusals (`Refused`) and answers that reached the token limit (`CutOff`) have their own reasons, because the manifest may have caused them. Never treated as a pass |
+| `CouldNotJudge` | A judge failed. The verdict says which one and why; refusals (`Refused`) and answers that reached the token limit (`CutOff`) have their own reasons, because the manifest may have caused them. It never counts as a pass |
 | `ManifestTooBig` | The manifest is too big to judge: over 128 KiB as YAML by default, before or after redaction, more than a model accepts, or built so that finding the secrets in it takes far too much work |
-| `RulesTooBig` | The rules that cover the manifest are together [too big](rules.md#fields) for one request. The manifest isn't the cause, so admission treats it as an outage |
+| `RulesTooBig` | The rules that cover the manifest are together [too big](rules.md#fields) for one request |
 
 CRD authors are trusted: the LLM relies on the defaults that field descriptions document, so a false one ("always private") can get a violation overturned.
 

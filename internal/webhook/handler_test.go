@@ -53,6 +53,8 @@ import (
 const (
 	configMapResource = "configmaps"
 	exemptedNS        = "prod" // where call says that requests are
+	userJane          = "jane"
+	kubeSystem        = "kube-system"
 )
 
 // scorer is a decision model. As an LLM, it confirms everything.
@@ -135,7 +137,7 @@ func (c call) request() *http.Request {
 			*field = value
 		}
 	}
-	set(&c.username, "jane")
+	set(&c.username, userJane)
 	set(&c.operation, "CREATE")
 	set(&c.name, "x")
 	set(&c.old, "null")
@@ -179,11 +181,18 @@ func expectDenial(t *testing.T, what string, r *admissionv1.AdmissionResponse, c
 	}
 }
 
+func expectUnjudged(t *testing.T, what string, r *admissionv1.AdmissionResponse, text string) {
+	t.Helper()
+	if warnings := strings.Join(r.Warnings, "\n"); !r.Allowed || !strings.Contains(warnings, "without being judged") || !strings.Contains(warnings, text) {
+		t.Errorf("%s: %+v", what, r)
+	}
+}
+
 // TestRequests checks requests that the API server wouldn't send, and those that can't
-// be read. What a user can cause has to be a denial: the API server admits after an
-// error.
+// be read. The API server would admit after an error, without telling anybody.
 func TestRequests(t *testing.T) {
 	h := handlerWith(t, complyAfter(0), Limits{4, 10, 100}, rule("r", nil, ""))
+	blocks := handlerWith(t, complyAfter(0), Limits{4, 10, 100}, rule("r", blocking(), ""))
 	nested := func(depth int) string {
 		return configMapJSON(`"a":` + strings.Repeat(`[`, depth) + strings.Repeat(`]`, depth))
 	}
@@ -204,14 +213,17 @@ func TestRequests(t *testing.T) {
 		"endless envelope":  uid + `"x":"` + strings.Repeat("x", maxEnvelope) + `"}}`,
 		"nested user infos": uid + `"userInfo":` + strings.Repeat("[", 20_000) + `}}`,
 	} {
-		expectDenial(t, name, send(t, h, httptest.NewRequest(http.MethodPost, rulesPath, strings.NewReader(body))), http.StatusForbidden, "dot-policy rejected it")
+		// Not even the rules are known. The entry for blocking gets nothing that no rule blocks.
+		expectUnjudged(t, name, send(t, h, httptest.NewRequest(http.MethodPost, rulesPath, strings.NewReader(body))), "")
+		expectDenial(t, name, send(t, h, httptest.NewRequest(http.MethodPost, blockingPath, strings.NewReader(body))), http.StatusForbidden, "couldn't judge it")
 	}
 	for name, object := range map[string]string{
 		"as deep as the API server accepts": nested(9_900), "deeper": nested(20_000), "deep enough": nested(1_100),
 		"no object": `null`, "a list": `[]`, "broken": `{"a":}`,
 		"too big": configMapJSON(`"a":"` + strings.Repeat("x", maxBody) + `"`),
 	} {
-		expectDenial(t, name, send(t, h, call{object: object}.request()), http.StatusForbidden, "dot-policy rejected it")
+		expectUnjudged(t, name, send(t, h, call{object: object}.request()), `rule "r"`)
+		expectDenial(t, name, send(t, blocks, call{object: object}.request()), http.StatusForbidden, "couldn't judge it")
 	}
 	if r := send(t, h, call{object: nested(500)}.request()); !r.Allowed {
 		t.Errorf("a normal manifest: %+v", r)
@@ -221,26 +233,41 @@ func TestRequests(t *testing.T) {
 	}
 }
 
-// TestMistakes: a panic must not admit what may have caused it, and must not quote it.
+// TestMistakes: after a panic there is an answer too, and it doesn't quote the manifest.
 func TestMistakes(t *testing.T) {
-	h := handlerWith(t, func(context.Context, judge.ScoreRequest) (float64, error) { panic("hunter2") }, Limits{4, 10, 100}, rule("r", nil, ""))
-	expectDenial(t, "in a judge", send(t, h, call{}.request()), http.StatusForbidden, "couldn't be judged")
-	h = handlerWith(t, func(context.Context, judge.ScoreRequest) (float64, error) { return 0, errors.New("down") }, Limits{4, 10, 100}, rule("r", nil, ""))
+	panics := func(context.Context, judge.ScoreRequest) (float64, error) { panic("hunter2") }
+	expectUnjudged(t, "in a judge", send(t, handlerWith(t, panics, Limits{4, 10, 100}, rule("r", nil, "")), call{}.request()), "dot-policy failed")
+	expectDenial(t, "in a judge", send(t, handlerWith(t, panics, Limits{4, 10, 100}, rule("r", blocking(), "")), call{}.request()),
+		http.StatusInternalServerError, "dot-policy failed")
+
+	// Nobody can tell what is behind a mistake in the code that decides.
+	h := handlerWith(t, func(context.Context, judge.ScoreRequest) (float64, error) { return 0, errors.New("down") }, Limits{4, 10, 100}, rule("r", nil, ""))
 	h.unjudged = func([]*policyv1alpha1.Rule) { panic("hunter2") }
 	r := send(t, h, call{}.request())
-	expectDenial(t, "in the webhook", r, http.StatusInternalServerError, "mistake")
-	if strings.Contains(r.Result.Message, "hunter2") || len(h.joint.running) != 0 {
-		t.Errorf("message = %s, %d are running", r.Result.Message, len(h.joint.running))
+	expectUnjudged(t, "in the webhook", r, "dot-policy failed")
+	if strings.Contains(strings.Join(r.Warnings, ""), "hunter2") || len(h.joint.running) != 0 {
+		t.Errorf("warnings = %q, %d are running", r.Warnings, len(h.joint.running))
 	}
-	// Without the rules, dot-policy itself is what fails.
+	expectDenial(t, "in the webhook", send(t, h, call{path: blockingPath}.request()), http.StatusInternalServerError, "dot-policy failed")
+
 	h.reader = interceptor.NewClient(h.reader.(client.WithWatch), interceptor.Funcs{
 		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
 			return errors.New("no cache")
 		},
 	})
-	w := httptest.NewRecorder()
-	if h.ServeHTTP(w, call{}.request()); w.Code != http.StatusInternalServerError {
-		t.Errorf("without rules: %d", w.Code)
+	expectUnjudged(t, "without rules", send(t, h, call{}.request()), "dot-policy failed")
+	expectDenial(t, "without rules", send(t, h, call{path: blockingPath}.request()), http.StatusInternalServerError, "dot-policy failed")
+
+	// The rules are known, but not whether there is an exemption.
+	for name, r := range map[string]*policyv1alpha1.Rule{"by default": rule("r", nil, ""), "with Block": rule("r", blocking(), "")} {
+		h := handlerWith(t, complyAfter(0), Limits{4, 10, 100}, r)
+		h.exemptions.synced = func() bool { return false }
+		answer := send(t, h, call{timeout: "1s"}.request())
+		if !blocksOnFailure(r) {
+			expectUnjudged(t, name, answer, `rule "r"`)
+		} else {
+			expectDenial(t, name, answer, http.StatusInternalServerError, `Rule "r"`)
+		}
 	}
 }
 
@@ -265,19 +292,18 @@ func TestBigObjects(t *testing.T) {
 			t.Errorf("%s: %+v", name, r)
 		}
 	}
-	expectDenial(t, "something else changes", send(t, h, call{
+	expectUnjudged(t, "something else changes", send(t, h, call{
 		operation: update, old: deleted(`["a"]`, big), object: deleted(`[]`, big+`,"b":"c"`),
-	}.request()), http.StatusForbidden, "too big to judge")
+	}.request()), "too big to judge")
 }
 
-// TestShortTimeout: whoever chooses a short timeout must not get anything admitted, and
-// finds the answer when they try again.
+// TestShortTimeout: whoever is told to try again with a longer timeout finds the answer.
 func TestShortTimeout(t *testing.T) {
 	var asked atomic.Int32
 	h := handlerWith(t, func(ctx context.Context, r judge.ScoreRequest) (float64, error) {
 		asked.Add(1)
 		return complyAfter(1500*time.Millisecond)(ctx, r)
-	}, Limits{4, 10, 100}, rule("r", nil, ""))
+	}, Limits{4, 10, 100}, rule("r", blocking(), ""))
 	r := send(t, h, call{timeout: "1s"}.request())
 	expectDenial(t, "short timeout", r, http.StatusGatewayTimeout, "longer timeout")
 	if r.Allowed || r.Result.Details.RetryAfterSeconds != retryShort {
@@ -292,7 +318,7 @@ func TestShortTimeout(t *testing.T) {
 }
 
 // many sends requests with different manifests at the same time and counts the answers.
-func many(t *testing.T, h *admissionHandler, username string, requests int) (admitted, unjudged, tooMany int) {
+func many(t *testing.T, h *admissionHandler, username string, requests int) (judged, unjudged int) {
 	t.Helper()
 	answers := make([]*admissionv1.AdmissionResponse, requests)
 	var wg sync.WaitGroup
@@ -304,64 +330,49 @@ func many(t *testing.T, h *admissionHandler, username string, requests int) (adm
 	wg.Wait()
 	for _, r := range answers {
 		switch {
-		case r.Allowed && len(r.Warnings) > 0:
-			unjudged++
-		case r.Allowed:
-			admitted++
-		case r.Result.Code == http.StatusTooManyRequests && r.Result.Details.RetryAfterSeconds > 0:
-			tooMany++
-		default:
+		case !r.Allowed:
 			t.Errorf("%+v", r)
+		case len(r.Warnings) > 0:
+			unjudged++
+		default:
+			judged++
 		}
 	}
-	return admitted, unjudged, tooMany
+	return judged, unjudged
 }
 
-// TestHangingJudges has judges that take all their time and don't answer. That is an
-// outage, for every request of a user who sends several.
+// TestHangingJudges has judges that take all their time and don't answer. Everybody gets an
+// answer in time.
 func TestHangingJudges(t *testing.T) {
 	h := handlerWith(t, hang(300*time.Millisecond), Limits{4, 1000, 1000}, rule("r", nil, ""))
-	h.maxWait, h.patience = 800*time.Millisecond, 400*time.Millisecond
-	admitted, unjudged, tooMany := many(t, h, "jane", 40)
-	if unjudged != 40 {
-		t.Errorf("%d admitted, %d unjudged, %d too many", admitted, unjudged, tooMany)
+	h.maxWait = 800 * time.Millisecond
+	started := time.Now()
+	if judged, unjudged := many(t, h, userJane, 40); unjudged != 40 {
+		t.Errorf("%d judged, %d not", judged, unjudged)
+	}
+	if took := time.Since(started); took > 3*time.Second {
+		t.Errorf("it took %s", took)
 	}
 }
 
-// TestFlood has judges that answer. Whoever sends more than their share gets nothing
-// admitted by it, and others don't notice.
+// TestFlood: whoever sends more than their share takes nothing away from others, whose
+// manifests are all judged.
 func TestFlood(t *testing.T) {
 	h := handlerWith(t, complyAfter(200*time.Millisecond), Limits{4, 1000, 1000}, rule("r", nil, ""))
-	h.maxWait, h.patience = 700*time.Millisecond, 350*time.Millisecond
+	h.maxWait = 700 * time.Millisecond
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		admitted, unjudged, tooMany := many(t, h, "jane", 60)
-		if unjudged != 0 || admitted < 8 || tooMany < 20 {
-			t.Errorf("jane: %d admitted, %d unjudged, %d too many", admitted, unjudged, tooMany)
+		if judged, unjudged := many(t, h, userJane, 60); judged < 8 || unjudged < 20 {
+			t.Errorf("jane: %d judged, %d not", judged, unjudged)
 		}
 	})
 	wg.Go(func() {
 		time.Sleep(50 * time.Millisecond)
-		if admitted, _, _ := many(t, h, "joe", 4); admitted != 4 {
-			t.Errorf("joe: %d admitted", admitted)
+		if judged, _ := many(t, h, "joe", 4); judged != 4 {
+			t.Errorf("joe: %d judged", judged)
 		}
 	})
 	wg.Wait()
-}
-
-// TestOneOutageIsNotMany: a few manifests without an answer don't let a flood through.
-func TestOneOutageIsNotMany(t *testing.T) {
-	var calls atomic.Int32
-	h := handlerWith(t, func(ctx context.Context, r judge.ScoreRequest) (float64, error) {
-		if calls.Add(1)%8 == 0 {
-			return hang(200*time.Millisecond)(ctx, r)
-		}
-		return complyAfter(200*time.Millisecond)(ctx, r)
-	}, Limits{4, 1000, 1000}, rule("r", nil, ""))
-	h.maxWait, h.patience = 700*time.Millisecond, 350*time.Millisecond
-	if admitted, unjudged, tooMany := many(t, h, "jane", 60); tooMany < 20 || unjudged > 5 {
-		t.Errorf("%d admitted, %d unjudged, %d too many", admitted, unjudged, tooMany)
-	}
 }
 
 // TestOutagesAreFree: what the judges didn't answer doesn't use up a share.
@@ -374,13 +385,13 @@ func TestOutagesAreFree(t *testing.T) {
 		return 1, nil
 	}, Limits{1, 0.001, 2}, rule("r", nil, ""))
 	for range 3 {
-		if admitted, unjudged, tooMany := many(t, h, "jane", 2); unjudged != 2 {
-			t.Errorf("%d admitted, %d unjudged, %d too many", admitted, unjudged, tooMany)
+		if judged, unjudged := many(t, h, userJane, 2); unjudged != 2 {
+			t.Errorf("%d judged, %d not", judged, unjudged)
 		}
 	}
 	down = false
-	if admitted, _, tooMany := many(t, h, "jane", 3); admitted != 2 || tooMany != 1 {
-		t.Errorf("%d admitted, %d too many", admitted, tooMany)
+	if judged, unjudged := many(t, h, userJane, 3); judged != 2 || unjudged != 1 {
+		t.Errorf("%d judged, %d not", judged, unjudged)
 	}
 }
 
@@ -414,7 +425,7 @@ func TestManyFinalizers(t *testing.T) {
 	}
 	r := call{operation: string(updateOperation), old: object(0), object: object(180_000)}.request()
 	started := time.Now()
-	expectDenial(t, "repeated", send(t, h, r), http.StatusForbidden, "too big to judge")
+	expectUnjudged(t, "repeated", send(t, h, r), "too big to judge")
 	if took := time.Since(started); took > 2*time.Second { // it was four
 		t.Errorf("it takes %s", took)
 	}
@@ -506,8 +517,8 @@ func TestPool(t *testing.T) {
 		t.Fatalf("%s has to wait for %d", user, bytes)
 		return nil
 	}
-	jane := tryFor("jane", 1000) // all of a share
-	if p.acquire(ended, "jane", 1) != nil || p.waiting.Len() != 0 {
+	jane := tryFor(userJane, 1000) // all of a share
+	if p.acquire(ended, userJane, 1) != nil || p.waiting.Len() != 0 {
 		t.Fatal("jane has more than a share")
 	}
 	joe := tryFor("joe", 40)
@@ -667,7 +678,7 @@ func TestShares(t *testing.T) {
 		t.Error("service accounts of a namespace have several shares")
 	}
 	const controller = "system:serviceaccount:kube-system:replicaset-controller"
-	if name(controller, "p") == name(controller, "q") || name("jane", "p") == name("joe", "p") {
+	if name(controller, "p") == name(controller, "q") || name(userJane, "p") == name("joe", "p") {
 		t.Error("shares are mixed up")
 	}
 
@@ -677,7 +688,7 @@ func TestShares(t *testing.T) {
 	if s := l.join(request); cap(s.slots) != 2 {
 		t.Errorf("service accounts have %d slots", cap(s.slots))
 	}
-	request.UserInfo.Username = "jane"
+	request.UserInfo.Username = userJane
 	jane := l.join(request)
 	request.UserInfo.Username = "joe"
 	joe := l.join(request)

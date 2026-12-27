@@ -121,8 +121,6 @@ type Engine struct {
 	preparing chan struct{}
 	// withSchema limits how many of them have a schema, which can take megabytes, or read it.
 	withSchema chan struct{}
-	// outages is about the slots of MaxConcurrent.
-	outages *Outages
 	// hashKey makes cache keys useless for guessing what a manifest contained.
 	hashKey []byte
 }
@@ -152,7 +150,6 @@ func New(config Config) (*Engine, error) {
 		cache:      newCache(max(config.CacheSize, 0), config.CacheBytes, config.MaxConcurrent),
 		preparing:  make(chan struct{}, runtime.GOMAXPROCS(0)),
 		withSchema: make(chan struct{}, maxWithSchema),
-		outages:    NewOutages(config.MaxConcurrent),
 		hashKey:    make([]byte, sha256.Size),
 	}
 	for _, path := range config.RedactPaths {
@@ -182,10 +179,6 @@ func (e *Engine) Timeout() time.Duration { return e.config.Timeout }
 
 // MaxManifestBytes returns the limit for a manifest.
 func (e *Engine) MaxManifestBytes() int { return e.config.MaxManifestBytes }
-
-// DownSince reports whether manifests had to wait since then because the judges are down,
-// and not because there are many of them.
-func (e *Engine) DownSince(since time.Time) bool { return e.outages.Since(since) }
 
 // Unencrypted lists the judges that manifests are sent to over plain http. The
 // caller should warn about them at startup.
@@ -588,9 +581,7 @@ func (e *Engine) ask(ctx context.Context, j judgment) (verdicts []Verdict) {
 		return e.tooBig(j, ManifestTooBig, ComponentDecisionModel, "the manifest is too big for the decision model")
 	}
 	if err != nil {
-		failure := judgeFailure(ctx, ComponentDecisionModel, err, j, started)
-		e.outages.Add(started, failure)
-		return e.failAll(j, failure)
+		return e.failAll(j, judgeFailure(ctx, ComponentDecisionModel, err, j))
 	}
 
 	verdicts = make([]Verdict, len(j.rules))
@@ -613,7 +604,6 @@ func (e *Engine) ask(ctx context.Context, j judgment) (verdicts []Verdict) {
 // review asks the LLM about the rules with a low score and completes their
 // verdicts, which are the ones without an outcome.
 func (e *Engine) review(ctx context.Context, j judgment, low []RuleText, verdicts []Verdict) {
-	first := time.Now()
 	ask := func(fields string) (ReviewResponse, error) {
 		started := time.Now()
 		response, err := e.config.LLM.Review(ctx, ReviewRequest{Manifest: j.manifest, Fields: fields, Rules: low})
@@ -640,7 +630,7 @@ func (e *Engine) review(ctx context.Context, j judgment, low []RuleText, verdict
 			v.tooBig(ManifestTooBig, Failure{Component: ComponentLLM, Reason: ReasonManifestTooBig, Message: "the manifest is too big for the LLM"})
 			e.failed(j, *v)
 		case err != nil:
-			v.fail(judgeFailure(ctx, ComponentLLM, err, j, first))
+			v.fail(judgeFailure(ctx, ComponentLLM, err, j))
 			e.failed(j, *v)
 		default:
 			review := reviews[rule.ID]
@@ -712,11 +702,11 @@ func plain(text string) string {
 	return string(runes)
 }
 
-// judgeFailure is for a judge that was asked at started. If the time for the judgment ends
-// and nobody else used up any of it, the judge had all the time it is ever given.
-func judgeFailure(ctx context.Context, component Component, err error, j judgment, started time.Time) Failure {
+// judgeFailure is for a judge that was asked. If the time for the judgment ends and nobody
+// else used up any of it, the judge had all the time it is ever given.
+func judgeFailure(ctx context.Context, component Component, err error, j judgment) Failure {
 	failure := failureFrom(ctx, component, err, j.secrets)
-	failure.Interrupted, failure.Took = failure.Interrupted && j.late, time.Since(started)
+	failure.Interrupted = failure.Interrupted && j.late
 	return failure
 }
 

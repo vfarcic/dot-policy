@@ -139,7 +139,6 @@ const (
 	// answer because the account has no credit.
 	ReasonUnavailable Reason = "Unavailable"
 	// ReasonRateLimited means the quota at the judge's provider is used up for the moment.
-	// Whoever sends many manifests can cause it, so it is no outage.
 	ReasonRateLimited Reason = "RateLimited"
 	// ReasonRejected means the judge didn't accept the request, because of a
 	// wrong API key or model name for example.
@@ -171,8 +170,6 @@ type Failure struct {
 	// as a whole ended after other manifests had used up some of it. Without it, a judge
 	// that timed out had as much time as it is ever given.
 	Interrupted bool
-	// Took is how long a judge was asked, 0 if none was.
-	Took time.Duration
 }
 
 // Error is what a judge returns when it can't answer. Its message is logged, so it

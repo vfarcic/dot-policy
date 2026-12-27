@@ -46,7 +46,7 @@ type submission struct {
 	name      string // empty if it is generated
 	share     *share
 	started   time.Time
-	// shortTimeout is one of the circumstances.
+	// shortTimeout says that the client left less time than the judges may need.
 	shortTimeout bool
 	// readLimit and readDone are called before and after the objects are read.
 	readLimit, readDone func()
@@ -104,22 +104,12 @@ func (s *submission) run(ctx context.Context) (decision, error) {
 // await waits for the judgment, for as long as this request can. Others may wait for the
 // same one, with other timeouts, so each decides for itself.
 func (s *submission) await(ctx, waiting context.Context, j *judgment) decision {
-	patience := time.NewTimer(time.Until(s.started.Add(s.patience)))
-	defer patience.Stop()
-	for begun := false; !begun; {
-		select {
-		case <-j.begun:
-			begun = true
-		case <-j.done:
-			return s.answer(ctx, j)
-		case <-waiting.Done():
-			return s.gaveUp(ctx)
-		case <-patience.C:
-			if s.judgesAreDown() {
-				return s.gaveUp(ctx)
-			}
-			patience.Reset(s.patience / 10)
-		}
+	select {
+	case <-j.begun:
+	case <-j.done:
+		return s.answer(ctx, j)
+	case <-waiting.Done():
+		return s.gaveUp(ctx)
 	}
 	select {
 	case <-j.done:
@@ -130,13 +120,10 @@ func (s *submission) await(ctx, waiting context.Context, j *judgment) decision {
 }
 
 func (s *submission) answer(ctx context.Context, j *judgment) decision {
-	switch {
-	case j.err != nil:
-		return unreadable(j.err)
-	case j.overShare:
+	if j.overShare {
 		return s.gaveUp(ctx)
 	}
-	return s.decide(j.result, s.circumstances())
+	return s.decide(j.result)
 }
 
 // read reads the objects. With errStop, there is nothing to judge. Otherwise it returns
@@ -155,7 +142,7 @@ func (s *submission) read(ctx context.Context) (*judge.Object, [sha256.Size]byte
 		if ctx.Err() != nil {
 			return stop(s.gaveUp(ctx))
 		}
-		return stop(unreadable(err))
+		return stop(s.without(unreadable(err)))
 	}
 	if s.name == "" {
 		s.name = object.Name
@@ -172,7 +159,7 @@ func (s *submission) read(ctx context.Context) (*judge.Object, [sha256.Size]byte
 		return stop(admit(metrics.AdmissionKubernetes))
 	}
 	if s.request.Name == "" {
-		if s.rules, err = s.notExempted(ctx, s.resource, s.name, s.rules); err != nil {
+		if err := s.dropExempted(ctx); err != nil {
 			return nil, none, decision{}, err
 		}
 		if len(s.rules) == 0 {
@@ -181,14 +168,11 @@ func (s *submission) read(ctx context.Context) (*judge.Object, [sha256.Size]byte
 	}
 	switch {
 	case object.TooDeep:
-		return stop(tooDeep())
+		return stop(s.without(tooDeep))
 	case object.TooBig:
-		return stop(tooBig(fmt.Sprintf("the manifest is too big to judge: the limit is %d bytes", limit)))
+		return stop(s.without(tooBig(fmt.Sprintf("the manifest is too big to judge: the limit is %d bytes", limit))))
 	case s.engine == nil:
-		d := s.decide(s.failed(judge.Failure{
-			Component: judge.ComponentEngine, Reason: judge.ReasonUnavailable, Message: "there are no judges: " + s.noEngine,
-		}), s.circumstances())
-		return stop(d)
+		return stop(s.without(noJudges))
 	}
 
 	r := s.request
@@ -223,9 +207,9 @@ func (s *submission) judge(j *judgment, object *judge.Object, release func()) {
 		input.Rules = append(input.Rules, judge.RuleFrom(rule))
 	}
 	prepared, err := s.engine.Prepare(j.ctx, input)
-	if err != nil { // what the API server accepted can't be judged, whatever it is
+	if err != nil { // the API server shouldn't have accepted it
 		s.log.Error(err, "Could not prepare a manifest")
-		j.err = err
+		j.result = s.failed()
 		return
 	}
 	// While the judges work, only what they are sent stays in memory.
@@ -236,7 +220,6 @@ func (s *submission) judge(j *judgment, object *judge.Object, release func()) {
 		return // nobody waits
 	}
 	defer s.share.release()
-	start := time.Now()
 	// Known answers cost nothing.
 	paid := !prepared.Free()
 	if paid && !s.share.bucket.take(j.ctx, func() time.Time { return s.joint.until(j) }) {
@@ -246,13 +229,7 @@ func (s *submission) judge(j *judgment, object *judge.Object, release func()) {
 	judged := false
 	if s.joint.begin(j) {
 		j.result = s.ask(context.WithoutCancel(j.ctx), prepared)
-		judged = !slices.ContainsFunc(j.result.Verdicts, isUnanswered)
-		for _, v := range j.result.Verdicts {
-			if v.Failure.ProvesOutage() { // the same for all rules
-				s.share.outages.Add(start, v.Failure)
-				break
-			}
-		}
+		judged = !slices.ContainsFunc(j.result.Verdicts, isFree)
 	}
 	if paid && !judged {
 		s.share.bucket.giveBack()
@@ -276,38 +253,29 @@ func (s *submission) ask(ctx context.Context, prepared *judge.Prepared) (result 
 func (s *submission) panicked(p any) judge.Result {
 	// The value could quote the manifest.
 	s.log.Error(fmt.Errorf("panic (%T)\n%s", p, debug.Stack()), "Could not judge a manifest because of a mistake in dot-policy")
-	return s.failed(judge.Failure{Component: judge.ComponentEngine, Reason: judge.ReasonInternal, Message: "dot-policy failed"})
+	return s.failed()
+}
+
+// failed is the result if dot-policy failed.
+func (s *submission) failed() judge.Result {
+	var result judge.Result
+	for _, rule := range s.rules {
+		result.Verdicts = append(result.Verdicts, judge.Verdict{Rule: rule.Name, Outcome: judge.CouldNotJudge,
+			Failure: judge.Failure{Component: judge.ComponentEngine, Reason: judge.ReasonInternal, Message: "dot-policy failed"}})
+	}
+	return result
 }
 
 // gaveUp answers a request that can't wait any longer for memory, its author's share or
 // the judges, or that nobody waits for.
 func (s *submission) gaveUp(ctx context.Context) decision {
-	failure := judge.Failure{
-		Component: judge.ComponentEngine, Reason: judge.ReasonTimeout, Interrupted: true, Message: "the judges didn't answer in time",
+	switch {
+	case errors.Is(ctx.Err(), context.Canceled):
+		return s.without(canceled)
+	case s.shortTimeout:
+		return s.without(tooShort)
 	}
-	if errors.Is(ctx.Err(), context.Canceled) {
-		failure.Reason = judge.ReasonCanceled
-	}
-	return s.decide(s.failed(failure), s.circumstances())
-}
-
-func (s *submission) circumstances() circumstances {
-	return circumstances{shortTimeout: s.shortTimeout, judgesAreDown: s.judgesAreDown()}
-}
-
-// judgesAreDown reports whether the request had to wait because the judges don't answer:
-// at least half of the time of its share's slots, or of all slots, was lost to that. If
-// not, there is a lot to judge.
-func (s *submission) judgesAreDown() bool {
-	return s.share.outages.Since(s.started) || s.engine != nil && s.engine.DownSince(s.started)
-}
-
-func (s *submission) failed(failure judge.Failure) judge.Result {
-	var result judge.Result
-	for _, rule := range s.rules {
-		result.Verdicts = append(result.Verdicts, judge.Verdict{Rule: rule.Name, Outcome: judge.CouldNotJudge, Failure: failure})
-	}
-	return result
+	return s.without(tooMany)
 }
 
 // notForOwners returns the rules that apply to what a Kubernetes controller creates:
@@ -336,70 +304,82 @@ func (s *submission) notForOwners(object *judge.Object) []*policyv1alpha1.Rule {
 	return rules
 }
 
-// finding is a rule that keeps a manifest out, or would.
+// finding is a rule that a manifest violates, or that it wasn't judged by.
 type finding struct {
 	rule    *policyv1alpha1.Rule
 	verdict judge.Verdict
+	cause
 }
 
 // decide turns verdicts, which are in the order of the rules, into an answer.
-func (s *submission) decide(result judge.Result, c circumstances) decision {
-	var d decision
+func (s *submission) decide(result judge.Result) decision {
 	if len(result.Verdicts) != len(s.rules) { // no verdict must never look like no violation
-		return internalError()
+		return s.without(mistake)
 	}
-	byKind := map[verdictKind][]finding{}
+	var violated, missing []finding
 	for i, v := range result.Verdicts {
-		kind := kindOf(v, c)
-		byKind[kind] = append(byKind[kind], finding{s.rules[i], v})
-	}
-	var blocked, unjudged []finding
-	mayBlock := !match.IsKubernetes(s.request.UserInfo.Username) && !match.NeededToRecover(s.resource, s.ownNamespace)
-	for _, f := range byKind[outage] {
-		if blocksOnFailure(f.rule) && mayBlock {
-			blocked = append(blocked, f)
-		} else {
-			unjudged = append(unjudged, f)
+		switch f := (finding{rule: s.rules[i], verdict: v}); kindOf(v.Outcome) {
+		case complies:
+		case violates:
+			violated = append(violated, f)
+		default:
+			f.cause = causeOf(v, s.shortTimeout)
+			missing = append(missing, f)
 		}
 	}
-	violated, unreviewable := byKind[violates], byKind[authorsFault]
+	return s.conclude(violated, missing, result.Redacted)
+}
+
+// without answers a request that couldn't be judged by any of its rules.
+func (s *submission) without(c cause) decision {
+	missing := make([]finding, len(s.rules))
+	for i, rule := range s.rules {
+		missing[i] = finding{rule: rule, cause: c}
+	}
+	return s.conclude(nil, missing, nil)
+}
+
+// conclude rejects a manifest that violates a rule, or that a rule doesn't let in without
+// being judged.
+func (s *submission) conclude(violated, missing []finding, redacted []string) decision {
+	var blocked, admitted []finding
+	mayBlock := !match.IsKubernetes(s.request.UserInfo.Username) && !match.NeededToRecover(s.resource, s.ownNamespace)
+	for _, f := range missing {
+		if mayBlock && blocksOnFailure(f.rule) {
+			blocked = append(blocked, f)
+		} else {
+			admitted = append(admitted, f)
+		}
+	}
+	var d decision
+	advice := ""
 	switch {
 	case len(violated) > 0:
 		d = decision{reason: metrics.AdmissionViolated, code: http.StatusForbidden}
-	case len(byKind[tooBigToJudge]) > 0:
-		return tooBig(byKind[tooBigToJudge][0].verdict.Failure.Message)
-	case len(unreviewable) > 0:
-		d = decision{reason: metrics.AdmissionUnreviewable, code: http.StatusForbidden}
-	case len(byKind[tooLittleTime]) > 0:
-		return tooShort()
-	case len(byKind[abandoned]) > 0:
-		return canceled()
-	case len(byKind[busy]) > 0:
-		return tooMany()
-	case len(byKind[limited]) > 0:
-		return rateLimited()
 	case len(blocked) > 0:
-		d = decision{reason: metrics.AdmissionBlocked, code: http.StatusServiceUnavailable, retryAfter: retryBlocked}
-	case len(unjudged) > 0:
-		return s.unanswered(unjudged)
+		reason := blockedReason(blocked)
+		d, advice = rejections[reason].reject(reason), rejections[reason].advice
+	case len(admitted) > 0:
+		return s.unanswered(admitted)
 	default:
 		return admit(metrics.AdmissionComplies)
 	}
-	d.rules = append(append(namesOf(violated), namesOf(unreviewable)...), namesOf(blocked)...)
-	d.message = s.denial(violated, unreviewable, blocked, result.Redacted)
+	d.rules = append(namesOf(violated), namesOf(blocked)...)
+	d.message = s.denial(violated, blocked, redacted, advice)
 	return d
 }
 
 // unanswered admits a manifest without a verdict, visibly.
-func (s *submission) unanswered(unjudged []finding) decision {
-	d := admit(metrics.AdmissionUnjudged)
-	rules := make([]*policyv1alpha1.Rule, len(unjudged))
-	for i, f := range unjudged {
-		if rules[i] = f.rule; isFlagged(f) {
+func (s *submission) unanswered(admitted []finding) decision {
+	d := admit(admitted[0].reason)
+	d.unjudged = true
+	rules := make([]*policyv1alpha1.Rule, len(admitted))
+	for i, f := range admitted {
+		if rules[i] = f.rule; isFlagged(f) && d.reason == metrics.AdmissionUnjudged {
 			d.reason = metrics.AdmissionFlagged
 		}
 	}
-	d.rules, d.warnings = names(rules), unjudgedWarnings(unjudged)
+	d.rules, d.warnings = names(rules), unjudgedWarnings(admitted)
 	if s.engine != nil && !isDryRun(s.request) {
 		s.unjudged(rules)
 	}
@@ -441,8 +421,6 @@ type judgment struct {
 	// for any more. The fields below are set before that.
 	begun, done chan struct{}
 	result      judge.Result
-	// err says that the manifest couldn't be prepared.
-	err error
 	// overShare says that the author has used up their share.
 	overShare bool
 

@@ -63,10 +63,13 @@ import (
 const (
 	// settleTime lets several changes of rules cause one audit.
 	settleTime = 5 * time.Second
-	// followUpTime is when an audit follows after something was admitted without an
-	// answer from the judges, or after an exemption changed. Many of those cause one
-	// audit, and people without access to rules can't cause more than one a minute.
+	// followUpTime is when an audit follows after something was admitted without being
+	// judged, or after an exemption changed. Many of those cause one audit, and whoever may
+	// write exemptions can't cause more than one a minute.
 	followUpTime = time.Minute
+	// followUpPause is the time between audits because of what was admitted without being
+	// judged, which everybody can cause.
+	followUpPause = 5 * time.Minute
 	// The pause after an audit that failed as a whole.
 	minRetry = 10 * time.Second
 	maxRetry = 15 * time.Minute
@@ -76,11 +79,16 @@ const (
 // they are judged together.
 var everythingRequest = reconcile.Request{Name: "audit"}
 
-// followUp returns the time until the next audit after something was admitted unjudged
-// or an exemption changed. While the
+// followUp returns the time until the next audit after an exemption changed. While the
 // judges keep failing, there is no point in asking them again before the pause ends.
 func (a *Auditor) followUp() time.Duration {
 	return max(followUpTime, a.breaker.remaining(a.now())+time.Second)
+}
+
+// followUpUnjudged is followUp for something that was admitted without being judged.
+func (a *Auditor) followUpUnjudged() time.Duration {
+	now := a.now()
+	return a.followUps.ask(now, now.Add(a.followUp()))
 }
 
 func admittedUnjudged(before, after client.Object) bool {
@@ -104,7 +112,7 @@ func (a *Auditor) SetupWithManager(mgr ctrl.Manager) error {
 				if e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
 					soon(q)
 				} else if admittedUnjudged(e.ObjectOld, e.ObjectNew) {
-					later(q)
+					q.AddAfter(everythingRequest, a.followUpUnjudged())
 				}
 			},
 			DeleteFunc: func(_ context.Context, _ event.DeleteEvent, q queue) { soon(q) },
@@ -129,6 +137,6 @@ func (a *Auditor) SetupWithManager(mgr ctrl.Manager) error {
 		}).
 		Complete(reconcile.Func(func(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
 			next, err := a.Run(ctx)
-			return reconcile.Result{RequeueAfter: next}, err
+			return reconcile.Result{RequeueAfter: a.followUps.limit(next, a.now())}, err
 		}))
 }

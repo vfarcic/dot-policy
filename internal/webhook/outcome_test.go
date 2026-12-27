@@ -20,14 +20,13 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
-	admissionv1 "k8s.io/api/admission/v1"
 
 	policyv1alpha1 "github.com/vfarcic/dot-policy/api/v1alpha1"
 	"github.com/vfarcic/dot-policy/internal/judge"
@@ -66,61 +65,42 @@ func constants(t *testing.T, typeName string) map[string]string {
 	return found
 }
 
-// TestOutcomes has every way in which a judgment can end, and what the webhook answers for
-// a rule with the default onJudgeFailure and for one that blocks. If it fails because
-// something is missing here, decide first whether the author of a manifest can cause it.
-func TestOutcomes(t *testing.T) {
-	type answer struct{ admits, blocks metrics.AdmissionReason }
-	const model, llm, engine = judge.ComponentDecisionModel, judge.ComponentLLM, judge.ComponentEngine
-	always := func(reason metrics.AdmissionReason) answer { return answer{reason, reason} }
-	var (
-		outageAnswer = answer{metrics.AdmissionUnjudged, metrics.AdmissionBlocked}
-		authors      = always(metrics.AdmissionUnreviewable)
-		big          = always(metrics.AdmissionTooBig)
-		again        = always(metrics.AdmissionRateLimited)
-	)
-	type failure struct {
-		reason    judge.Reason
-		component judge.Component
+type failure struct {
+	reason    judge.Reason
+	component judge.Component
+}
+
+// outcomesAndFailures says what is counted for every way in which a judgment can end. It
+// fails if there is one that nobody decided on.
+func outcomesAndFailures(t *testing.T) (outcomes map[judge.Outcome]metrics.AdmissionReason, failures map[failure]metrics.AdmissionReason) {
+	t.Helper()
+	const model, llm, engine, schemas = judge.ComponentDecisionModel, judge.ComponentLLM, judge.ComponentEngine, judge.ComponentSchemas
+	failures = map[failure]metrics.AdmissionReason{}
+	for reason, want := range map[judge.Reason]metrics.AdmissionReason{
+		judge.ReasonTimeout: metrics.AdmissionUnjudged, judge.ReasonUnavailable: metrics.AdmissionUnjudged,
+		judge.ReasonRejected: metrics.AdmissionUnjudged, judge.ReasonCanceled: metrics.AdmissionCanceled,
+		judge.ReasonRateLimited: metrics.AdmissionRateLimited, judge.ReasonRefused: metrics.AdmissionUnreviewable,
+		judge.ReasonCutOff: metrics.AdmissionUnreviewable, judge.ReasonInvalidAnswer: metrics.AdmissionUnreviewable,
+		judge.ReasonManifestTooBig: metrics.AdmissionTooBig, judge.ReasonRulesTooBig: metrics.AdmissionRulesTooBig,
+		judge.ReasonInternal: metrics.AdmissionError, "Unknown": metrics.AdmissionError,
+	} {
+		for _, component := range []judge.Component{model, llm, engine, schemas} {
+			failures[failure{reason, component}] = want
+		}
 	}
-	failures := map[failure]answer{
-		{judge.ReasonTimeout, model}: outageAnswer,
-		// Choice 5 in the PRD: a manifest that makes the LLM think for long can cause it.
-		{judge.ReasonTimeout, llm}:    outageAnswer,
-		{judge.ReasonTimeout, engine}: outageAnswer,
-		// The request that waited is gone.
-		{judge.ReasonCanceled, model}: always(metrics.AdmissionCanceled), {judge.ReasonCanceled, llm}: always(metrics.AdmissionCanceled),
-		{judge.ReasonCanceled, engine}:   always(metrics.AdmissionCanceled),
-		{judge.ReasonUnavailable, model}: outageAnswer, {judge.ReasonUnavailable, llm}: outageAnswer, {judge.ReasonUnavailable, engine}: outageAnswer,
-		// Whoever sends enough can use up the quota.
-		{judge.ReasonRateLimited, model}: again, {judge.ReasonRateLimited, llm}: again, {judge.ReasonRateLimited, engine}: again,
-		{judge.ReasonRejected, model}: outageAnswer, {judge.ReasonRejected, llm}: outageAnswer, {judge.ReasonRejected, engine}: outageAnswer,
-		{judge.ReasonRefused, model}: authors, {judge.ReasonRefused, llm}: authors, {judge.ReasonRefused, engine}: authors,
-		{judge.ReasonCutOff, model}: authors, {judge.ReasonCutOff, llm}: authors, {judge.ReasonCutOff, engine}: authors,
-		// Only the decision model gives answers that a manifest can't influence.
-		{judge.ReasonInvalidAnswer, model}: outageAnswer, {judge.ReasonInvalidAnswer, llm}: authors, {judge.ReasonInvalidAnswer, engine}: authors,
-		{judge.ReasonManifestTooBig, model}: big, {judge.ReasonManifestTooBig, llm}: big, {judge.ReasonManifestTooBig, engine}: big,
-		{judge.ReasonRulesTooBig, model}: outageAnswer, {judge.ReasonRulesTooBig, llm}: outageAnswer, {judge.ReasonRulesTooBig, engine}: outageAnswer,
-		{judge.ReasonInternal, model}: authors, {judge.ReasonInternal, llm}: authors, {judge.ReasonInternal, engine}: authors,
-	}
-	// CRDs are read from the API server, and no manifest can keep it from answering.
-	for _, reason := range []judge.Reason{judge.ReasonTimeout, judge.ReasonUnavailable, judge.ReasonRejected, judge.ReasonRulesTooBig} {
-		failures[failure{reason, judge.ComponentSchemas}] = outageAnswer
-	}
-	for _, reason := range []judge.Reason{judge.ReasonRefused, judge.ReasonCutOff, judge.ReasonInvalidAnswer, judge.ReasonInternal} { // they don't happen
-		failures[failure{reason, judge.ComponentSchemas}] = authors
-	}
-	failures[failure{judge.ReasonCanceled, judge.ComponentSchemas}] = always(metrics.AdmissionCanceled)
-	failures[failure{judge.ReasonManifestTooBig, judge.ComponentSchemas}] = big
-	failures[failure{judge.ReasonRateLimited, judge.ComponentSchemas}] = again
-	outcomes := map[judge.Outcome]answer{
-		judge.Passed: always(metrics.AdmissionComplies), judge.Overturned: always(metrics.AdmissionComplies),
-		judge.Violated: always(metrics.AdmissionViolated), judge.ManifestTooBig: big, judge.RulesTooBig: outageAnswer,
-		"Unknown": authors,
+	// A manifest can't influence what the decision model answers.
+	failures[failure{judge.ReasonInvalidAnswer, model}] = metrics.AdmissionUnjudged
+	outcomes = map[judge.Outcome]metrics.AdmissionReason{
+		judge.Passed: metrics.AdmissionComplies, judge.Overturned: metrics.AdmissionComplies, judge.Violated: metrics.AdmissionViolated,
+		"Unknown": metrics.AdmissionError, "": metrics.AdmissionError,
 	}
 	for name, outcome := range constants(t, "Outcome") {
-		if _, ok := outcomes[judge.Outcome(outcome)]; !ok && judge.Outcome(outcome) != judge.CouldNotJudge {
-			t.Errorf("there is no decision for judge.%s", name)
+		switch judge.Outcome(outcome) {
+		case judge.CouldNotJudge, judge.ManifestTooBig, judge.RulesTooBig: // they come with a failure
+		default:
+			if _, ok := outcomes[judge.Outcome(outcome)]; !ok {
+				t.Errorf("there is no decision for judge.%s", name)
+			}
 		}
 	}
 	components := constants(t, "Component")
@@ -131,111 +111,147 @@ func TestOutcomes(t *testing.T) {
 			}
 		}
 	}
-	failures[failure{"Unknown", llm}] = authors
+	return outcomes, failures
+}
 
+// TestOutcomes has every way in which a judgment can end. By default only a violation that the
+// judges found is rejected. With onJudgeFailure: Block it is everything that isn't known to
+// comply, except for what a cluster needs to recover and what Kubernetes writes.
+func TestOutcomes(t *testing.T) {
+	outcomes, failures := outcomesAndFailures(t)
 	codes := map[metrics.AdmissionReason]int32{
 		metrics.AdmissionViolated: http.StatusForbidden, metrics.AdmissionUnreviewable: http.StatusForbidden, metrics.AdmissionTooBig: http.StatusForbidden,
-		metrics.AdmissionTooShort: http.StatusGatewayTimeout, metrics.AdmissionTooMany: http.StatusTooManyRequests,
-		metrics.AdmissionRateLimited: http.StatusTooManyRequests,
-		metrics.AdmissionBlocked:     http.StatusServiceUnavailable, metrics.AdmissionCanceled: http.StatusGatewayTimeout,
+		metrics.AdmissionRulesTooBig: http.StatusForbidden, metrics.AdmissionUnreadable: http.StatusForbidden,
+		metrics.AdmissionTooShort: http.StatusGatewayTimeout, metrics.AdmissionCanceled: http.StatusGatewayTimeout,
+		metrics.AdmissionTooMany: http.StatusTooManyRequests, metrics.AdmissionRateLimited: http.StatusTooManyRequests,
+		metrics.AdmissionUnjudged: http.StatusServiceUnavailable, metrics.AdmissionError: http.StatusInternalServerError,
 	}
-	allowed := []metrics.AdmissionReason{metrics.AdmissionComplies, metrics.AdmissionUnjudged, metrics.AdmissionFlagged}
-	check := func(name string, v judge.Verdict, c circumstances, want answer) {
+	pods := match.Resource{Resource: podResource, Namespaced: true, Namespace: "a"}
+	check := func(name string, shortTimeout bool, want metrics.AdmissionReason, answer func(*submission) decision) {
 		t.Helper()
-		for _, action := range []policyv1alpha1.JudgeFailureAction{"", policyv1alpha1.AdmitOnJudgeFailure, policyv1alpha1.BlockOnJudgeFailure} {
-			h := newHandler(Limits{1, 1, 1}, Limits{1, 1, 1}, logr.Discard())
+		for _, tt := range []struct {
+			who      string
+			username string
+			resource match.Resource
+			action   policyv1alpha1.JudgeFailureAction
+			blocks   bool
+		}{
+			{"no onJudgeFailure", userJane, pods, "", false},
+			{"Admit", userJane, pods, policyv1alpha1.AdmitOnJudgeFailure, false},
+			{"Block", userJane, pods, policyv1alpha1.BlockOnJudgeFailure, true},
+			{"Block, Kubernetes", "system:serviceaccount:kube-system:replicaset-controller", pods, policyv1alpha1.BlockOnJudgeFailure, false},
+			{"Block, a Node", userJane, match.Resource{Resource: "nodes"}, policyv1alpha1.BlockOnJudgeFailure, false},
+			{"Block, kube-system", userJane, match.Resource{Resource: podResource, Namespaced: true, Namespace: kubeSystem},
+				policyv1alpha1.BlockOnJudgeFailure, false},
+		} {
+			what := name + ", " + tt.who
 			r := rule("r", nil, "")
-			r.Spec.OnJudgeFailure = action
-			s := &submission{admissionHandler: h, request: &incoming{AdmissionRequest: admissionv1.AdmissionRequest{}},
-				resource: match.Resource{Resource: podResource, Namespaced: true, Namespace: "a"}, rules: []*policyv1alpha1.Rule{r}}
-			v.Rule = "r"
-			d := s.decide(judge.Result{Verdicts: []judge.Verdict{v}}, c)
-			reason := want.admits
-			if action == policyv1alpha1.BlockOnJudgeFailure {
-				reason = want.blocks
+			r.Spec.OnJudgeFailure = tt.action
+			request := &incoming{}
+			request.UserInfo.Username = tt.username
+			h := newHandler(Limits{1, 1, 1}, Limits{1, 1, 1}, logr.Discard())
+			h.ownNamespace = ownNamespace
+			d := answer(&submission{admissionHandler: h, request: request, resource: tt.resource, name: "x", shortTimeout: shortTimeout, rules: []*policyv1alpha1.Rule{r}})
+
+			judged := want == metrics.AdmissionComplies || want == metrics.AdmissionViolated
+			allowed := want == metrics.AdmissionComplies || !judged && !tt.blocks
+			if d.allowed != allowed || d.unjudged == judged {
+				t.Errorf("%s: %+v, want allowed: %v", what, d, allowed)
 			}
-			if d.reason != reason || d.allowed != slices.Contains(allowed, reason) || d.code != codes[reason] {
-				t.Errorf("%s, onJudgeFailure %q: %+v, want %s", name, action, d, reason)
+			if d.reason != want && (!allowed || want != metrics.AdmissionUnjudged || d.reason != metrics.AdmissionFlagged) {
+				t.Errorf("%s: %s, want %s", what, d.reason, want)
 			}
-			if again := d.code == http.StatusGatewayTimeout || d.code == http.StatusTooManyRequests || d.code == http.StatusServiceUnavailable; again != (d.retryAfter > 0) {
-				t.Errorf("%s: try again after %d", name, d.retryAfter)
+			if visible := len(d.warnings) > 0; visible != (allowed && !judged) {
+				t.Errorf("%s: warnings = %q", what, d.warnings)
 			}
-			if unjudged := d.allowed && reason != metrics.AdmissionComplies; unjudged != (len(d.warnings) > 0) || !d.allowed && d.message == "" {
-				t.Errorf("%s: it isn't visible: %+v", name, d)
+			if allowed {
+				continue
+			}
+			if d.code != codes[want] || d.message == "" {
+				t.Errorf("%s: %+v, want the code %d", what, d, codes[want])
+			}
+			// Clients try again, and people are told to, only if it can help.
+			helps := d.code == http.StatusTooManyRequests || d.code == http.StatusGatewayTimeout || d.code == http.StatusServiceUnavailable
+			if helps != (d.retryAfter > 0) || helps != strings.Contains(d.message, "Try again") || helps == strings.Contains(d.message, "If the rule ") {
+				t.Errorf("%s: it can help to try again: %v, but after %d seconds: %s", what, helps, d.retryAfter, d.message)
 			}
 		}
+	}
+	decide := func(v judge.Verdict) func(*submission) decision {
+		return func(s *submission) decision { return s.decide(judge.Result{Verdicts: []judge.Verdict{v}}) }
 	}
 	for outcome, want := range outcomes {
-		check(string(outcome), judge.Verdict{Outcome: outcome, Explanation: "x."}, circumstances{}, want)
+		check(string(outcome), false, want, decide(judge.Verdict{Outcome: outcome, Explanation: "x."}))
 	}
-	for _, f := range slices.Collect(maps.Keys(failures)) {
-		want, name := failures[f], string(f.component)+" "+string(f.reason)
+	for f, want := range failures {
+		name := string(f.component) + " " + string(f.reason)
 		v := judge.Verdict{Outcome: judge.CouldNotJudge, Failure: judge.Failure{Component: f.component, Reason: f.reason, Message: "m"}}
-		check(name, v, circumstances{}, want)
+		check(name, false, want, decide(v))
 		// It had its full time, so neither the client's timeout nor a queue is the reason.
-		check(name+", in time", v, circumstances{shortTimeout: true}, want)
-		flagged := v
-		flagged.Scored, flagged.Threshold = true, 0.5
-		wantFlagged := want
-		if want.admits == metrics.AdmissionUnjudged {
-			wantFlagged.admits = metrics.AdmissionFlagged
-		}
-		check(name+", flagged", flagged, circumstances{}, wantFlagged)
+		check(name+", in time", true, want, decide(v))
+		v.Scored, v.Threshold = true, 0.5
+		check(name+", flagged", false, want, decide(v))
 		if f.reason == judge.ReasonTimeout {
 			v.Failure.Interrupted = true
-			// That time ran out is no evidence of an outage.
-			check(name+", interrupted", v, circumstances{}, always(metrics.AdmissionTooMany))
-			check(name+", interrupted, the judges are down", v, circumstances{judgesAreDown: true}, want)
-			check(name+", interrupted, short timeout", v, circumstances{shortTimeout: true}, always(metrics.AdmissionTooShort))
-			check(name+", interrupted, short timeout, the judges are down", v, circumstances{shortTimeout: true, judgesAreDown: true},
-				always(metrics.AdmissionTooShort))
+			check(name+", interrupted", false, metrics.AdmissionTooMany, decide(v))
+			check(name+", interrupted, short timeout", true, metrics.AdmissionTooShort, decide(v))
 		}
 	}
-}
-
-// TestEvidence: only the decision model can show that the judges are down for everybody.
-func TestEvidence(t *testing.T) {
-	for _, component := range constants(t, "Component") {
-		for _, reason := range constants(t, "Reason") {
-			for _, interrupted := range []bool{false, true} {
-				f := judge.Failure{Component: judge.Component(component), Reason: judge.Reason(reason), Interrupted: interrupted}
-				want := f.Component == judge.ComponentDecisionModel && !interrupted &&
-					(f.Reason == judge.ReasonTimeout || f.Reason == judge.ReasonUnavailable)
-				if f.ProvesOutage() != want {
-					t.Errorf("%+v: %v", f, !want)
-				}
-			}
-		}
-	}
-	if (judge.Failure{}).ProvesOutage() {
-		t.Error("nothing proves an outage")
+	for _, c := range []cause{tooMany, tooShort, canceled, tooDeep, tooBig("m"), noJudges, mistake, malformed} {
+		check(c.text, false, c.reason, func(s *submission) decision { return s.without(c) })
 	}
 	// Whatever goes wrong, no verdict isn't a good one.
-	s := &submission{admissionHandler: newHandler(Limits{1, 1, 1}, Limits{1, 1, 1}, logr.Discard()), request: &incoming{},
-		rules: []*policyv1alpha1.Rule{rule("a", nil, "")}}
-	if d := s.decide(judge.Result{}, circumstances{}); d.allowed {
-		t.Errorf("without a verdict: %+v", d)
+	check("no verdict", false, metrics.AdmissionError, func(s *submission) decision { return s.decide(judge.Result{}) })
+	if len(rejections) != len(codes)-1 { // Violated isn't one of them
+		t.Errorf("%d answers for what couldn't be judged, want %d", len(rejections), len(codes)-1)
 	}
 }
 
-// TestWorstVerdict: what one rule can't tell must not hide what another says.
-func TestWorstVerdict(t *testing.T) {
-	h := newHandler(Limits{1, 1, 1}, Limits{1, 1, 1}, logr.Discard())
-	s := &submission{admissionHandler: h, request: &incoming{}, resource: match.Resource{Resource: podResource, Namespaced: true, Namespace: "a"},
-		rules: []*policyv1alpha1.Rule{rule("a", nil, ""), rule("b", nil, "")}}
-	down := judge.Verdict{Outcome: judge.CouldNotJudge, Failure: judge.Failure{Component: judge.ComponentLLM, Reason: judge.ReasonUnavailable}}
-	refused := judge.Verdict{Outcome: judge.CouldNotJudge, Failure: judge.Failure{Component: judge.ComponentLLM, Reason: judge.ReasonRefused}}
-	violated := judge.Verdict{Outcome: judge.Violated, Explanation: "x."}
-	for _, tt := range []struct {
-		a, b judge.Verdict
-		want metrics.AdmissionReason
+// TestSeveralRules: a violation always rejects, and so does a rule that blocks and wasn't
+// judged. The others don't matter then.
+func TestSeveralRules(t *testing.T) {
+	failure := func(reason judge.Reason) judge.Verdict {
+		return judge.Verdict{Outcome: judge.CouldNotJudge, Failure: judge.Failure{Component: judge.ComponentLLM, Reason: reason}}
+	}
+	passed, violated := judge.Verdict{Outcome: judge.Passed}, judge.Verdict{Outcome: judge.Violated, Explanation: "x."}
+	down, refused := failure(judge.ReasonUnavailable), failure(judge.ReasonRefused)
+	type verdict struct {
+		judge.Verdict
+		blocks bool
+	}
+	for name, tt := range map[string]struct {
+		verdicts [2]verdict
+		allowed  bool
+		reason   metrics.AdmissionReason
+		rules    string
 	}{
-		{down, violated, metrics.AdmissionViolated}, {refused, violated, metrics.AdmissionViolated},
-		{down, refused, metrics.AdmissionUnreviewable}, {down, judge.Verdict{Outcome: judge.Passed}, metrics.AdmissionUnjudged},
+		"a violation and an outage":          {[2]verdict{{violated, false}, {down, false}}, false, metrics.AdmissionViolated, "a"},
+		"a violation and a blocked one":      {[2]verdict{{violated, false}, {down, true}}, false, metrics.AdmissionViolated, "ab"},
+		"only one blocks":                    {[2]verdict{{down, false}, {down, true}}, false, metrics.AdmissionUnjudged, "b"},
+		"only the other one blocks":          {[2]verdict{{refused, false}, {passed, true}}, true, metrics.AdmissionUnreviewable, "a"},
+		"trying again helps only for one":    {[2]verdict{{down, true}, {refused, true}}, false, metrics.AdmissionUnreviewable, "ab"},
+		"nothing blocks":                     {[2]verdict{{passed, false}, {down, false}}, true, metrics.AdmissionUnjudged, "b"},
+		"the one that isn't judged complies": {[2]verdict{{passed, true}, {passed, false}}, true, metrics.AdmissionComplies, ""},
 	} {
-		for _, verdicts := range [][]judge.Verdict{{tt.a, tt.b}, {tt.b, tt.a}} {
-			if d := s.decide(judge.Result{Verdicts: verdicts}, circumstances{}); d.reason != tt.want {
-				t.Errorf("%s, want %s", d.reason, tt.want)
+		for _, swap := range []bool{false, true} {
+			s := &submission{admissionHandler: newHandler(Limits{1, 1, 1}, Limits{1, 1, 1}, logr.Discard()), request: &incoming{},
+				resource: match.Resource{Resource: podResource, Namespaced: true, Namespace: "a"}}
+			var result judge.Result
+			for i, v := range tt.verdicts {
+				r := rule(string("ab"[i]), nil, "")
+				if v.blocks {
+					r.Spec.OnJudgeFailure = policyv1alpha1.BlockOnJudgeFailure
+				}
+				s.rules, result.Verdicts = append(s.rules, r), append(result.Verdicts, v.Verdict)
+			}
+			if swap {
+				slices.Reverse(s.rules)
+				slices.Reverse(result.Verdicts)
+			}
+			d := s.decide(result)
+			slices.Sort(d.rules)
+			if d.allowed != tt.allowed || d.reason != tt.reason || strings.Join(d.rules, "") != tt.rules {
+				t.Errorf("%s: %+v", name, d)
 			}
 		}
 	}

@@ -168,8 +168,8 @@ Audit runs every hour and when a rule changes. It reads the built-in kinds. **Fo
 ## Before you enforce a rule
 
 1. **Read what audit reports.** Every wrong result would have been a blocked change. Reword the rule until they are gone, and [test it](docs/testing-rules.md) with the manifests it got wrong.
-2. **Know what happens during an outage.** By default, manifests are admitted while a judge or dot-policy is down, and audited later. Users see a warning only if it is a judge. With `onJudgeFailure: Block` they are rejected instead. That needs [more preparation](docs/admission.md#what-block-needs).
-3. **Know that a rate limit rejects.** While the limit at a model's provider is reached, manifests that need that model are rejected with "try again", whoever sends them. Get [limits that are high enough](docs/admission.md#rate-limits-of-the-providers) and alert on it.
+2. **Know that by default only a judged violation is rejected.** What can't be judged is admitted with a warning and audited later, for example when a judge is down or a manifest is too big. So somebody can get around a rule on purpose. For rules where that isn't acceptable, set `onJudgeFailure: Block`. It rejects [whatever can't be judged](docs/admission.md#when-there-is-no-answer), and needs [more preparation](docs/admission.md#what-block-needs).
+3. **Get rate limits that are high enough.** While the limit at a model's provider is reached, [nothing that needs that model is judged](docs/admission.md#rate-limits-of-the-providers). Alert on it.
 4. **Decide who may write rules and exemptions.** Rules are [only for cluster administrators](docs/rules.md#who-should-write-them). For exemptions, see below.
 5. **Enforce one rule at a time,** and check with `--dry-run=server` that a violation is rejected.
 6. **Know the way out.** If Argo CD or Flux manages the rules or dot-policy, pause its automated sync first, or it may undo what you do. Set the rule back to `mode: Audit`. If dot-policy itself is the problem, this switches off all enforcement:
@@ -219,7 +219,7 @@ So set a spending limit with the providers, and an alert well below it. More in 
 - Changes are judged, deletions aren't. `kubectl scale` isn't seen, because it doesn't send the manifest.
 - Rules can't use the date, other objects or the state of the cluster.
 - Judges don't see redacted values, so an author can hide one from the rules, for example by naming it `token`. See [what redaction doesn't guarantee](docs/judging.md#what-is-sent-to-the-judges).
-- Manifests of more than 128 KiB aren't judged: enforced rules reject them, and audit reports them as not judged.
+- Manifests of more than 128 KiB aren't judged. They are admitted with a warning, unless a rule says `onJudgeFailure: Block`, and audit reports them as not judged.
 - A changed resource is noticed by the next audit, up to an hour later, unless an enforced rule covers it.
 - Whoever can reach the webhook's port can cause paid calls, see [Who can reach the webhook](docs/admission.md#who-can-reach-the-webhook).
 - One cluster can have one dot-policy.

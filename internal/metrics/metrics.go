@@ -61,7 +61,7 @@ var (
 	}, []string{resultLabel})
 	admissions = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "dot_policy_admission_duration_seconds",
-		Help:    "Duration of admission requests, by decision (admitted, denied or failed) and reason.",
+		Help:    "Duration of admission requests, by decision (admitted or denied) and reason.",
 		Buckets: []float64{.005, .025, .1, .25, .5, 1, 2.5, 5, 10, 20, 30},
 	}, []string{decisionLabel, reasonLabel})
 	certificateExpiry = prometheus.NewGauge(prometheus.GaugeOpts{
@@ -171,20 +171,24 @@ const (
 	AdmissionKubernetes AdmissionReason = "WrittenByKubernetes"
 	// AdmissionExempted means that exemptions apply for all rules.
 	AdmissionExempted AdmissionReason = "Exempted"
-	// AdmissionUnjudged means that it was admitted because a judge couldn't answer.
-	AdmissionUnjudged AdmissionReason = "JudgeFailed"
-	// AdmissionFlagged means the same, but the decision model had found a violation that
-	// the LLM didn't confirm in time.
-	AdmissionFlagged AdmissionReason = "JudgeFailedFlagged"
-	// AdmissionBlocked means that it was denied because a judge couldn't answer.
-	AdmissionBlocked AdmissionReason = "JudgeFailedBlocked"
 	// AdmissionViolated means that it violates a rule.
 	AdmissionViolated AdmissionReason = "Violated"
+
+	// The others mean that it wasn't judged. It was denied if a rule has onJudgeFailure: Block,
+	// and admitted otherwise.
+
+	// AdmissionUnjudged means that a judge didn't answer.
+	AdmissionUnjudged AdmissionReason = "JudgeFailed"
+	// AdmissionFlagged means that it was admitted without an answer from the LLM, although the
+	// decision model had found a violation.
+	AdmissionFlagged AdmissionReason = "JudgeFailedFlagged"
 	// AdmissionUnreviewable means that there is no usable answer and the manifest may be
 	// the cause, because the LLM refused for example.
 	AdmissionUnreviewable AdmissionReason = "Unreviewable"
 	// AdmissionTooBig means that the manifest is too big to judge.
 	AdmissionTooBig AdmissionReason = "ManifestTooBig"
+	// AdmissionRulesTooBig means that the rules together are too big to judge anything.
+	AdmissionRulesTooBig AdmissionReason = "RulesTooBig"
 	// AdmissionTooMany means that somebody's share of the judges is used up, or that all
 	// users together have more to judge than the judges can do.
 	AdmissionTooMany AdmissionReason = "TooManyRequests"
@@ -194,19 +198,16 @@ const (
 	AdmissionTooShort AdmissionReason = "TimeoutTooShort"
 	// AdmissionCanceled means that the client didn't wait for the answer.
 	AdmissionCanceled AdmissionReason = "Canceled"
-	// AdmissionUnreadable means that the manifest couldn't be read, or that dot-policy
-	// failed while it worked on it.
+	// AdmissionUnreadable means that the request couldn't be read.
 	AdmissionUnreadable AdmissionReason = "Unreadable"
-	// AdmissionError means that dot-policy failed. The API server decides.
+	// AdmissionError means that dot-policy failed.
 	AdmissionError AdmissionReason = "Error"
 )
 
 // Admission records the answer to an admission request.
 func Admission(admitted bool, reason AdmissionReason, duration time.Duration) {
 	decision := "denied"
-	if reason == AdmissionError {
-		decision = "failed"
-	} else if admitted {
+	if admitted {
 		decision = "admitted"
 	}
 	admissions.WithLabelValues(decision, string(reason)).Observe(duration.Seconds())

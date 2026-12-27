@@ -101,7 +101,7 @@ func (c *Config) Register(flags *flag.FlagSet) {
 		flags.IntVar(&share.limits.Concurrency, "admission-concurrency-per-"+share.name, share.defaults.Concurrency,
 			"manifests of "+share.whom+" that are judged at the same time; others wait")
 		flags.Float64Var(&share.limits.Rate, "admission-rate-per-"+share.name, share.defaults.Rate,
-			"judgments per second for "+share.whom+" once the burst is used up; with less than 0.05, new manifests are then rejected at once")
+			"judgments per second for "+share.whom+" once the burst is used up; with less than 0.05, new manifests then aren't judged")
 		flags.IntVar(&share.limits.Burst, "admission-burst-per-"+share.name, share.defaults.Burst,
 			"judgments that "+share.whom+" can cause at once")
 	}
@@ -176,7 +176,7 @@ func SetupWithManager(mgr ctrl.Manager, o Options) (ready func(*http.Request) er
 	h.excludedNamespaces, h.ownNamespace = o.ExcludedNamespaces, o.Namespace
 	h.unjudged, h.now = signals.send, o.now
 	if o.maxWait > 0 {
-		h.maxWait, h.patience = o.maxWait, o.maxWait/2
+		h.maxWait = o.maxWait
 	}
 	mgr.GetWebhookServer().Register(rulesPath, h)
 	mgr.GetWebhookServer().Register(blockingPath, h)
