@@ -57,6 +57,8 @@ const (
 	secretName        = "dot-policy-webhook-certificate"
 	ownNamespace      = "dot-policy-system"
 	localhost         = "127.0.0.1"
+	podResource       = "pods"
+	namespaceResource = "namespaces"
 
 	// In a manifest these decide what the fake judges say.
 	bad        = "violating"
@@ -97,7 +99,8 @@ func runTests(m *testing.M) (code int) {
 		return 1
 	}
 	config.QPS = -1
-	if k8s, err = client.New(config, client.Options{Scheme: scheme}); err != nil {
+	config.Wrap(func(next http.RoundTripper) http.RoundTripper { return noRetries{next} })
+	if k8s, err = client.NewWithWatch(config, client.Options{Scheme: scheme}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -106,6 +109,19 @@ func runTests(m *testing.M) (code int) {
 		return 1
 	}
 	return m.Run()
+}
+
+// noRetries keeps client-go from trying again by itself, which would take long. It adds
+// the time to wait to the message.
+type noRetries struct{ next http.RoundTripper }
+
+func (n noRetries) RoundTrip(r *http.Request) (*http.Response, error) {
+	response, err := n.next.RoundTrip(r)
+	if err == nil && response.Header.Get("Retry-After") != "" {
+		response.Header.Del("Retry-After")
+		response.Header.Add("Warning", `299 - "Retry-After"`)
+	}
+	return response, err
 }
 
 // logs keeps what is logged.
@@ -225,7 +241,7 @@ func start(t *testing.T, change func(*Options)) *fixture {
 	f.port = freePort(t)
 	f.options = Options{
 		ConfigurationName: configurationName, ServiceName: "dot-policy-webhook", SecretName: secretName,
-		UserConcurrency: 4, UserRate: 1000, UserBurst: 1000,
+		Users: Limits{Concurrency: 4, Rate: 1000, Burst: 1000}, ServiceAccounts: Limits{Concurrency: 4, Rate: 1000, Burst: 1000},
 		Namespace: ownNamespace, ExcludedNamespaces: match.DefaultExcludedNamespaces(ownNamespace),
 		Engine: engine,
 		url:    fmt.Sprintf("https://127.0.0.1:%d", f.port), extraHosts: []string{localhost},

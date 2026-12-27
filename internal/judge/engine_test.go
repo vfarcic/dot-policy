@@ -1074,3 +1074,46 @@ func TestPrepareAsksNobody(t *testing.T) {
 		t.Error("a Secret was prepared")
 	}
 }
+
+// TestViolationWithoutExplanation: a manifest can ask for an empty explanation, so a
+// violation has to stay one.
+func TestViolationWithoutExplanation(t *testing.T) {
+	llm := &fakeLLM{review: func(context.Context, judge.ReviewRequest) (judge.ReviewResponse, error) {
+		return judge.ReviewResponse{Reviews: []judge.Review{{RuleID: "R1", Violated: true, Explanation: " \u200b"}}}, nil
+	}}
+	verdict := mustJudge(t, newEngine(t, scores(nil), llm, nil), configMap, rules("a")).Verdicts[0]
+	if verdict.Outcome != judge.Violated || !strings.Contains(verdict.Explanation, "no explanation") {
+		t.Errorf("verdict = %+v", verdict)
+	}
+}
+
+// TestInterrupted tells a judge that had its full time from one that hadn't.
+func TestInterrupted(t *testing.T) {
+	wait := func(limit time.Duration) *fakeModel {
+		return &fakeModel{score: func(ctx context.Context, _ judge.ScoreRequest) (judge.ScoreResponse, error) {
+			ctx, cancel := context.WithTimeout(ctx, limit)
+			defer cancel()
+			<-ctx.Done()
+			return judge.ScoreResponse{}, ctx.Err()
+		}}
+	}
+	for name, tt := range map[string]struct {
+		judge, engine, caller time.Duration
+		want                  bool
+	}{
+		"the judge's own limit": {10 * time.Millisecond, time.Minute, time.Minute, false},
+		"the engine's limit":    {time.Minute, 10 * time.Millisecond, time.Minute, true},
+		"the caller's limit":    {time.Minute, time.Minute, 10 * time.Millisecond, true},
+	} {
+		engine := newEngine(t, wait(tt.judge), reviews(), func(c *judge.Config) { c.Timeout = tt.engine })
+		ctx, cancel := context.WithTimeout(t.Context(), tt.caller)
+		result, err := engine.Judge(ctx, judge.Input{Object: object(t, configMap), Rules: rules("a")})
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f := result.Verdicts[0].Failure; f.Reason != judge.ReasonTimeout || f.Interrupted != tt.want {
+			t.Errorf("%s: failure = %+v", name, f)
+		}
+	}
+}

@@ -26,12 +26,12 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"net/http"
 	"slices"
 	"sync"
 	"time"
 
-	"golang.org/x/sync/semaphore"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/discovery"
@@ -76,10 +76,9 @@ type Config struct {
 	// SecretName isn't used then.
 	CertDir string
 
-	// The share of the judges that one user gets.
-	UserConcurrency int
-	UserRate        float64
-	UserBurst       int
+	// Users is the share of the judges that one user gets. ServiceAccounts is the one for
+	// all service accounts of a namespace.
+	Users, ServiceAccounts Limits
 }
 
 // Register adds the flags, except for CertDir.
@@ -90,25 +89,38 @@ func (c *Config) Register(flags *flag.FlagSet) {
 	flags.StringVar(&c.SecretName, "webhook-secret", "dot-policy-webhook-certificate",
 		"existing Secret in the manager's namespace for the webhook's certificate, unless -webhook-cert-path is set, "+
 			"and for audit's key and count of judgments")
-	flags.IntVar(&c.UserConcurrency, "admission-concurrency-per-user", 4,
-		"manifests of one user, or of the service accounts of one namespace, that are judged at the same time; others wait")
-	flags.Float64Var(&c.UserRate, "admission-rate-per-user", 2,
-		"judgments per second for one user, or for the service accounts of one namespace, once the burst is used up")
-	flags.IntVar(&c.UserBurst, "admission-burst-per-user", 500,
-		"judgments that one user, or the service accounts of one namespace, can cause at once")
+	for _, share := range []struct {
+		limits     *Limits
+		name, whom string
+		defaults   Limits
+	}{
+		{&c.Users, "user", "one user", Limits{Concurrency: 4, Rate: 2, Burst: 500}},
+		// What Argo CD or Crossplane does all comes from one namespace.
+		{&c.ServiceAccounts, "service-accounts", "all service accounts of one namespace", Limits{Concurrency: 8, Rate: 5, Burst: 5000}},
+	} {
+		flags.IntVar(&share.limits.Concurrency, "admission-concurrency-per-"+share.name, share.defaults.Concurrency,
+			"manifests of "+share.whom+" that are judged at the same time; others wait")
+		flags.Float64Var(&share.limits.Rate, "admission-rate-per-"+share.name, share.defaults.Rate,
+			"judgments per second for "+share.whom+" once the burst is used up; with less than 0.05, new manifests are then rejected at once")
+		flags.IntVar(&share.limits.Burst, "admission-burst-per-"+share.name, share.defaults.Burst,
+			"judgments that "+share.whom+" can cause at once")
+	}
 }
 
 // Validate checks the values.
 func (c *Config) Validate() error {
-	switch {
-	case c.ServiceName == "" || c.SecretName == "" && c.CertDir == "":
+	if c.ServiceName == "" || c.SecretName == "" && c.CertDir == "" {
 		return errors.New("-webhook-service and -webhook-secret must not be empty")
-	case c.UserConcurrency < 1:
-		return errors.New("-admission-concurrency-per-user must be at least 1")
-	case !(c.UserRate > 0): // also true for NaN
-		return errors.New("-admission-rate-per-user must be above 0")
-	case c.UserBurst < 1:
-		return errors.New("-admission-burst-per-user must be at least 1")
+	}
+	for name, limits := range map[string]Limits{"user": c.Users, "service-accounts": c.ServiceAccounts} {
+		switch {
+		case limits.Concurrency < 1:
+			return fmt.Errorf("-admission-concurrency-per-%s must be at least 1", name)
+		case !(limits.Rate > 0): // also true for NaN
+			return fmt.Errorf("-admission-rate-per-%s must be above 0", name)
+		case limits.Burst < 1:
+			return fmt.Errorf("-admission-burst-per-%s must be at least 1", name)
+		}
 	}
 	return nil
 }
@@ -134,6 +146,7 @@ type Options struct {
 	extraHosts          []string
 	certificateInterval time.Duration
 	now                 func() time.Time
+	maxWait             time.Duration
 }
 
 // SetupWithManager serves the webhook on every replica and lets the leader keep the
@@ -154,12 +167,13 @@ func SetupWithManager(mgr ctrl.Manager, o Options) (ready func(*http.Request) er
 	}
 	logger := mgr.GetLogger().WithName("webhook")
 	signals := &signals{client: o.Client, last: map[string]time.Time{}, now: time.Now}
-	h := &admissionHandler{
-		reader: mgr.GetClient(), engine: o.Engine, noEngine: o.NoEngine,
-		kinds:              &kindCache{discovery: o.Discovery, log: logger},
-		limits:             newLimiter(o.UserConcurrency, o.UserRate, o.UserBurst),
-		excludedNamespaces: o.ExcludedNamespaces, ownNamespace: o.Namespace,
-		large: semaphore.NewWeighted(maxLarge), unjudged: signals.send, now: o.now, log: logger,
+	h := newHandler(o.Users, o.ServiceAccounts, logger)
+	h.reader, h.engine, h.noEngine = mgr.GetClient(), o.Engine, o.NoEngine
+	h.kinds = &kindCache{discovery: o.Discovery, log: logger}
+	h.excludedNamespaces, h.ownNamespace = o.ExcludedNamespaces, o.Namespace
+	h.unjudged, h.now = signals.send, o.now
+	if o.maxWait > 0 {
+		h.maxWait, h.patience = o.maxWait, o.maxWait/2
 	}
 	mgr.GetWebhookServer().Register(rulesPath, h)
 	mgr.GetWebhookServer().Register(blockingPath, h)
@@ -192,6 +206,13 @@ func SetupWithManager(mgr ctrl.Manager, o Options) (ready func(*http.Request) er
 	}, nil
 }
 
+// SetupWithoutWebhook only says in the status of the rules that nothing is enforced.
+func SetupWithoutWebhook(mgr ctrl.Manager, c client.Client) error {
+	r := &reconciler{reader: mgr.GetClient(), now: time.Now}
+	r.Client = c
+	return r.setup(mgr)
+}
+
 func (r *reconciler) setup(mgr ctrl.Manager) error {
 	type queue = workqueue.TypedRateLimitingInterface[reconcile.Request]
 	request := []reconcile.Request{{Name: "webhook"}}
@@ -210,7 +231,8 @@ func (r *reconciler) setup(mgr ctrl.Manager) error {
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1, RateLimiter: workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](
 			time.Second, checkInterval)}).
 		Complete(reconcile.Func(func(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
-			return reconcile.Result{RequeueAfter: checkInterval}, r.reconcile(ctx)
+			next, err := r.reconcile(ctx)
+			return reconcile.Result{RequeueAfter: next}, err
 		}))
 }
 

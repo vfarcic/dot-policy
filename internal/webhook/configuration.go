@@ -62,11 +62,21 @@ type scope struct {
 	ownNamespace       string
 }
 
+const (
+	// maxExpression is below the limit of the API server for an expression, 100,000
+	// characters. A longer one would make the whole configuration invalid.
+	maxExpression = 90_000
+	// maxOperations limits what an entry covers, in bytes. The API server doesn't store
+	// objects over 1.5 MiB.
+	maxOperations = 256 << 10
+)
+
 // webhooks returns the entries of the webhook configuration, without the address and
-// the certificate. The API server then calls dot-policy only for what the handler may
+// the certificate. notBlocking has the names of rules that opted into blocking but don't
+// fit into the entry for that. The API server then calls dot-policy only for what the handler may
 // have to judge. The handler checks everything again, except that it can't be asked
 // when it is down: what must never be blocked then has to be left out here.
-func (s scope) webhooks() []admissionregistrationv1.ValidatingWebhook {
+func (s scope) webhooks() (entries []admissionregistrationv1.ValidatingWebhook, notBlocking []string) {
 	var enforced, blocking []*policyv1alpha1.Rule
 	for _, rule := range s.rules {
 		if isEnforced(rule) {
@@ -76,7 +86,6 @@ func (s scope) webhooks() []admissionregistrationv1.ValidatingWebhook {
 			}
 		}
 	}
-	var entries []admissionregistrationv1.ValidatingWebhook
 	if rules := s.operations(enforced); len(rules) > 0 {
 		entries = append(entries, entry(rulesEntry, admissionregistrationv1.Ignore, rules, s.excludedNamespaces,
 			condition("not-an-update-by-kubernetes", fmt.Sprintf(
@@ -84,17 +93,26 @@ func (s scope) webhooks() []admissionregistrationv1.ValidatingWebhook {
 				quote(match.APIServer), quote(match.KubernetesUsernames()))),
 		))
 	}
+	// Rules without a group in this cluster would take the place of others.
+	blocking = slices.DeleteFunc(blocking, func(rule *policyv1alpha1.Rule) bool { return !s.isServed(rule) })
+	covered, blocking, notBlocking := s.coveredByBlocking(blocking)
 	if rules := s.operations(blocking); len(rules) > 0 {
 		excluded := slices.Concat(s.excludedNamespaces, match.RecoveryNamespaces(s.ownNamespace))
 		entries = append(entries, entry(blockingEntry, admissionregistrationv1.Fail, rules, excluded,
 			condition("not-by-kubernetes", fmt.Sprintf(
 				`!(has(request.userInfo.username) && request.userInfo.username in %s)`, quote(match.KubernetesUsernames()))),
 			condition("not-needed-to-recover", neededToRecover()),
-			condition("not-excluded", s.notExcluded(blocking)),
+			condition("not-excluded", covered),
 		))
 	}
-	return entries
+	return entries, notBlocking
 }
+
+func (s scope) isServed(rule *policyv1alpha1.Rule) bool {
+	return len(match.ExpandGroups(rule.Spec.Match.APIGroups, s.groups)) > 0
+}
+
+func byName(a, b *policyv1alpha1.Rule) int { return strings.Compare(a.Name, b.Name) }
 
 func entry(name string, onFailure admissionregistrationv1.FailurePolicyType, rules []admissionregistrationv1.RuleWithOperations,
 	excludedNamespaces []string, conditions ...admissionregistrationv1.MatchCondition) admissionregistrationv1.ValidatingWebhook {
@@ -131,7 +149,7 @@ func quote(value any) string {
 }
 
 // notIn selects all namespaces except those listed. Names with wildcards are left to
-// the handler, or to notExcluded. The label is set by the API server, and nobody can
+// the handler, or to notInAny. The label is set by the API server, and nobody can
 // change it. For a Namespace object, its own labels count.
 func notIn(excluded []string) *metav1.LabelSelector {
 	var exact []string
@@ -191,88 +209,187 @@ func neededToRecover() string {
 	return "!(" + strings.Join(conditions, " || ") + ")"
 }
 
-// notExcluded is true if at least one of the rules covers the request in its
-// namespace. When dot-policy is down, nobody else knows what a rule excludes.
-func (s scope) notExcluded(rules []*policyv1alpha1.Rule) string {
-	alternatives := make([]string, 0, len(rules))
-	for _, rule := range rules {
-		m := rule.Spec.Match
-		parts := []string{"request.resource.group in " + quote(match.ExpandGroups(m.APIGroups, s.groups))}
-		if len(m.Resources) > 0 && !slices.Contains(m.Resources, all) {
-			parts = append(parts, "request.resource.resource in "+quote(m.Resources))
-		}
-		const inNamespace = "has(request.namespace) && !(request.resource.group == '' && request.resource.resource == 'namespaces')"
-		switch m.Scope {
-		case policyv1alpha1.NamespacedScope:
-			parts = append(parts, inNamespace)
-		case policyv1alpha1.ClusterScope:
-			parts = append(parts, "!("+inNamespace+")")
-		}
-		excluded := slices.Concat(s.excludedNamespaces, m.Namespaces.Exclude)
-		patterns := make([]string, 0, len(excluded))
-		for _, namespace := range excluded {
-			patterns = append(patterns, strings.ReplaceAll(regexp.QuoteMeta(namespace), `\*`, ".*"))
-		}
-		if len(patterns) > 0 {
-			slices.Sort(patterns)
-			expression := "^(" + strings.Join(slices.Compact(patterns), "|") + ")$"
-			parts = append(parts, fmt.Sprintf("!(%s && request.namespace.matches(%s))", inNamespace, quote(expression)))
-		}
-		alternatives = append(alternatives, "("+strings.Join(parts, " && ")+")")
-	}
-	return strings.Join(alternatives, " || ")
-}
+const inNamespace = "has(request.namespace) && !(request.resource.group == '' && request.resource.resource == 'namespaces')"
 
-// operations returns what the rules cover, as the webhook configuration wants it:
-// with every group by its name.
-func (s scope) operations(rules []*policyv1alpha1.Rule) []admissionregistrationv1.RuleWithOperations {
-	var operations []admissionregistrationv1.RuleWithOperations
-	add := func(o admissionregistrationv1.RuleWithOperations) {
-		if !slices.ContainsFunc(operations, func(other admissionregistrationv1.RuleWithOperations) bool { return equal(o, other) }) {
-			operations = append(operations, o)
-		}
-	}
-	rules = slices.Clone(rules)
-	slices.SortFunc(rules, func(a, b *policyv1alpha1.Rule) int { return strings.Compare(a.Name, b.Name) })
-	for _, rule := range rules {
-		groups := match.ExpandGroups(rule.Spec.Match.APIGroups, s.groups)
-		if len(groups) == 0 {
-			continue
-		}
-		resources := slices.Sorted(slices.Values(rule.Spec.Match.Resources))
-		if len(resources) == 0 || slices.Contains(resources, all) {
-			resources = []string{all}
-		}
-		within := admissionregistrationv1.AllScopes
-		if rule.Spec.Match.Scope != "" {
-			within = admissionregistrationv1.ScopeType(rule.Spec.Match.Scope)
-		}
-		covered := func(groups, resources []string, on ...admissionregistrationv1.OperationType) admissionregistrationv1.RuleWithOperations {
-			return admissionregistrationv1.RuleWithOperations{
-				Operations: on, APIGroups: groups, APIVersions: []string{all}, Resources: resources, Scope: &within,
-			}
-		}
-		add(covered(groups, resources, admissionregistrationv1.Create, admissionregistrationv1.Update))
-
-		withStatus := slices.DeleteFunc(slices.Clone(groups), func(group string) bool { return !match.StatusCarriesObject(group) })
-		if len(withStatus) > 0 {
-			status := make([]string, len(resources))
-			for i, resource := range resources {
-				status[i] = resource + "/" + match.StatusSubresource
-			}
-			add(covered(withStatus, status, admissionregistrationv1.Update))
-		}
-		// "*" doesn't include subresources.
-		for _, r := range slices.SortedFunc(subresourceOwners(), compareResources) {
-			if !slices.Contains(groups, r.Group) || resources[0] != all && !slices.Contains(resources, r.Resource) {
+// coveredByBlocking returns an expression that is true if at least one of the rules
+// covers the request in its namespace. When dot-policy is down, nobody else knows what a
+// rule covers and excludes: what the entry lists can be more. Rules that don't fit into
+// the expression are returned in left, the others in kept.
+func (s scope) coveredByBlocking(rules []*policyv1alpha1.Rule) (expression string, kept []*policyv1alpha1.Rule, left []string) {
+	var alternatives []string
+	size := 0
+	for _, rule := range slices.SortedFunc(slices.Values(rules), byName) {
+		alternative := covers(rule.Spec.Match)
+		if !slices.Contains(alternatives, alternative) {
+			if size+len(alternative) > maxExpression-4096 { // the rest is for the common exclusions
+				left = append(left, rule.Name)
 				continue
 			}
-			var names []string
-			for _, subresource := range match.Subresources[r] {
-				names = append(names, r.Resource+"/"+subresource)
-			}
-			add(covered([]string{r.Group}, names, admissionregistrationv1.Update))
+			size += len(alternative) + len(" || ")
+			alternatives = append(alternatives, alternative)
 		}
+		kept = append(kept, rule)
+	}
+	expression = strings.Join(alternatives, " || ")
+	if excluded := notInAny(s.excludedNamespaces); excluded != "" {
+		if len(expression)+len(excluded) > maxExpression {
+			return "", nil, append(left, names(kept)...)
+		}
+		expression = excluded + " && (" + expression + ")"
+	}
+	return expression, kept, left
+}
+
+// covers writes match.Covers as an expression, without what the entry says anyway. It
+// uses the patterns for groups, because a cluster can have thousands that match one.
+func covers(m policyv1alpha1.RuleMatch) string {
+	var exact, groups, parts []string
+	for _, pattern := range slices.Sorted(slices.Values(m.APIGroups)) {
+		if suffix, ok := strings.CutPrefix(pattern, all); !ok {
+			exact = append(exact, pattern)
+		} else if suffix == "" { // the validation of rules doesn't allow it
+			groups = append(groups, "true")
+		} else {
+			groups = append(groups, fmt.Sprintf("request.resource.group.endsWith(%s)", quote(suffix)))
+		}
+	}
+	if len(exact) > 0 {
+		groups = append(groups, "request.resource.group in "+quote(exact))
+	}
+	parts = append(parts, "("+strings.Join(groups, " || ")+")")
+	if len(m.Resources) > 0 && !slices.Contains(m.Resources, all) {
+		parts = append(parts, "request.resource.resource in "+quote(slices.Sorted(slices.Values(m.Resources))))
+	}
+	switch m.Scope {
+	case policyv1alpha1.NamespacedScope:
+		parts = append(parts, inNamespace)
+	case policyv1alpha1.ClusterScope:
+		parts = append(parts, "!("+inNamespace+")")
+	}
+	if excluded := notInAny(m.Namespaces.Exclude); excluded != "" {
+		parts = append(parts, excluded)
+	}
+	return "(" + strings.Join(parts, " && ") + ")"
+}
+
+// notInAny is empty if there are no namespaces.
+func notInAny(namespaces []string) string {
+	if len(namespaces) == 0 {
+		return ""
+	}
+	patterns := make([]string, 0, len(namespaces))
+	for _, namespace := range namespaces {
+		patterns = append(patterns, strings.ReplaceAll(regexp.QuoteMeta(namespace), `\*`, ".*"))
+	}
+	slices.Sort(patterns)
+	expression := "^(" + strings.Join(slices.Compact(patterns), "|") + ")$"
+	return fmt.Sprintf("!(%s && request.namespace.matches(%s))", inNamespace, quote(expression))
+}
+
+// operations returns what the rules cover, as the webhook configuration wants it: with
+// every group by its name. If that would be too long, it returns more than they cover.
+func (s scope) operations(rules []*policyv1alpha1.Rule) []admissionregistrationv1.RuleWithOperations {
+	var operations []admissionregistrationv1.RuleWithOperations
+	for _, rule := range slices.SortedFunc(slices.Values(rules), byName) {
+		operations = append(operations, s.covered(rule)...)
+	}
+	operations = merge(operations, func(a, b admissionregistrationv1.RuleWithOperations) bool {
+		return *a.Scope == *b.Scope && (slices.Equal(a.APIGroups, b.APIGroups) || slices.Equal(a.Resources, b.Resources))
+	})
+	size := 0
+	for _, o := range operations {
+		size += o.Size()
+	}
+	if size > maxOperations {
+		operations = merge(operations, func(a, b admissionregistrationv1.RuleWithOperations) bool { return true })
+	}
+	return operations
+}
+
+// merge joins those of the same operations that may be joined, until there are none.
+func merge(operations []admissionregistrationv1.RuleWithOperations,
+	mayJoin func(a, b admissionregistrationv1.RuleWithOperations) bool) []admissionregistrationv1.RuleWithOperations {
+	for {
+		var merged []admissionregistrationv1.RuleWithOperations
+		for _, o := range operations {
+			i := slices.IndexFunc(merged, func(m admissionregistrationv1.RuleWithOperations) bool {
+				return slices.Equal(m.Operations, o.Operations) && mayJoin(m, o)
+			})
+			if i < 0 {
+				merged = append(merged, o)
+				continue
+			}
+			m := &merged[i]
+			if *m.Scope != *o.Scope {
+				m.Scope = new(admissionregistrationv1.AllScopes)
+			}
+			m.APIGroups = union(m.APIGroups, o.APIGroups)
+			m.Resources = withoutCovered(union(m.Resources, o.Resources))
+		}
+		if len(merged) == len(operations) {
+			return merged
+		}
+		operations = merged
+	}
+}
+
+func union(a, b []string) []string {
+	return slices.Compact(slices.Sorted(slices.Values(slices.Concat(a, b))))
+}
+
+// withoutCovered removes the resources that a wildcard includes, which the API server
+// doesn't accept next to it.
+func withoutCovered(resources []string) []string {
+	return slices.DeleteFunc(slices.Clone(resources), func(resource string) bool {
+		name, subresource, ok := strings.Cut(resource, "/")
+		wildcard := all
+		if ok {
+			wildcard += "/" + subresource
+		}
+		return name != all && slices.Contains(resources, wildcard)
+	})
+}
+
+// covered returns what one rule covers.
+func (s scope) covered(rule *policyv1alpha1.Rule) []admissionregistrationv1.RuleWithOperations {
+	groups := match.ExpandGroups(rule.Spec.Match.APIGroups, s.groups)
+	if len(groups) == 0 {
+		return nil
+	}
+	resources := slices.Sorted(slices.Values(rule.Spec.Match.Resources))
+	if len(resources) == 0 || slices.Contains(resources, all) {
+		resources = []string{all}
+	}
+	within := admissionregistrationv1.AllScopes
+	if rule.Spec.Match.Scope != "" {
+		within = admissionregistrationv1.ScopeType(rule.Spec.Match.Scope)
+	}
+	covered := func(groups, resources []string, on ...admissionregistrationv1.OperationType) admissionregistrationv1.RuleWithOperations {
+		return admissionregistrationv1.RuleWithOperations{
+			Operations: on, APIGroups: groups, APIVersions: []string{all}, Resources: resources, Scope: &within,
+		}
+	}
+	operations := []admissionregistrationv1.RuleWithOperations{
+		covered(groups, resources, admissionregistrationv1.Create, admissionregistrationv1.Update),
+	}
+	withStatus := slices.DeleteFunc(slices.Clone(groups), func(group string) bool { return !match.StatusCarriesObject(group) })
+	if len(withStatus) > 0 {
+		status := make([]string, len(resources))
+		for i, resource := range resources {
+			status[i] = resource + "/" + match.StatusSubresource
+		}
+		operations = append(operations, covered(withStatus, status, admissionregistrationv1.Update))
+	}
+	// "*" doesn't include subresources.
+	for _, r := range slices.SortedFunc(subresourceOwners(), compareResources) {
+		if !slices.Contains(groups, r.Group) || resources[0] != all && !slices.Contains(resources, r.Resource) {
+			continue
+		}
+		var names []string
+		for _, subresource := range match.Subresources[r] {
+			names = append(names, r.Resource+"/"+subresource)
+		}
+		operations = append(operations, covered([]string{r.Group}, names, admissionregistrationv1.Update))
 	}
 	return operations
 }
@@ -288,8 +405,3 @@ func subresourceOwners() func(func(schema.GroupResource) bool) {
 }
 
 func compareResources(a, b schema.GroupResource) int { return strings.Compare(a.String(), b.String()) }
-
-func equal(a, b admissionregistrationv1.RuleWithOperations) bool {
-	return *a.Scope == *b.Scope && slices.Equal(a.Operations, b.Operations) && slices.Equal(a.APIGroups, b.APIGroups) &&
-		slices.Equal(a.Resources, b.Resources)
-}

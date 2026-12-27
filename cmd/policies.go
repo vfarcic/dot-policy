@@ -50,6 +50,10 @@ const (
 	// auditAPITimeout keeps an API server that doesn't answer from stopping audit.
 	auditAPITimeout = 2 * time.Minute
 
+	// maxConcurrent is far above what one user or audit may do at the same time, so that
+	// judges that don't answer some don't keep others waiting.
+	maxConcurrent = 64
+
 	// webhookAPITimeout limits the webhook's own requests to the API server, which
 	// admission requests may be waiting for.
 	webhookAPITimeout = 5 * time.Second
@@ -161,17 +165,17 @@ func setupPolicies(mgr ctrl.Manager, o policyOptions, certificate *webhook.Certi
 
 func setupWebhook(mgr ctrl.Manager, o policyOptions, engine *judge.Engine, missing string,
 	certificate *webhook.Certificate) error {
-	if o.webhook.ConfigurationName == "" {
-		setupLog.Info("There is no webhook, so rules in Enforce mode reject nothing. " +
-			"Set -webhook-configuration to change that")
-		return nil
-	}
 	// Its own limits: audit must not slow it down.
 	config := rest.CopyConfig(mgr.GetConfig())
 	config.Timeout = webhookAPITimeout
 	direct, err := client.New(config, client.Options{Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper()})
 	if err != nil {
 		return err
+	}
+	if o.webhook.ConfigurationName == "" {
+		setupLog.Info("There is no webhook, so rules in Enforce mode reject nothing. " +
+			"Set -webhook-configuration to change that")
+		return webhook.SetupWithoutWebhook(mgr, direct)
 	}
 	discoverer, err := discovery.NewDiscoveryClientForConfig(config)
 	if err != nil {
@@ -201,9 +205,9 @@ func newEngine(o policyOptions, schemas judge.SchemaSource) (engine *judge.Engin
 	engine, err = judge.New(judge.Config{
 		DecisionModel: judges.DecisionModel, LLM: judges.LLM, Schemas: schemas,
 		Threshold: o.judges.Threshold, Timeout: o.judges.Timeout(),
-		RedactPaths: splitList(o.redactPaths),
-		Logger:      ctrl.Log.WithName("judge"),
-		Hooks:       metrics.Hooks(),
+		RedactPaths: splitList(o.redactPaths), MaxConcurrent: maxConcurrent,
+		Logger: ctrl.Log.WithName("judge"),
+		Hooks:  metrics.Hooks(),
 	})
 	if err != nil {
 		return nil, "", err

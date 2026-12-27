@@ -17,7 +17,7 @@ limitations under the License.
 package judge
 
 import (
-	"reflect"
+	"maps"
 	"slices"
 )
 
@@ -40,59 +40,24 @@ const (
 	statusField     = "status"
 )
 
-// Compare compares two versions of an object without what Kubernetes maintains. It
-// doesn't modify them. Unlike the judges it sees the last-applied annotation.
-func Compare(before, after map[string]any, hasStatusSubresource bool) Change {
-	x, xFinalizers := withoutMaintained(before, hasStatusSubresource)
-	y, yFinalizers := withoutMaintained(after, hasStatusSubresource)
-	if !reflect.DeepEqual(x, y) {
+// Compare compares two versions of an object without what Kubernetes maintains. Both have
+// to be read with the same setting for the status. Unlike the judges it sees the
+// last-applied annotation.
+func Compare(before, after *Object) Change {
+	if before == nil || after == nil ||
+		!maps.Equal(before.fields, after.fields) || !maps.Equal(before.metadata, after.metadata) {
 		return Changed
 	}
-	if reflect.DeepEqual(xFinalizers, yFinalizers) {
+	if slices.Equal(before.finalizers, after.finalizers) {
 		return Unchanged
 	}
-	metadata, _ := before[metadataField].(map[string]any)
-	if deleted, _ := metadata["deletionTimestamp"].(string); deleted == "" {
+	if !before.deleted {
 		return Changed
 	}
-	for _, finalizer := range yFinalizers {
-		if !slices.Contains(xFinalizers, finalizer) {
+	for _, finalizer := range after.finalizers {
+		if !slices.Contains(before.finalizers, finalizer) {
 			return Changed
 		}
 	}
 	return FinalizersRemoved
-}
-
-// withoutMaintained returns a shallow copy, and the finalizers separately. Fields that
-// are absent and fields that are empty are the same.
-func withoutMaintained(object map[string]any, hasStatusSubresource bool) (map[string]any, []any) {
-	rest := map[string]any{}
-	for field, value := range object {
-		if field != metadataField && (field != statusField || !hasStatusSubresource) {
-			rest[field] = value
-		}
-	}
-	metadata, _ := object[metadataField].(map[string]any)
-	kept := map[string]any{}
-	for field, value := range metadata {
-		if field != finalizersField && !slices.Contains(maintainedMetadata, field) && !isEmpty(value) {
-			kept[field] = value
-		}
-	}
-	rest[metadataField] = kept
-	finalizers, _ := metadata[finalizersField].([]any)
-	if len(finalizers) == 0 {
-		finalizers = nil
-	}
-	return rest, finalizers
-}
-
-func isEmpty(value any) bool {
-	switch v := value.(type) {
-	case map[string]any:
-		return len(v) == 0
-	case []any:
-		return len(v) == 0
-	}
-	return value == nil
 }

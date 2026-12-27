@@ -28,6 +28,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/rest"
@@ -229,7 +231,7 @@ func TestWorkloads(t *testing.T) {
 	f.create(replicaSet)
 	existing := &corev1.Pod{Name: "existing", Namespace: f.namespace, Spec: podSpec("x")}
 	f.create(existing)
-	f.enforce(rule("both", on("pods", "replicasets", "deployments", "configmaps", "namespaces"), "", "apps"))
+	f.enforce(rule("both", on("pods", "replicasets", "deployments", "configmaps", "namespaces", "persistentvolumeclaims", "statefulsets"), "", "apps"))
 	user := as(t, "jane", nil)
 	controller := as(t, "system:serviceaccount:kube-system:replicaset-controller", nil)
 	pod := func(name string) *corev1.Pod {
@@ -243,6 +245,21 @@ func TestWorkloads(t *testing.T) {
 	denied(t, "Pod by the controller without an owner", controller.Create(t.Context(), orphan, client.DryRunAll))
 	admitted(t, "update by a controller", controller.Patch(t.Context(), existing.DeepCopy(),
 		client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"labels":{"x":"`+bad+`"}}}`)), client.DryRunAll))
+
+	// The StatefulSet controller copies what users write into claim templates.
+	claims := as(t, "system:serviceaccount:kube-system:statefulset-controller", nil)
+	claim := func(owner *metav1.OwnerReference) *corev1.PersistentVolumeClaim {
+		return &corev1.PersistentVolumeClaim{Name: "disk-set-0", Namespace: f.namespace, Labels: map[string]string{"x": bad},
+			OwnerReferences: []metav1.OwnerReference{*owner}, Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}},
+			}}
+	}
+	set := &metav1.ObjectMeta{Name: "set", UID: "1"}
+	admitted(t, "claim of a StatefulSet", claims.Create(t.Context(),
+		claim(metav1.NewControllerRef(set, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))), client.DryRunAll))
+	denied(t, "claim that names a Pod as its owner", claims.Create(t.Context(),
+		claim(metav1.NewControllerRef(existing, corev1.SchemeGroupVersion.WithKind("Pod"))), client.DryRunAll))
 
 	debug := existing.DeepCopy()
 	debug.Spec.EphemeralContainers = []corev1.EphemeralContainer{{Name: "debug", Image: bad}}
@@ -362,6 +379,9 @@ func TestBlocking(t *testing.T) {
 	own.Labels = map[string]string{"repaired": "yes"}
 	admitted(t, "own CRD", user.Update(t.Context(), own))
 	// The way out.
+	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(block), block); err != nil { // the status has changed
+		t.Fatal(err)
+	}
 	block.Spec.OnJudgeFailure = policyv1alpha1.AdmitOnJudgeFailure
 	admitted(t, "changing the rule", user.Update(t.Context(), block))
 	configuration := f.configuration()
@@ -374,6 +394,8 @@ func TestBlocking(t *testing.T) {
 	}
 }
 
+// TestDeadline: whoever sends a request chooses its timeout, so a short one must not
+// admit anything.
 func TestDeadline(t *testing.T) {
 	f := start(t, nil)
 	f.enforce(rule("admits", on("configmaps"), ""), rule("blocks", blocking("serviceaccounts"), ""))
@@ -390,11 +412,12 @@ func TestDeadline(t *testing.T) {
 		return time.Since(started), err
 	}
 	took, err := try(f.configMap("slow", slow))
-	if err != nil || took < 2*time.Second || took > 4900*time.Millisecond {
-		t.Errorf("a slow judge admits after %s: %v", took, err)
+	denied(t, "slow judge", err, "Try again with a longer timeout")
+	if !apierrors.IsTimeout(err) || took < 2*time.Second || took > 4900*time.Millisecond {
+		t.Errorf("after %s: %v", took, err)
 	}
 	took, err = try(&corev1.ServiceAccount{Name: "slow", Namespace: f.namespace, Labels: map[string]string{"x": slow}})
-	denied(t, "slow judge, blocking rule", err, "couldn't judge it")
+	denied(t, "slow judge, blocking rule", err, "Try again with a longer timeout")
 	if took > 4900*time.Millisecond {
 		t.Errorf("it took %s", took)
 	}
@@ -444,7 +467,7 @@ func TestCustomResources(t *testing.T) {
 }
 
 func TestLimits(t *testing.T) {
-	f := start(t, func(o *Options) { o.UserRate, o.UserBurst = 0.001, 3 })
+	f := start(t, func(o *Options) { o.Users.Rate, o.Users.Burst = 0.001, 3 })
 	f.enforce(rule("r", on("configmaps"), ""))
 	jane, joe := as(t, "jane", nil), as(t, "joe", nil)
 	create := func(c client.Client, name string) error {

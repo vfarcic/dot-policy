@@ -54,6 +54,10 @@ const (
 	ruleOverheadTokens = 100
 
 	maxExplanation = 1000 // characters
+
+	// noExplanation is for a violation that the LLM confirmed without saying why. It
+	// still counts: the manifest can ask for an empty explanation.
+	noExplanation = "The model found a violation, but gave no explanation."
 )
 
 var (
@@ -163,6 +167,12 @@ func setDefault[T comparable](value *T, def T) {
 }
 
 func validScore(score float64) bool { return score >= 0 && score <= 1 } // false for NaN
+
+// Timeout returns the limit for a judgment as a whole.
+func (e *Engine) Timeout() time.Duration { return e.config.Timeout }
+
+// MaxManifestBytes returns the limit for a manifest.
+func (e *Engine) MaxManifestBytes() int { return e.config.MaxManifestBytes }
 
 // Unencrypted lists the judges that manifests are sent to over plain http. The
 // caller should warn about them at startup.
@@ -374,7 +384,7 @@ func waitFailure(err error, message string) Failure {
 	if errors.Is(err, context.DeadlineExceeded) {
 		reason = ReasonTimeout
 	}
-	return Failure{ComponentEngine, reason, message}
+	return Failure{Component: ComponentEngine, Reason: reason, Message: message, Interrupted: true}
 }
 
 // prepare redacts the manifest. It returns verdicts only if the manifest can't be
@@ -399,7 +409,7 @@ func (e *Engine) prepare(ctx context.Context, object map[string]any, rules []ord
 		return j, e.unrendered(j, err, tooBig)
 	}
 	if schemaErr != nil {
-		return j, e.failAll(j, failureFrom(ComponentSchemas, schemaErr, redact.Values{}))
+		return j, e.failAll(j, failureFrom(ctx, ComponentSchemas, schemaErr, redact.Values{}))
 	}
 	original, err := json.Marshal(object)
 	if err != nil {
@@ -448,7 +458,7 @@ func (e *Engine) unrendered(j judgment, err error, tooBig string) []Verdict {
 }
 
 func internalFailure() Failure {
-	return Failure{ComponentEngine, ReasonInternal, "the manifest couldn't be prepared"}
+	return Failure{Component: ComponentEngine, Reason: ReasonInternal, Message: "the manifest couldn't be prepared"}
 }
 
 func resourceOf(object map[string]any) Resource {
@@ -533,7 +543,7 @@ func (e *Engine) ask(ctx context.Context, j judgment) (verdicts []Verdict) {
 	defer func() {
 		// It runs in its own goroutine, where a panic would end the process.
 		if recover() != nil {
-			verdicts = e.failAll(j, Failure{ComponentEngine, ReasonInternal, "a judge panicked"})
+			verdicts = e.failAll(j, Failure{Component: ComponentEngine, Reason: ReasonInternal, Message: "a judge panicked"})
 		}
 	}()
 
@@ -551,7 +561,7 @@ func (e *Engine) ask(ctx context.Context, j judgment) (verdicts []Verdict) {
 		return e.tooBig(j, ManifestTooBig, ComponentDecisionModel, "the manifest is too big for the decision model")
 	}
 	if err != nil {
-		return e.failAll(j, failureFrom(ComponentDecisionModel, err, j.secrets))
+		return e.failAll(j, failureFrom(ctx, ComponentDecisionModel, err, j.secrets))
 	}
 
 	verdicts = make([]Verdict, len(j.rules))
@@ -597,10 +607,10 @@ func (e *Engine) review(ctx context.Context, j judgment, low []RuleText, verdict
 		}
 		switch {
 		case errors.Is(err, ErrTooLarge):
-			v.tooBig(ManifestTooBig, Failure{ComponentLLM, ReasonManifestTooBig, "the manifest is too big for the LLM"})
+			v.tooBig(ManifestTooBig, Failure{Component: ComponentLLM, Reason: ReasonManifestTooBig, Message: "the manifest is too big for the LLM"})
 			e.failed(j, *v)
 		case err != nil:
-			v.fail(failureFrom(ComponentLLM, err, j.secrets))
+			v.fail(failureFrom(ctx, ComponentLLM, err, j.secrets))
 			e.failed(j, *v)
 		default:
 			review := reviews[rule.ID]
@@ -634,6 +644,11 @@ func checkReviews(reviews []Review, rules []RuleText) (map[string]Review, error)
 			return nil, &Error{ReasonInvalidAnswer, "the answer reviews a rule twice"}
 		}
 		if plain(review.Explanation) == "" {
+			if review.Violated {
+				review.Explanation = noExplanation
+				byID[review.RuleID] = review
+				continue
+			}
 			return nil, &Error{ReasonInvalidAnswer, "the answer has no explanation for one of the rules"}
 		}
 		byID[review.RuleID] = review
@@ -667,9 +682,10 @@ func plain(text string) string {
 	return string(runes)
 }
 
-// failureFrom describes err without what must not be shown or logged.
-func failureFrom(component Component, err error, secrets redact.Values) Failure {
-	failure := Failure{Component: component, Reason: ReasonUnavailable, Message: err.Error()}
+// failureFrom describes err without what must not be shown or logged. ctx is what the
+// judge was called with.
+func failureFrom(ctx context.Context, component Component, err error, secrets redact.Values) Failure {
+	failure := Failure{Component: component, Reason: ReasonUnavailable, Message: err.Error(), Interrupted: ctx.Err() != nil}
 	var judgeError *Error
 	switch {
 	case errors.As(err, &judgeError):
@@ -716,7 +732,7 @@ func (e *Engine) tooBig(j judgment, outcome Outcome, component Component, messag
 	if outcome == RulesTooBig {
 		reason = ReasonRulesTooBig
 	}
-	return e.eachFailed(j, func(v *Verdict) { v.tooBig(outcome, Failure{component, reason, message}) })
+	return e.eachFailed(j, func(v *Verdict) { v.tooBig(outcome, Failure{Component: component, Reason: reason, Message: message}) })
 }
 
 func (e *Engine) called(component Component, started time.Time, usage Usage, err error) {

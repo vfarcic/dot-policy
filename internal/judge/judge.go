@@ -163,6 +163,10 @@ type Failure struct {
 	Component Component
 	Reason    Reason
 	Message   string
+	// Interrupted says that the time for the judgment as a whole ended, or that the
+	// caller stopped waiting. Without it, a judge that timed out had as much time as it
+	// is ever given.
+	Interrupted bool
 }
 
 // Error is what a judge returns when it can't answer. Its message is logged, so it

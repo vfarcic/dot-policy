@@ -17,8 +17,10 @@ limitations under the License.
 package webhook
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,14 +29,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/cel-go/cel"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/yaml"
 
 	policyv1alpha1 "github.com/vfarcic/dot-policy/api/v1alpha1"
+	"github.com/vfarcic/dot-policy/internal/match"
 )
 
 // certificateOf returns the certificate that a replica uses.
@@ -225,13 +235,13 @@ func TestPermissions(t *testing.T) {
 	f.create(rule("r", blocking("configmaps"), ""))
 	r := &reconciler{Options: f.options, reader: limited, discovery: discoverer(t), now: time.Now}
 	r.Client = limited
-	eventually(t, "the permissions", func() error { return r.reconcile(t.Context()) })
+	eventually(t, "the permissions", func() error { _, err := r.reconcile(t.Context()); return err })
 	if entries := f.configuration().Webhooks; len(entries) != 2 {
 		t.Errorf("%d entries", len(entries))
 	}
 	// Renewing needs an update of the Secret.
 	r.now = func() time.Time { return time.Now().Add(certificateLifetime) }
-	if err := r.reconcile(t.Context()); err != nil {
+	if _, err := r.reconcile(t.Context()); err != nil {
 		t.Error(err)
 	}
 	if err := (&Certificate{client: limited, secret: client.ObjectKey{Namespace: ownNamespace, Name: secretName},
@@ -277,29 +287,306 @@ func TestPermissions(t *testing.T) {
 	}
 }
 
-func TestMissingConfiguration(t *testing.T) {
-	r := &reconciler{now: time.Now}
-	r.ConfigurationName, r.Client, r.Namespace = "missing", k8s, ownNamespace
-	if err := r.reconcile(t.Context()); err == nil || !strings.Contains(err.Error(), "nothing is enforced") {
-		t.Errorf("err = %v", err)
+// reconciler returns a reconciler that a test runs itself, instead of the manager.
+func (f *fixture) reconciler(c client.Client) *reconciler {
+	f.Helper()
+	f.replicas[0].stop()
+	r := &reconciler{Options: f.options, reader: c, discovery: discoverer(f.T), now: time.Now}
+	r.Client = c
+	return r
+}
+
+// enforcement returns the reason in the condition Enforced and whether it is true.
+func (f *fixture) enforcement(name string) (reason string, status metav1.ConditionStatus) {
+	f.Helper()
+	var stored policyv1alpha1.Rule
+	if err := k8s.Get(f.Context(), client.ObjectKey{Name: name}, &stored); err != nil {
+		f.Fatal(err)
+	}
+	c := meta.FindStatusCondition(stored.Status.Conditions, policyv1alpha1.ConditionEnforced)
+	if c == nil {
+		return "", ""
+	}
+	if c.ObservedGeneration != stored.Generation || c.Message == "" {
+		f.Errorf("%s: condition = %+v", name, c)
+	}
+	return c.Reason, c.Status
+}
+
+func (f *fixture) expectEnforcement(name, reason string, status metav1.ConditionStatus) {
+	f.Helper()
+	if r, s := f.enforcement(name); r != reason || s != status {
+		f.Errorf("%s: Enforced is %q because of %q, want %q because of %q", name, s, r, status, reason)
+	}
+}
+
+func TestEnforcedCondition(t *testing.T) {
+	f := start(t, nil)
+	r := f.reconciler(k8s)
+	now := time.Now()
+	r.now = func() time.Time { return now }
+	enforced := rule("enforced", on("configmaps"), "")
+	audited := meta.FindStatusCondition([]metav1.Condition{{Type: policyv1alpha1.ConditionAudited}}, policyv1alpha1.ConditionAudited)
+	audited.Status, audited.Reason, audited.LastTransitionTime = metav1.ConditionTrue, policyv1alpha1.ReasonComplete, metav1.Now()
+	f.create(enforced)
+	enforced.Status = policyv1alpha1.RuleStatus{ObservedGeneration: 1, Conditions: []metav1.Condition{*audited}}
+	if err := k8s.Status().Update(t.Context(), enforced); err != nil {
+		t.Fatal(err)
+	}
+	f.create(rule("not-served", nil, "nobody.example.org"))
+	f.create(rule("audited", func(s *policyv1alpha1.RuleSpec) { s.Mode = policyv1alpha1.AuditMode }, ""))
+	reconcile := func(wantErr string) time.Duration {
+		t.Helper()
+		next, err := r.reconcile(t.Context())
+		if wantErr == "" && err != nil || wantErr != "" && (err == nil || !strings.Contains(err.Error(), wantErr)) {
+			t.Fatalf("err = %v, want %q", err, wantErr)
+		}
+		return next
+	}
+
+	if next := reconcile(""); next > activationTime {
+		t.Errorf("looks again after %s", next)
+	}
+	f.expectEnforcement("enforced", policyv1alpha1.ReasonActivating, metav1.ConditionUnknown)
+	f.expectEnforcement("not-served", policyv1alpha1.ReasonGroupsNotServed, metav1.ConditionFalse)
+	f.expectEnforcement("audited", "", "")
+	now = now.Add(activationTime)
+	if next := reconcile(""); next != checkInterval {
+		t.Errorf("looks again after %s", next)
+	}
+	f.expectEnforcement("enforced", policyv1alpha1.ReasonActive, metav1.ConditionTrue)
+	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(enforced), enforced); err != nil {
+		t.Fatal(err)
+	}
+	if len(enforced.Status.Conditions) != 2 || enforced.Status.ObservedGeneration != 1 {
+		t.Errorf("audit's part is lost: %+v", enforced.Status)
+	}
+
+	// The API server refuses an update for another reason than its content.
+	refuse := apierrors.NewForbidden(admissionregistrationv1.Resource("x"), "x", errors.New("not today"))
+	r.Client = interceptor.NewClient(k8s.(client.WithWatch), interceptor.Funcs{
+		Update: func(context.Context, client.WithWatch, client.Object, ...client.UpdateOption) error { return refuse },
+	})
+	f.create(rule("new", on("services"), ""))
+	reconcile("not today")
+	f.expectEnforcement("new", policyv1alpha1.ReasonConfigurationNotUpdated, metav1.ConditionFalse)
+	f.expectEnforcement("enforced", policyv1alpha1.ReasonActive, metav1.ConditionTrue)
+
+	r.Client = k8s
+	r.Engine, r.NoEngine = nil, "TYPESAFE_API_KEY is not set"
+	reconcile("")
+	f.expectEnforcement("enforced", policyv1alpha1.ReasonJudgesNotConfigured, metav1.ConditionFalse)
+
+	r.ConfigurationName = "missing"
+	reconcile("nothing is enforced")
+	f.expectEnforcement("enforced", policyv1alpha1.ReasonConfigurationMissing, metav1.ConditionFalse)
+	r.ConfigurationName = ""
+	reconcile("")
+	f.expectEnforcement("enforced", policyv1alpha1.ReasonWebhookDisabled, metav1.ConditionFalse)
+
+	enforced.Spec.Mode = policyv1alpha1.AuditMode
+	enforced.ResourceVersion = ""
+	if err := k8s.Patch(t.Context(), enforced, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"mode":"Audit"}}`))); err != nil {
+		t.Fatal(err)
+	}
+	reconcile("")
+	f.expectEnforcement("enforced", "", "")
+}
+
+// TestOldKubernetes has an API server that drops the conditions, as before 1.30.
+func TestOldKubernetes(t *testing.T) {
+	f := start(t, nil)
+	old := interceptor.NewClient(k8s.(client.WithWatch), interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, object client.Object, o ...client.UpdateOption) error {
+			if configuration, ok := object.(*admissionregistrationv1.ValidatingWebhookConfiguration); ok {
+				for i := range configuration.Webhooks {
+					configuration.Webhooks[i].MatchConditions = nil
+				}
+			}
+			return c.Update(ctx, object, o...)
+		},
+	})
+	r := f.reconciler(old)
+	f.create(rule("r", blocking("configmaps"), ""))
+	for range 2 {
+		if _, err := r.reconcile(t.Context()); err == nil || !strings.Contains(err.Error(), "Kubernetes 1.30") {
+			t.Fatalf("err = %v", err)
+		}
+		if entries := f.configuration().Webhooks; len(entries) != 0 {
+			t.Fatalf("%d entries are left", len(entries))
+		}
+		f.expectEnforcement("r", policyv1alpha1.ReasonKubernetesTooOld, metav1.ConditionFalse)
+	}
+	// After an upgrade.
+	r.tooOld, r.Client = "v1.29.0", k8s
+	if _, err := r.reconcile(t.Context()); err != nil || len(f.configuration().Webhooks) != 2 {
+		t.Errorf("err = %v, %d entries", err, len(f.configuration().Webhooks))
+	}
+}
+
+// TestManyRules has more than fits into an expression. The API server has the last word.
+func TestManyRules(t *testing.T) {
+	f := start(t, nil)
+	s := scope{ownNamespace: ownNamespace, excludedNamespaces: match.DefaultExcludedNamespaces(ownNamespace), groups: []string{"", appsv1.GroupName}}
+	for i := range 1000 {
+		s.groups = append(s.groups, fmt.Sprintf("group-%d.services.of-a-provider.example.com", i))
+	}
+	write := func(what string) (notBlocking []string) {
+		t.Helper()
+		var entries []admissionregistrationv1.ValidatingWebhook
+		entries, notBlocking = s.webhooks()
+		c := f.configuration()
+		if len(c.Webhooks) != 0 {
+			t.Fatal("somebody else writes the configuration")
+		}
+		for i := range entries {
+			entries[i].ClientConfig.URL = new("https://127.0.0.1:1/" + entries[i].Name)
+		}
+		c.Webhooks = entries
+		if err := k8s.Update(t.Context(), c, client.DryRunAll); err != nil {
+			t.Errorf("%s: %.500v", what, err)
+		}
+		if len(entries) != 2 {
+			t.Errorf("%s: %d entries", what, len(entries))
+		}
+		return notBlocking
+	}
+	f.replicas[0].stop()
+	for i := range 50 {
+		s.rules = append(s.rules, rule(fmt.Sprintf("rule-%02d", i), func(r *policyv1alpha1.RuleSpec) {
+			r.OnJudgeFailure = policyv1alpha1.BlockOnJudgeFailure
+			r.Match.Resources = []string{fmt.Sprintf("kind-%d", i), "buckets"}
+			r.Match.Namespaces.Exclude = []string{fmt.Sprintf("team-%d-*", i)}
+		}, "*.example.com"))
+	}
+	if left := write("50 rules, 1,000 groups"); len(left) != 0 {
+		t.Errorf("%d rules don't block", len(left))
+	}
+	for i, r := range s.rules {
+		for j := range 40 {
+			r.Spec.Match.Namespaces.Exclude = append(r.Spec.Match.Namespaces.Exclude, fmt.Sprintf("a-long-name-of-a-namespace-with-many-letters-%d-%d", i, j))
+		}
+	}
+	if left := write("too much"); len(left) == 0 || len(left) == 50 {
+		t.Errorf("%d rules don't block, want some", len(left))
+	}
+	// Listed one by one.
+	for i, r := range s.rules {
+		r.Spec.Match.APIGroups, r.Spec.Match.Namespaces.Exclude = slices.Clone(s.groups[i*10:i*10+100]), nil
+	}
+	write("lists of groups")
+}
+
+// TestRejectedConfiguration: what the API server doesn't accept must not keep the
+// certificate and the other entry from being updated.
+func TestRejectedConfiguration(t *testing.T) {
+	f := start(t, nil)
+	var rejects func(*admissionregistrationv1.ValidatingWebhookConfiguration) bool
+	picky := interceptor.NewClient(k8s.(client.WithWatch), interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, object client.Object, o ...client.UpdateOption) error {
+			if configuration, ok := object.(*admissionregistrationv1.ValidatingWebhookConfiguration); ok && rejects(configuration) {
+				return apierrors.NewInvalid(admissionregistrationv1.SchemeGroupVersion.WithKind("X").GroupKind(), "x", nil)
+			}
+			return c.Update(ctx, object, o...)
+		},
+	})
+	r := f.reconciler(picky)
+	f.create(rule("r", blocking("configmaps"), ""))
+	rejects = func(c *admissionregistrationv1.ValidatingWebhookConfiguration) bool { return len(c.Webhooks) > 1 }
+	if _, err := r.reconcile(t.Context()); err == nil {
+		t.Error("no error")
+	}
+	entries := f.configuration().Webhooks
+	if len(entries) != 1 || entries[0].Name != rulesEntry {
+		t.Fatalf("%d entries", len(entries))
+	}
+	r.updated = time.Time{}
+	if _, err := r.reconcile(t.Context()); err == nil {
+		t.Error("no error")
+	}
+	f.expectEnforcement("r", policyv1alpha1.ReasonActiveWithoutBlocking, metav1.ConditionTrue)
+
+	// Nothing new is accepted, but the certificate has to be renewed.
+	f.create(rule("s", on("services"), ""))
+	rejects = func(c *admissionregistrationv1.ValidatingWebhookConfiguration) bool {
+		return len(c.Webhooks) != 1 || len(c.Webhooks[0].Rules) != len(entries[0].Rules) || !equality.Semantic.DeepEqual(c.Webhooks[0].Rules, entries[0].Rules)
+	}
+	r.now = func() time.Time { return time.Now().Add(certificateLifetime) }
+	if _, err := r.reconcile(t.Context()); err == nil {
+		t.Error("no error")
+	}
+	if renewed := f.configuration().Webhooks[0].ClientConfig.CABundle; string(renewed) == string(entries[0].ClientConfig.CABundle) {
+		t.Error("the certificate isn't renewed")
+	}
+	f.expectEnforcement("s", policyv1alpha1.ReasonConfigurationNotUpdated, metav1.ConditionFalse)
+}
+
+// TestCovers compares the expression for the entry that blocks with what the handler
+// does.
+func TestCovers(t *testing.T) {
+	excluded := []string{"kube-*", ownNamespace}
+	groups := []string{"", appsv1.GroupName, "a.example.com", "example.com"}
+	matches := []policyv1alpha1.RuleMatch{
+		{APIGroups: []string{""}}, {APIGroups: []string{"*.example.com", "apps"}},
+		{APIGroups: []string{"", appsv1.GroupName}, Resources: []string{podResource, namespaceResource}},
+		{APIGroups: []string{""}, Scope: policyv1alpha1.NamespacedScope}, {APIGroups: []string{""}, Scope: policyv1alpha1.ClusterScope},
+		{APIGroups: []string{""}, Namespaces: policyv1alpha1.NamespaceMatch{Exclude: []string{"team-*", "b.c"}}},
+	}
+	env, err := cel.NewEnv(cel.Variable("request", cel.DynType))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range matches {
+		s := scope{excludedNamespaces: excluded, groups: groups}
+		expression, _, _ := s.coveredByBlocking([]*policyv1alpha1.Rule{rule("r", func(r *policyv1alpha1.RuleSpec) { r.Match = m })})
+		ast, issues := env.Compile(expression)
+		if issues.Err() != nil {
+			t.Fatalf("%s: %v", expression, issues.Err())
+		}
+		program, err := env.Program(ast)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, group := range groups {
+			for _, resource := range []string{podResource, namespaceResource, "nodes"} {
+				for _, namespace := range []string{"", "a", "kube-system", "team-1", "b.c", "bxc", ownNamespace} {
+					request := map[string]any{"resource": map[string]any{"group": group, "resource": resource}}
+					inNamespace := namespace != "" && (resource != namespaceResource || group != "")
+					if namespace != "" {
+						request["namespace"] = namespace // as the API server does it for Namespaces too
+					}
+					r := match.Resource{Group: group, Resource: resource, Namespaced: inNamespace}
+					if inNamespace {
+						r.Namespace = namespace
+					}
+					got, _, err := program.Eval(map[string]any{"request": request})
+					if err != nil {
+						t.Fatalf("%s: %v", expression, err)
+					}
+					if want := match.Covers(m, r, excluded); got.Value() != want {
+						t.Errorf("%+v, %+v: the expression says %v, the handler %v", m, r, got.Value(), want)
+					}
+				}
+			}
+		}
 	}
 }
 
 func TestWebhooks(t *testing.T) {
 	groups := []string{"", "apps", "authentication.k8s.io", "example.com", "policy.devopstoolkit.ai", "certificates.k8s.io"}
 	s := scope{groups: groups, ownNamespace: ownNamespace, excludedNamespaces: []string{"b", "a-*", ownNamespace}}
-	if got := s.webhooks(); len(got) != 0 {
+	if got, _ := s.webhooks(); len(got) != 0 {
 		t.Errorf("without rules: %+v", got)
 	}
 	s.rules = []*policyv1alpha1.Rule{
 		rule("audited", func(r *policyv1alpha1.RuleSpec) { r.Mode = policyv1alpha1.AuditMode }, "*"),
 		rule("not-served", nil, "nobody.example.org"),
 	}
-	if got := s.webhooks(); len(got) != 0 {
+	if got, _ := s.webhooks(); len(got) != 0 {
 		t.Errorf("without rules that can reject anything: %+v", got)
 	}
 	s.rules = append(s.rules, rule("all", nil, "*"), rule("same", nil, "*"), rule("pods", blocking("pods"), "", "apps"))
-	got := s.webhooks()
+	got, _ := s.webhooks()
 	if len(got) != 2 {
 		t.Fatalf("%d entries", len(got))
 	}
@@ -317,8 +604,7 @@ func TestWebhooks(t *testing.T) {
 		`[CREATE UPDATE] ["" "apps" "certificates.k8s.io" "example.com"] [*]`,
 		`[UPDATE] ["" "apps" "certificates.k8s.io"] [*/status]`,
 		`[UPDATE] ["certificates.k8s.io"] [certificatesigningrequests/approval]`,
-		`[UPDATE] [""] [namespaces/finalize]`,
-		`[UPDATE] [""] [pods/ephemeralcontainers pods/resize]`,
+		`[UPDATE] [""] [namespaces/finalize pods/ephemeralcontainers pods/resize]`,
 		`[CREATE UPDATE] ["" "apps"] [pods]`,
 		`[UPDATE] ["" "apps"] [pods/status]`,
 	}
@@ -337,14 +623,14 @@ func TestWebhooks(t *testing.T) {
 }
 
 func TestConfig(t *testing.T) {
-	valid := Config{ServiceName: "s", SecretName: "x", UserConcurrency: 1, UserRate: 1, UserBurst: 1}
+	valid := Config{ServiceName: "s", SecretName: "x", Users: Limits{1, 1, 1}, ServiceAccounts: Limits{1, 1, 1}}
 	if err := valid.Validate(); err != nil {
 		t.Error(err)
 	}
 	for name, change := range map[string]func(*Config){
 		"no service": func(c *Config) { c.ServiceName = "" }, "no secret": func(c *Config) { c.SecretName = "" },
-		"no concurrency": func(c *Config) { c.UserConcurrency = 0 }, "no rate": func(c *Config) { c.UserRate = 0 },
-		"no burst": func(c *Config) { c.UserBurst = 0 },
+		"no concurrency": func(c *Config) { c.Users.Concurrency = 0 }, "no rate": func(c *Config) { c.ServiceAccounts.Rate = 0 },
+		"no burst": func(c *Config) { c.Users.Burst = 0 },
 	} {
 		c := valid
 		change(&c)
