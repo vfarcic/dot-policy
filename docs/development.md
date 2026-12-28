@@ -46,7 +46,7 @@ The latest results are in [research/2026-12-judge-engine](../research/2026-12-ju
 
 ### Evaluation in a cluster
 
-`hack/evaluate-cluster.sh` creates a KinD cluster, installs the chart and the image of your checkout, sends the 220 manifests of [research/2026-12-cluster](../research/2026-12-cluster/README.md) to admission and audit, compares the answers with the labels, and deletes everything it made. It needs Docker, 4 GiB of free memory and 10 GiB of disk.
+`hack/evaluate-cluster.sh` creates a KinD cluster, installs the chart and the image of your checkout, sends the 220 manifests of [research/2026-12-cluster](../research/2026-12-cluster/README.md) to admission and audit, compares the answers with the labels, and deletes everything it made. It needs Docker, 4 GiB of free memory and 10 GiB of disk. If other KinD clusters run on the machine, `fs.inotify.max_user_instances` may have to be higher than the usual 128: [KinD recommends 512](https://kind.sigs.k8s.io/docs/user/known-issues/#pod-errors-due-to-too-many-open-files). Otherwise the run can fail in "Installing dot-policy", with "too many open files" from kube-proxy in `failure.log`.
 
 ```sh
 # With fake judges. Free, and only a test of the evaluation itself
