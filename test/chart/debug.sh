@@ -10,7 +10,7 @@ show() {
 }
 
 show_everything() { # NAMESPACE
-  local namespace=$1 kind pod
+  local namespace=$1 kind pod previous
   printf '\n=== State after the failure\n'
   show get nodes,pods --all-namespaces --output wide
   show get events --all-namespaces --sort-by .metadata.creationTimestamp
@@ -30,6 +30,10 @@ show_everything() { # NAMESPACE
   for pod in $(timeout 30 "${kubectl[@]}" --namespace "$namespace" get pods --output name); do
     show --namespace "$namespace" logs "$pod" --tail 300
     show --namespace "$namespace" logs "$pod" --tail 100 --previous
+  done
+  # Without kube-proxy no Pod reaches the API server, and nothing else says why.
+  for previous in false true; do
+    show --namespace kube-system logs --selector k8s-app=kube-proxy --tail 50 --prefix --previous="$previous"
   done
   # Deployments and Pods of the judges, whatever they are called
   show --namespace judges logs --selector judges=true --tail 50 --prefix
