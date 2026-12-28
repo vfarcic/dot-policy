@@ -257,16 +257,23 @@ func (s *scorer) score(records []record) Score {
 		if len(r.Calls) == 0 && r.Scenario != auditScenario {
 			result.Unasked = append(result.Unasked, r.ID)
 		}
-		for _, rule := range r.Unjudged {
+		unjudged := r.Unjudged
+		if !r.isFlagged() && len(unjudged)+r.Unnamed >= len(r.Covered) {
+			unjudged = r.Covered
+		}
+		for _, rule := range unjudged {
 			result.Unjudged = append(result.Unjudged, r.ID+":"+rule)
 		}
-		if r.Unnamed > 0 {
+		if r.Unnamed > 0 && r.isFlagged() {
 			result.Incomplete = append(result.Incomplete, r.ID)
 		}
-		s.count(actual, r, r.verdict)
+		s.count(actual, r, func(rule string) (bool, bool) {
+			rejected, known := r.verdict(rule)
+			return rejected, known || !r.isFlagged()
+		})
 		s.count(judged, r, func(rule string) (bool, bool) {
 			rejected, known := r.verdict(rule)
-			return rejected, known && !slices.Contains(r.Unjudged, rule)
+			return rejected, known && !slices.Contains(unjudged, rule)
 		})
 		if len(scores) == 0 {
 			continue

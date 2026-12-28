@@ -45,6 +45,10 @@ func (a answer) verdict(rule string) (rejected, known bool) {
 	return rejected, rejected || a.Unnamed == 0 || slices.Contains(a.Unjudged, rule)
 }
 
+// isFlagged reports whether any rule was violated. If none was, the manifest was admitted, and
+// those that the message doesn't name are rules that couldn't be judged.
+func (a answer) isFlagged() bool { return len(a.Rejected)+len(a.Warned) > 0 }
+
 const (
 	deniedBy  = `admission webhook "`
 	rejection = "denied the request: dot-policy rejected it because it violates "

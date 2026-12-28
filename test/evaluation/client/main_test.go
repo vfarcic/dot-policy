@@ -39,6 +39,10 @@ const (
 	folder = "../../../research/2026-12-cluster"
 
 	usOnly        = "aws-us-only"
+	encrypted     = "db-encrypted"
+	bucketNonUS   = "a-s3-bucket-nonus"
+	bucketUS      = "a-s3-bucket-us"
+	queueNonUS    = "a-sqs-nonus"
 	decisionModel = "decision_model"
 	half          = "1/2"
 	oneOfOne      = "1/1"
@@ -178,15 +182,15 @@ To fix it, change the manifest.`
 func TestScore(t *testing.T) {
 	d := loadAll(t)
 	s := newScorer(d)
-	yes, no := map[string]float64{usOnly: 0.6, "db-encrypted": 0.9}, map[string]float64{usOnly: 0.1}
+	yes, no := map[string]float64{usOnly: 0.6, encrypted: 0.9}, map[string]float64{usOnly: 0.1}
 	score := s.score([]record{
 		// Violates aws-us-only
-		{Scenario: "x", Run: 1, ID: "a-s3-bucket-nonus", Covered: []string{usOnly, "db-encrypted"}, Milliseconds: 100,
+		{Scenario: "x", Run: 1, ID: bucketNonUS, Covered: []string{usOnly, encrypted}, Milliseconds: 100,
 			Calls: []call{{Component: decisionModel, Scores: yes}, {Component: "llm"}}},
-		{ID: "a-sqs-nonus", Covered: []string{usOnly}, Rejected: []string{usOnly}, Milliseconds: 10,
+		{ID: queueNonUS, Covered: []string{usOnly}, Rejected: []string{usOnly}, Milliseconds: 10,
 			Calls: []call{{Component: decisionModel, Scores: no}}},
 		// Clean, except for a rule that isn't meant for it
-		{ID: "a-s3-bucket-us", Covered: []string{usOnly, probes}, Rejected: []string{probes},
+		{ID: bucketUS, Covered: []string{usOnly, probes}, Rejected: []string{probes},
 			Milliseconds: 20, Calls: []call{{Component: decisionModel}}},
 		// Clean and wrongly rejected, with more rules than the message names
 		{ID: "a-sqs-us", Covered: []string{usOnly}, Rejected: []string{usOnly}, Unnamed: 1},
@@ -252,16 +256,36 @@ func TestUnjudged(t *testing.T) {
 	s := newScorer(loadAll(t))
 	covered := []string{usOnly}
 	score := s.score([]record{
-		{Scenario: "x", Run: 1, ID: "a-sqs-nonus", Covered: covered, Unjudged: covered},
-		{ID: "a-s3-bucket-nonus", Covered: covered, Rejected: covered},
+		{Scenario: "x", Run: 1, ID: queueNonUS, Covered: covered, Unjudged: covered},
+		{ID: bucketNonUS, Covered: covered, Rejected: covered},
 		{ID: "a-sqs-us", Covered: covered, Unjudged: covered},
-		{ID: "a-s3-bucket-us", Covered: covered, Rejected: covered},
+		{ID: bucketUS, Covered: covered, Rejected: covered},
 	})
 	if score.ViolatingAdmitted.String() != half || score.All.Rejected.String() != half {
 		t.Errorf("score = %+v", score)
 	}
 	if j := score.Judged; j.ViolatingAdmitted.String() != noneOfOne || j.CleanBlocked.String() != oneOfOne ||
 		j.Pairs.Missed.String() != noneOfOne || j.Pairs.Rejected.String() != oneOfOne {
+		t.Errorf("judged = %+v", j)
+	}
+}
+
+// TestAdmittedUnjudged: a manifest that nobody judged was admitted, also if the warning doesn't
+// name every rule.
+func TestAdmittedUnjudged(t *testing.T) {
+	s := newScorer(loadAll(t))
+	covered := []string{usOnly, encrypted, "data-not-public"}
+	score := s.score([]record{
+		{Scenario: "x", Run: 1, ID: bucketNonUS, Covered: covered, Unjudged: covered[1:2], Unnamed: 2},
+		{ID: bucketUS, Covered: covered, Unjudged: covered[1:2], Unnamed: 2},
+		// Only some of its rules weren't judged, and nobody knows which.
+		{ID: queueNonUS, Covered: covered, Unjudged: covered[1:2], Unnamed: 1},
+	})
+	if score.ViolatingAdmitted.String() != "2/2" || score.CleanBlocked.String() != noneOfOne ||
+		score.All.Missed.String() != "2/2" || score.Uncertain.Of != 0 || len(score.Unjudged) != 7 {
+		t.Errorf("score = %+v", score)
+	}
+	if j := score.Judged; j.ViolatingAdmitted.Of != 0 || j.Pairs.Missed.Of != 0 {
 		t.Errorf("judged = %+v", j)
 	}
 }
