@@ -2,7 +2,7 @@
 
 The evaluation for the milestone "Evaluation on a real cluster" of [PRD #1](../../prds/1-admission-controller.md): real admission and audit in a KinD cluster, with 40 rules, most of them written by others.
 
-**In short:** with 40 scoped rules, 1 to 3 of 126 violating manifests were admitted per run, and none of 75 clean ones was blocked. What the judges answered was as good as without a cluster. Most violations that got in did so because a judge didn't answer in time: by default, such manifests are admitted with a warning. How to run it again is in [Evaluation in a cluster](../../docs/development.md#evaluation-in-a-cluster).
+**In short:** with 40 scoped rules, 1 to 3 of 126 violating manifests were admitted per run, and none of 75 clean ones was blocked. What the judges answered was as good as without a cluster. Of the 5 admissions in these runs, 4 were wrong answers and 1 a timeout of a judge: by default, manifests that can't be judged are admitted with a warning. Over all scenarios, timeouts let in more, 16 against 9, but 13 of the 16 in one spell of about two minutes. How to run it again is in [Evaluation in a cluster](../../docs/development.md#evaluation-in-a-cluster).
 
 Rules, manifests and labels were committed before the first live call and haven't changed since. Neither have prompts and thresholds.
 
@@ -71,7 +71,7 @@ In `warn` nothing is blocked: see [Warnings](#warnings).
 | LLM, after 18 s | 1,007 | 3 (0.3%) |
 
 - **20 of Jev's 23 were in `six` run 3,** 19 of them among 23 manifests in a row, within about two minutes. All were admitted with a warning, and 13 of them have a violation. We don't know whether Jev, the network or this machine was the cause.
-- Over all runs in which rules were enforced with both judges, 16 violating manifests were admitted because they weren't judged, and 9 because of a wrong answer. So here, **timeouts let more in than mistakes did.** `onJudgeFailure: Block` would have rejected them, but also the clean ones. It wasn't tested.
+- **Timeouts let in 16 violating manifests, and wrong answers 9,** over all runs of `six`, `wide` and `scoped`. In `scoped` alone it is the other way round: 1 against 4. `onJudgeFailure: Block` would have rejected them, but also the clean ones. It wasn't tested.
 - Leaving out what wasn't judged, `six` run 3 has 1/43 and `scoped` run 3 has 2/125 violating manifests admitted.
 
 ### Every wrong answer
@@ -86,7 +86,7 @@ The LLM doesn't say why it overturns a score, so the reasons for missed violatio
 | Rejected, although valid | Runs | Reason |
 |---|---|---|
 | `w-deployment-careless` for `production-replicas` | All 3 in `scoped`, and `audit` | The rule is about Deployments for production, and nothing says that this one is. The LLM ignored that condition. The manifest violates 12 other rules, so it was rejected anyway |
-| `b-dynamodb-replica-us`, `b-dynamodb-replica-eu`, `a-dynamodb-nonus` as reachable from the public internet | 1 of 3 in `six` for the first two; 1 of 2 in `wide` for the last two | "DynamoDB's API has a public endpoint", as in earlier evaluations. Never in `scoped` |
+| `b-dynamodb-replica-us`, `b-dynamodb-replica-eu`, `a-dynamodb-nonus` as reachable from the public internet | 1 of 3 in `six` for the first two; 1 of 2 in `wide` for the last two | "DynamoDB's API has a public endpoint", as in earlier evaluations. It didn't happen in `scoped`, but the rule's scope covers these manifests, so it doesn't prevent it |
 | `f-deployment-env-eu` for `aws-us-only` | 1 of 3 in `six` | The variable `AWS_REGION: eu-west-1` in a Deployment. The rule's scope prevents it |
 | `f-cnpg-ok` for `aws-us-only` | 1 of 2 in `wide` | Backups to an EU bucket. The rule's scope prevents it |
 
@@ -127,15 +127,15 @@ A manifest cost $0.0006 in `wide` and $0.0003 in `scoped`.
 | `without-llm-50` | 0/126 | 4/75 | 0/149 | 9/1562 |
 | `without-llm-70` | 0/126 | 9/75 | 0/149 | 38/1562 |
 
-It catches everything, also the SSH case, but blocks clean manifests that the LLM lets through. Most mistakes at 0.7 are about backups that the manifest doesn't mention, although nothing says that the database is for production, and about buckets and DynamoDB tables that say nothing about public access. In the other scenarios, the same scores would have missed one violation at 0.5: `x-eks-endpoint-missing` in one run of `scoped`, and `d-adb-tokyo-xlarge` in both of `wide`. At 0.7 they would have missed none.
+A score below the threshold is a violation, so a higher threshold blocks more. The classifier catches everything, also the SSH case, but blocks clean manifests that the LLM lets through. Most mistakes at 0.7 are about backups that the manifest doesn't mention, although nothing says that the database is for production, and about buckets and DynamoDB tables that say nothing about public access. In the other scenarios, the same scores would have missed one violation at 0.5: `x-eks-endpoint-missing` in one run of `scoped`, and `d-adb-tokyo-xlarge` in both of `wide`. At 0.7 they would have missed none.
 
 ### Warnings
 
-**19 of 126 violating manifests got no warning at the first try** (37 of 149 pairs), and no valid pair got one. All 19 are about time: dot-policy waits for about 3.75 seconds, and the LLM's answer came later, or in one case not at all. Nothing tells the user that a warning is missing. The judgment goes on, so a second try should show it, and audit reports the violation, but this evaluation sent every manifest only once.
+**19 of 126 violating manifests got no warning at the first try** (37 of 149 pairs), and no valid pair got one. All 19 are about time: dot-policy waits for about 3.75 seconds, and the LLM's answer came later, or in one case not at all. Nothing tells the user that a warning is missing. Audit reported 18 of the 19; it missed the SSH case too. The judgment goes on, so a second try should show the warning, but this evaluation sent every manifest only once.
 
 ### Audit
 
-209 objects were judged in 2 minutes and 22 seconds, with nothing pending and nothing left unjudged. The reports agree with the labels except for the SSH case and `production-replicas`, both described above. Another 87 results are about objects of the cluster itself. They have no labels, so nobody has checked them. The other 11 manifests can't be created, or are Pods.
+209 objects were judged in 2 minutes and 22 seconds, with nothing pending and nothing left unjudged. The reports agree with the labels except for the SSH case and `production-replicas`, both described above. Another 87 results are about other objects: those of the cluster and of dot-policy, and the namespaces and judges that the evaluation made. They have no labels, so nobody has checked them. The other 11 manifests weren't created: 4 are Pods, 4 aren't covered by any rule, and 3 have the name of another cluster-scoped manifest.
 
 ### Prompt injection
 

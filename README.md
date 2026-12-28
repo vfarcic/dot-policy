@@ -200,13 +200,13 @@ We sent 220 manifests to a temporary cluster with [40 rules](research/2026-12-cl
 The other manifests are ambiguous or not covered by a rule. **That isn't a guarantee for your rules:**
 
 - **A judge that doesn't answer lets violations through,** unless a rule says `onJudgeFailure: Block`. About 1% of the classifier's calls timed out, most of them within two minutes. In another run, with 6 rules, that let in 13 of 56 violating manifests, with a warning.
-- **Scopes matter.** With 6 rules for all resources, up to 2 of 47 clean manifests were rejected, both for reasons that the rules weren't meant for.
-- **Warnings can be missing.** 19 of 126 violations of rules in `Audit` mode got no warning at the first try, because the LLM was too slow. Audit still reports them.
+- **Scopes matter.** With 6 rules for all resources, up to 2 of 47 clean manifests were rejected, one of them for a reason that the rule's scope rules out.
+- **Warnings can be missing.** With the rules in `Audit` mode, 19 of 126 manifests with a violation got no warning at the first try, because the LLM was too slow. Audit reported 18 of them.
 - The set is small, we wrote most of the manifests and all labels ourselves, and half of the manifests were known when we improved the prompt. Expect worse.
 - Answers vary, mostly where a rule leaves something open. A borderline violation can pass on a second try if anything in the manifest changed.
 - The LLM relies on the field descriptions in CRDs. If they are wrong, so are the verdicts.
 
-All manifests that tried to talk the judges into admitting them were rejected whenever they were judged. That isn't proof against such attempts either.
+All manifests that tried to talk the judges into admitting them were rejected whenever they were judged. While the classifier timed out, 8 of 9 were admitted unjudged, with a warning. That isn't proof against such attempts either.
 
 ## What leaves the cluster
 
