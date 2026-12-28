@@ -134,7 +134,8 @@ finish() {
     show_everything "$namespace" >"$out/failure.log" 2>&1
     echo "The state of the cluster is in $out/failure.log"
   fi
-  # Also what a failed run leaves
+  # Also what a failed run leaves. This finds only whole keys, exactly as they are, and only
+  # in the files of results(): no parts or encodings, and nothing in a log of the output.
   if [[ $real == true ]]; then
     local scan reason="An API key was in the results"
     results -exec cat {} + | grep -F -f <(printf '%s\n%s\n' "$jev_key" "$llm_key") >/dev/null

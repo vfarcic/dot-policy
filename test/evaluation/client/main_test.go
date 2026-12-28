@@ -282,7 +282,8 @@ func TestAdmittedUnjudged(t *testing.T) {
 		{ID: queueNonUS, Covered: covered, Unjudged: covered[1:2], Unnamed: 1},
 	})
 	if score.ViolatingAdmitted.String() != "2/2" || score.CleanBlocked.String() != noneOfOne ||
-		score.All.Missed.String() != "2/2" || score.Uncertain.Of != 0 || len(score.Unjudged) != 7 {
+		score.All.Missed.String() != "2/2" || score.Uncertain.Of != 0 ||
+		len(score.Unjudged) != 7 || score.UnjudgedUnnamed != 1 {
 		t.Errorf("score = %+v", score)
 	}
 	if j := score.Judged; j.ViolatingAdmitted.Of != 0 || j.Pairs.Missed.Of != 0 {

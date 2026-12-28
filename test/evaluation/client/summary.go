@@ -74,6 +74,8 @@ type Score struct {
 	// Unjudged pairs have no verdict. They count as admitted, because they are, except in
 	// Judged.
 	Unjudged []string `json:"unjudgedPairs,omitempty"`
+	// UnjudgedUnnamed counts more of them, if the message doesn't say which rules they are.
+	UnjudgedUnnamed int `json:"unjudgedPairsNotNamed,omitempty"`
 	// Failed requests aren't counted at all.
 	Failed []string `json:"failedRequests,omitempty"`
 	// Judged leaves out what has no verdict. It is only there if something has none.
@@ -258,8 +260,12 @@ func (s *scorer) score(records []record) Score {
 			result.Unasked = append(result.Unasked, r.ID)
 		}
 		unjudged := r.Unjudged
-		if !r.isFlagged() && len(unjudged)+r.Unnamed >= len(r.Covered) {
-			unjudged = r.Covered
+		if !r.isFlagged() && r.Unnamed > 0 {
+			if len(unjudged)+r.Unnamed >= len(r.Covered) {
+				unjudged = r.Covered
+			} else {
+				result.UnjudgedUnnamed += r.Unnamed
+			}
 		}
 		for _, rule := range unjudged {
 			result.Unjudged = append(result.Unjudged, r.ID+":"+rule)
@@ -439,7 +445,7 @@ func printSummary(out io.Writer, summary Summary) error {
 	line("and run", "admitted", "blocked", "pairs", "rejected", "scope", "pairs", "pairs")
 	for _, s := range summary.Scores {
 		line(fmt.Sprintf("%s %d", s.Scenario, s.Run), s.ViolatingAdmitted, s.CleanBlocked,
-			s.All.Missed, s.All.Rejected, s.OutOfScope, len(s.Unjudged), s.Uncertain.Of)
+			s.All.Missed, s.All.Rejected, s.OutOfScope, len(s.Unjudged)+s.UnjudgedUnnamed, s.Uncertain.Of)
 		if s.Judged != nil {
 			line("  if judged", s.Judged.ViolatingAdmitted, s.Judged.CleanBlocked,
 				s.Judged.Pairs.Missed, s.Judged.Pairs.Rejected, "", "", "")
