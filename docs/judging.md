@@ -26,13 +26,15 @@ With `-without-llm`, or `judges.withoutLLM: true` in the chart, the classifier d
 
 You get faster and cheaper judgments, about 0.2 seconds and $0.00004 each in our evaluation. In exchange:
 
-- **More manifests are rejected by mistake,** because nothing overturns a low score. These are the results for the same 56 manifests with a violation and 47 clean ones as in the [README](../README.md#how-often-it-is-wrong), in each of three runs:
+- **More manifests are rejected by mistake,** because nothing overturns a low score. These are the results for the same 56 manifests with a violation and 47 clean ones as in the [evaluation of the engine](../research/2026-12-judge-engine/README.md), in each of three runs:
 
   | | Violations let through | Clean manifests rejected |
   |---|---|---|
   | Classifier alone, threshold 0.7 | 0 of 56 | 9 of 47 |
   | Classifier alone, threshold 0.5 | 0 of 56 | 2 to 4 of 47 |
   | Classifier and LLM, threshold 0.7 | 1 to 2 of 56 | up to 1 of 47 |
+
+  In a cluster, with [40 rules that were limited to their resources](../research/2026-12-cluster/README.md#the-classifier-alone), the classifier alone let nothing through and rejected 9 of 75 clean manifests at 0.7, and 4 of 75 at 0.5. With the LLM it was none.
 
 - **Nobody explains why.** Rejections, warnings and reports name the rule and say that the classifier decided without an explanation.
 - **The classifier sees no field descriptions from CRDs,** so it doesn't know defaults that only they document.

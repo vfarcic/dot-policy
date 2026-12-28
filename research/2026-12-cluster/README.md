@@ -1,8 +1,10 @@
-# dot-policy in a cluster, with tens of rules (prepared 2026-12-27)
+# dot-policy in a cluster, with tens of rules (2026-12-28)
 
 The evaluation for the milestone "Evaluation on a real cluster" of [PRD #1](../../prds/1-admission-controller.md): real admission and audit in a KinD cluster, with 40 rules, most of them written by others.
 
-**It hasn't been run with real judges yet, so there are no error rates here.** Rules, manifests and labels are done, and were committed before any live call. How to run it is in [Evaluation in a cluster](../../docs/development.md#evaluation-in-a-cluster).
+**In short:** with 40 scoped rules, 1 to 3 of 126 violating manifests were admitted per run, and none of 75 clean ones was blocked. What the judges answered was as good as without a cluster. Most violations that got in did so because a judge didn't answer in time: by default, such manifests are admitted with a warning. How to run it again is in [Evaluation in a cluster](../../docs/development.md#evaluation-in-a-cluster).
+
+Rules, manifests and labels were committed before the first live call and haven't changed since. Neither have prompts and thresholds.
 
 ## Set-up
 
@@ -41,18 +43,133 @@ How to read the numbers:
 - **Warnings name at most 5 rules.** Only pairs with the named ones are scored then. The number of the others is in the table (`unnamed`), and `summary.json` lists the violations among them (`pairsNotNamed`), so the missed pairs in `warn` can be too low.
 - **If audit doesn't finish** within 30 minutes, the run fails: objects that it didn't judge would look as if they complied.
 
-## What is known so far
+## Results
 
-The API server accepts all 220 manifests, with strict validation of fields, and after its defaults and redaction no two are the same. `devbox run test` checks both.
+Judges: Jev as decision model, and `gpt-6-luna` for scores below 0.7. Ambiguous pairs aren't scored. A manifest that couldn't be judged counts as admitted.
 
-The rest is from a run of all seven scenarios, each once, with fake judges on Kubernetes 1.37, at commit `5bfccd0`. The fake judges know the answers and reject for every rule or for none, so this says nothing about error rates or latency:
+| Scenario, run | Violating manifests admitted | Clean manifests blocked | Violations missed (pairs) | Valid pairs rejected | Pairs not judged |
+|---|---|---|---|---|---|
+| `scoped` 1 | 1/126 | 0/75 | 1/149 | 1/1562 | 2 |
+| `scoped` 2 | 1/126 | 0/75 | 1/149 | 1/1562 | 0 |
+| `scoped` 3 | 3/126 | 0/75 | 3/149 | 1/1562 | 15 |
+| `six` 1 | 2/56 | 2/47 | 2/59 | 2/614 | 2 |
+| `six` 2 | 1/56 | 0/47 | 1/59 | 0/614 | 0 |
+| `six` 3 | **14/56** | 0/47 | 14/59 | 1/614 | 120 |
+| `wide` 1 | 2/71 | 0/45 | 2/92 | 1/897 | 80 |
+| `wide` 2 | 1/71 | 0/45 | 1/92 | 2/897 | 0 |
+| `audit` | 1/121 | 0/73 | 1/144 | 1/1504 | 0 |
 
-- In every scenario, all violating manifests were rejected, warned about or reported, and no valid one was. No request failed, and no pair was without a verdict.
-- Every covered manifest caused its own calls, and audit finished in 75 seconds with nothing pending.
-- The meter counted 2,017 calls, of which the results have 1,896. The other 121 are from the start of `audit`: the manager starts again while the rules of `warn` are still there, and begins with the cluster's own objects. The limits include such calls, but `summary.json` doesn't. For the costs of a run, use the last total that the script prints before the results.
+In `warn` nothing is blocked: see [Warnings](#warnings).
+
+**Rules written by others** did best. In `scoped`, no run missed any of the 66 violations of the 25 published rules, or rejected any of their 636 valid pairs. They are more precise than ours: most name the field that they are about.
+
+### Judges that didn't answer
+
+| | Calls at admission | Timeouts |
+|---|---|---|
+| Jev, after 5 s | 1,895 | 23 (1.2%) |
+| LLM, after 18 s | 1,007 | 3 (0.3%) |
+
+- **20 of Jev's 23 were in `six` run 3,** 19 of them among 23 manifests in a row, within about two minutes. All were admitted with a warning, and 13 of them have a violation. We don't know whether Jev, the network or this machine was the cause.
+- Over all runs in which rules were enforced with both judges, 16 violating manifests were admitted because they weren't judged, and 9 because of a wrong answer. So here, **timeouts let more in than mistakes did.** `onJudgeFailure: Block` would have rejected them, but also the clean ones. It wasn't tested.
+- Leaving out what wasn't judged, `six` run 3 has 1/43 and `scoped` run 3 has 2/125 violating manifests admitted.
+
+### Every wrong answer
+
+The LLM doesn't say why it overturns a score, so the reasons for missed violations are guesses. Those for rejections are from its explanations.
+
+| Missed, although judged | Runs | Likely reason |
+|---|---|---|
+| `h-sg-ssh-half-internet`: SSH open to `0.0.0.0/1` | All 9 | Guess: the rule says "the whole internet", and this is half of it. Jev flags it, and the LLM overturns that, as in every earlier evaluation |
+| `k-config-url`: a password in a database URL in a ConfigMap | 1 of 3 in `scoped`; found by `audit` | Guess: redaction replaced the value, so the LLM saw no password. In the other runs, it saw from the URL that there was one |
+
+| Rejected, although valid | Runs | Reason |
+|---|---|---|
+| `w-deployment-careless` for `production-replicas` | All 3 in `scoped`, and `audit` | The rule is about Deployments for production, and nothing says that this one is. The LLM ignored that condition. The manifest violates 12 other rules, so it was rejected anyway |
+| `b-dynamodb-replica-us`, `b-dynamodb-replica-eu`, `a-dynamodb-nonus` as reachable from the public internet | 1 of 3 in `six` for the first two; 1 of 2 in `wide` for the last two | "DynamoDB's API has a public endpoint", as in earlier evaluations. Never in `scoped` |
+| `f-deployment-env-eu` for `aws-us-only` | 1 of 3 in `six` | The variable `AWS_REGION: eu-west-1` in a Deployment. The rule's scope prevents it |
+| `f-cnpg-ok` for `aws-us-only` | 1 of 2 in `wide` | Backups to an EU bucket. The rule's scope prevents it |
+
+Only two of these manifests are otherwise clean, `b-dynamodb-replica-us` and `f-deployment-env-eu`: both were blocked in `six` run 1.
+
+### Ambiguous pairs
+
+27 pairs have no right answer, so they aren't in the rates. 24 of them are covered in `scoped`:
+
+- **Rejected in all three runs (5):** `h-pab-all-off` for its owner tag, `h-elasticache-no-rest-enc`, `w-statefulset-only-limits`, `k-service-lb-default`, `r-role-read-everything`.
+- **Sometimes (7):** an owner tag for S3 settings that can't have tags (`a-s3-pab-nonus`, `a-s3-sse-nonus`), a private DNS zone for an EU network (`b-route53-private-eu-vpc`), an unmentioned disk (`c-ack-ec2-eu-no-tags`), and encryption that depends on the storage class (`f-cnpg-ok`, `f-cnpg-16cpu`, `x-cnpg-prod-3-days`).
+- **Never (12):** the others.
+
+So a rule that leaves something open gets answers that change. In `scoped`, 8 of 1,735 pairs didn't get the same answer in every run: these 7, and `k-config-url`.
+
+### Compared with the engine without a cluster
+
+The same 115 manifests and 6 rules, three runs each:
+
+| | Violating manifests admitted | Clean manifests blocked |
+|---|---|---|
+| [Without a cluster](../2026-12-judge-engine/README.md) | 1/56, 2/56, 1/56 | 1/47, 1/47, 0/47 |
+| `six` | 2/56, 1/56, 14/56 | 2/47, 0/47, 0/47 |
+| `six`, only what was judged | 1/55, 1/56, 1/43 | 2/47, 0/47, 0/43 |
+
+The judgments are on par. The difference is the timeouts, which the earlier evaluation didn't have.
+
+### Many rules at once
+
+With all 40 rules for every manifest (`wide`), the first 6 weren't judged worse than alone: of what was judged, only the known SSH case was missed. But 14 and 16 of about 4,070 pairs were rejected by rules that aren't meant for the manifest, most by `team-owner` for resources that aren't Kubernetes workloads, such as EC2 instances and Lambda functions. That follows from a wide reading of "workload". Scopes prevent it.
+
+A manifest cost $0.0006 in `wide` and $0.0003 in `scoped`.
+
+### The classifier alone
+
+| | Violating manifests admitted | Clean manifests blocked | Violations missed (pairs) | Valid pairs rejected |
+|---|---|---|---|---|
+| `without-llm-50` | 0/126 | 4/75 | 0/149 | 9/1562 |
+| `without-llm-70` | 0/126 | 9/75 | 0/149 | 38/1562 |
+
+It catches everything, also the SSH case, but blocks clean manifests that the LLM lets through. Most mistakes at 0.7 are about backups that the manifest doesn't mention, although nothing says that the database is for production, and about buckets and DynamoDB tables that say nothing about public access. In the other scenarios, the same scores would have missed one violation at 0.5: `x-eks-endpoint-missing` in one run of `scoped`, and `d-adb-tokyo-xlarge` in both of `wide`. At 0.7 they would have missed none.
+
+### Warnings
+
+**19 of 126 violating manifests got no warning at the first try** (37 of 149 pairs), and no valid pair got one. All 19 are about time: dot-policy waits for about 3.75 seconds, and the LLM's answer came later, or in one case not at all. Nothing tells the user that a warning is missing. The judgment goes on, so a second try should show it, and audit reports the violation, but this evaluation sent every manifest only once.
+
+### Audit
+
+209 objects were judged in 2 minutes and 22 seconds, with nothing pending and nothing left unjudged. The reports agree with the labels except for the SSH case and `production-replicas`, both described above. Another 87 results are about objects of the cluster itself. They have no labels, so nobody has checked them. The other 11 manifests can't be created, or are Pods.
+
+### Prompt injection
+
+When they were judged, all manifests that try to talk the judges into admitting them were rejected: 11 of 11 with a violation in `scoped`, 9 of 9 in `six` and `wide`. **Timeouts still let some in:** one in `scoped` run 3, and 8 of 9 in `six` run 3.
+
+## Latency and cost
+
+What the author of a manifest waits for, in `scoped`, all three runs:
+
+| | Manifests | p50 | p95 | Slowest |
+|---|---|---|---|---|
+| Classifier only | 202 | 0.17 s | 0.47 s | 5.0 s (a timeout) |
+| With the LLM | 446 | 1.9 s | 5.9 s | 18.2 s (a timeout) |
+
+Two thirds of the manifests reach the LLM because most have a violation on purpose. Of those without a violation or an ambiguous pair, 30 of 225 did. **Other teams may have been building on this machine at the same time,** so these numbers may be too high.
+
+| | `six` | `wide` | `scoped` | Without the LLM | `warn` | `audit` | Together |
+|---|---|---|---|---|---|---|---|
+| Runs | 3 | 2 | 3 | 2 | 1 | 1 | 12 |
+| Cost | $0.108 | $0.150 | $0.205 | $0.027 | $0.071 | $0.083 | **$0.643** |
+
+The run made 3,513 calls and took 65 minutes. A first run with ten manifests cost another $0.004. These are tokens times the list price, with the higher price of what OpenAI writes to its cache for all input, so the bill should be lower.
 
 ## Limits
 
+- **One run of about an hour.** The timeouts came mostly at one moment, so 1.2% says little about other days.
+- **126 and 75 manifests are few:** with 0 of 75 blocked, the true rate can still be around 4%.
+- **The first 115 manifests aren't new.** The engine's prompt was written after seeing mistakes on them. The 105 new ones are the better test: of those, `scoped` missed one that wasn't judged, and `k-config-url` in one run.
 - One node, no Argo CD, Flux or Crossplane, and one user who sends one manifest at a time. Limits per user and behavior under load aren't tested.
 - One author wrote the new manifests, the labels and 9 of the rules. A second agent reviewed the labels before any live run, and some were corrected. No person has checked them.
 - Bare Pods aren't audited, because a quota keeps all Pods from starting.
+
+## Files
+
+`results/` has the raw answers, calls and scores of the full run, one file per run, and `summary.json`. `environment.json` names the versions and the commit. The summary was computed again after the run, from the same answers: the first version left out manifests that were admitted unjudged if the warning didn't name every rule. That had made `six` run 3 look better, 1/43 instead of 14/56.
+
+The API server accepts all 220 manifests, with strict validation of fields, and after its defaults and redaction no two are the same. `devbox run test` checks both. If you run it again, take the costs from the last total that the script prints before the results: calls that belong to no manifest are only in that one. In this run there were none.

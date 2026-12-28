@@ -7,7 +7,7 @@
 
 ## To be confirmed by the user
 
-This is the only list of open choices. **The first table needs you:** the first release and the evaluation on a real cluster wait for it. Choices 1 to 48 are built and in use, so nothing waits for an answer there. The sections below have the reasons. Missing numbers are choices that the user has made since; they are under [Decided by the user](#decided-by-the-user).
+This is the only list of open choices. **The first table needs you:** the first release and the milestone of the evaluation wait for it. Choices 1 to 48 are built and in use, so nothing waits for an answer there. The sections below have the reasons. Missing numbers are choices that the user has made since; they are under [Decided by the user](#decided-by-the-user).
 
 **Needs you, because nobody else can do or decide it:**
 
@@ -17,7 +17,7 @@ This is the only list of open choices. **The first table needs you:** the first 
 | Renovate merges updates by itself, and every merge that changes the image or the chart is published. No check on a PR notices a malicious or broken update of what only `publish.yml` uses (login, Buildx, BuildKit, attest). A malicious Go module or base image gets into the image | It stays that way (`renovate.json`) | No automatic merge for what only `publish.yml` uses, and a waiting period (`minimumReleaseAge`) of some days for the rest |
 | Anyone who can push to `main` can publish: the branch isn't protected | It stays that way | A ruleset in GitHub's settings that requires pull requests and their checks |
 | Which rate limits your accounts at OpenAI and Jev have, and whether Jev counts requests that it refuses | One user may be able to keep the rules from being judged for minutes, for everybody | Compare them with [the numbers in the documentation](../docs/admission.md#rate-limits-of-the-providers) |
-| Running the evaluation in a cluster with the real judges. You approved the runs on 2026-12-27. On 2026-12-28 the small one started twice, but the machine has too few inotify instances for a second KinD cluster, so kube-proxy didn't start. Nothing was sent to the judges | There are no error rates from a cluster, and the milestone waits. [Everything is ready](../research/2026-12-cluster/README.md), and a run of all scenarios with fake judges passed | Raise the limit on the machine, `sudo sysctl fs.inotify.max_user_instances=512`, or free it of other clusters. Then the two commands with real judges in [Evaluation in a cluster](../docs/development.md#evaluation-in-a-cluster) can run, the small one first |
+| Whether [the evaluation in a cluster](../research/2026-12-cluster/README.md) is enough for its milestone. It ran on 2026-12-28 with real judges, for $0.65: with 40 scoped rules, 1 to 3 of 126 violating manifests were admitted per run, and 0 of 75 clean ones blocked. Timeouts of the judges let in more than wrong answers did | The milestone isn't ticked | Yes for a first release, with `Audit` as the default mode. For `Enforce`, watch how often the judges don't answer |
 | Whether the milestone also needs a cluster with Crossplane | KinD has no operators, so the limits for service accounts (choice 12) stay untested with real ones | Yes, but later, in `Audit` mode |
 
 **Judging and admission** ([When something can't be judged](#when-something-cant-be-judged), [Webhook](#webhook)):

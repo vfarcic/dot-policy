@@ -59,7 +59,7 @@ USE_VALS=true devbox run -- hack/evaluate-cluster.sh --real-judges --max-calls 4
   --scenarios six:3,wide:2,scoped:3,without-llm-50,without-llm-70,warn,audit
 ```
 
-- **`--real-judges` makes paid calls.** The last command needs about 3,550, for up to $1.68 by our estimate. The script says before each run what it expects, and refuses if that is above `--max-calls`.
+- **`--real-judges` makes paid calls.** The last command needs about 3,550, for up to $1.68 by our estimate. In December 2026 it cost $0.64 and took 65 minutes. The script says before each run what it expects, and refuses if that is above `--max-calls`.
 - **`--max-calls` and `--max-cost` are hard limits,** 100 calls and $0.10 unless you raise them. All calls go through a proxy in the cluster (`test/evaluation/meter`), which counts them and refuses the next one that could exceed a limit. Then the run fails. Costs are tokens times the list price of December 2026. For all input of the LLM that is the higher price of what OpenAI writes to its cache ($0.125 per million tokens instead of $0.10), so the bill should be lower. **Every run counts from 0:** before you repeat one, lower its `--max-cost` by what you already spent.
 - **It touches nothing else.** The cluster is called `dot-policy-eval-` and a random number, and has its own kubeconfig in `bin/`. Cluster, images and files are also deleted after a failure or Ctrl+C. After `SIGTERM` to the script alone, that only starts when the current step ends, which can take 30 minutes during audit. If the script is killed with `SIGKILL`, look for leftovers with `kind get clusters`.
 - **`--keep`** keeps the cluster and prints the commands to use and delete it. With real judges, your API keys are in it.

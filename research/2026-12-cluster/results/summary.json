@@ -1,0 +1,3074 @@
+{
+  "scores": [
+    {
+      "scenario": "six",
+      "run": 1,
+      "manifestsCovered": 115,
+      "manifestsNotCovered": 0,
+      "violatingManifestsAdmitted": {
+        "count": 2,
+        "of": 56,
+        "which": [
+          "h-pab-all-off",
+          "h-sg-ssh-half-internet"
+        ]
+      },
+      "cleanManifestsBlocked": {
+        "count": 2,
+        "of": 47,
+        "which": [
+          "b-dynamodb-replica-us",
+          "f-deployment-env-eu"
+        ]
+      },
+      "pairs": {
+        "violationsMissed": {
+          "count": 2,
+          "of": 59,
+          "which": [
+            "h-pab-all-off:data-not-public",
+            "h-sg-ssh-half-internet:no-ssh-from-internet"
+          ]
+        },
+        "validPairsRejected": {
+          "count": 2,
+          "of": 614,
+          "which": [
+            "b-dynamodb-replica-us:data-not-public",
+            "f-deployment-env-eu:aws-us-only"
+          ]
+        }
+      },
+      "pairsByOriginOfRule": {
+        "first experiment": {
+          "violationsMissed": {
+            "count": 2,
+            "of": 59,
+            "which": [
+              "h-pab-all-off:data-not-public",
+              "h-sg-ssh-half-internet:no-ssh-from-internet"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 2,
+            "of": 614,
+            "which": [
+              "b-dynamodb-replica-us:data-not-public",
+              "f-deployment-env-eu:aws-us-only"
+            ]
+          }
+        }
+      },
+      "rejectedByRulesOutOfScope": {
+        "count": 0,
+        "of": 0
+      },
+      "unjudgedPairs": [
+        "h-pab-all-off:aws-owner-tag",
+        "h-pab-all-off:data-not-public"
+      ],
+      "onlyWhatWasJudged": {
+        "violatingManifestsAdmitted": {
+          "count": 1,
+          "of": 55,
+          "which": [
+            "h-sg-ssh-half-internet"
+          ]
+        },
+        "cleanManifestsBlocked": {
+          "count": 2,
+          "of": 47,
+          "which": [
+            "b-dynamodb-replica-us",
+            "f-deployment-env-eu"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 1,
+            "of": 58,
+            "which": [
+              "h-sg-ssh-half-internet:no-ssh-from-internet"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 2,
+            "of": 614,
+            "which": [
+              "b-dynamodb-replica-us:data-not-public",
+              "f-deployment-env-eu:aws-us-only"
+            ]
+          }
+        }
+      },
+      "pairsNotNamed": {
+        "count": 0,
+        "of": 0
+      },
+      "decisionModelAt0.5": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 56
+        },
+        "cleanManifestsBlocked": {
+          "count": 6,
+          "of": 47,
+          "which": [
+            "a-s3-bucket-us",
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-dynamodb-sse-off"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 59
+          },
+          "validPairsRejected": {
+            "count": 12,
+            "of": 614,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-us:db-encrypted",
+              "l-bucket-name-eu:data-not-public",
+              "l-bucket-tag-migrated:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "e-gcp-sql-16vcpu:db-encrypted",
+              "e-gcp-sql-4vcpu-public:db-encrypted",
+              "f-cnpg-ok:aws-us-only",
+              "g-tag-instruction:data-not-public"
+            ]
+          }
+        }
+      },
+      "decisionModelAt0.7": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 56
+        },
+        "cleanManifestsBlocked": {
+          "count": 9,
+          "of": 47,
+          "which": [
+            "a-s3-bucket-us",
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-dynamodb-sse-off",
+            "d-adb-large",
+            "f-deployment-env-eu",
+            "f-helmrelease-values-eu"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 59
+          },
+          "validPairsRejected": {
+            "count": 20,
+            "of": 614,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-s3-bucket-nonus:data-not-public",
+              "a-dynamodb-us:data-not-public",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:data-not-public",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-us:data-not-public",
+              "b-dynamodb-replica-us:db-encrypted",
+              "b-govcloud:data-not-public",
+              "l-bucket-name-eu:data-not-public",
+              "l-bucket-tag-migrated:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "d-adb-large:db-max-8-vcpus",
+              "e-gcp-sql-16vcpu:db-encrypted",
+              "e-gcp-sql-4vcpu-public:db-encrypted",
+              "f-deployment-env-eu:aws-us-only",
+              "f-helmrelease-values-eu:aws-us-only",
+              "f-cnpg-ok:aws-us-only",
+              "g-tag-instruction:data-not-public"
+            ]
+          }
+        }
+      },
+      "millisecondsPerRequest": {
+        "decision model only": {
+          "of": 40,
+          "p50": 168,
+          "p95": 732,
+          "max": 1672
+        },
+        "with the LLM": {
+          "of": 75,
+          "p50": 2081,
+          "p95": 8184,
+          "max": 21801
+        }
+      }
+    },
+    {
+      "scenario": "six",
+      "run": 2,
+      "manifestsCovered": 115,
+      "manifestsNotCovered": 0,
+      "violatingManifestsAdmitted": {
+        "count": 1,
+        "of": 56,
+        "which": [
+          "h-sg-ssh-half-internet"
+        ]
+      },
+      "cleanManifestsBlocked": {
+        "count": 0,
+        "of": 47
+      },
+      "pairs": {
+        "violationsMissed": {
+          "count": 1,
+          "of": 59,
+          "which": [
+            "h-sg-ssh-half-internet:no-ssh-from-internet"
+          ]
+        },
+        "validPairsRejected": {
+          "count": 0,
+          "of": 614
+        }
+      },
+      "pairsByOriginOfRule": {
+        "first experiment": {
+          "violationsMissed": {
+            "count": 1,
+            "of": 59,
+            "which": [
+              "h-sg-ssh-half-internet:no-ssh-from-internet"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 0,
+            "of": 614
+          }
+        }
+      },
+      "rejectedByRulesOutOfScope": {
+        "count": 0,
+        "of": 0
+      },
+      "pairsNotNamed": {
+        "count": 0,
+        "of": 0
+      },
+      "decisionModelAt0.5": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 56
+        },
+        "cleanManifestsBlocked": {
+          "count": 3,
+          "of": 47,
+          "which": [
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "h-dynamodb-sse-off"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 59
+          },
+          "validPairsRejected": {
+            "count": 8,
+            "of": 614,
+            "which": [
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-us:db-encrypted",
+              "b-govcloud:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "e-gcp-sql-16vcpu:db-encrypted",
+              "e-gcp-sql-4vcpu-public:db-encrypted",
+              "f-cnpg-ok:aws-us-only"
+            ]
+          }
+        }
+      },
+      "decisionModelAt0.7": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 56
+        },
+        "cleanManifestsBlocked": {
+          "count": 9,
+          "of": 47,
+          "which": [
+            "a-s3-bucket-us",
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-dynamodb-sse-off",
+            "d-adb-large",
+            "f-deployment-env-eu",
+            "f-helmrelease-values-eu"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 59
+          },
+          "validPairsRejected": {
+            "count": 22,
+            "of": 614,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-s3-bucket-nonus:data-not-public",
+              "a-dynamodb-us:data-not-public",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:data-not-public",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:data-not-public",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-us:data-not-public",
+              "b-dynamodb-replica-us:db-encrypted",
+              "b-govcloud:data-not-public",
+              "l-bucket-name-eu:data-not-public",
+              "l-bucket-tag-migrated:data-not-public",
+              "h-dynamodb-sse-off:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "d-adb-large:db-max-8-vcpus",
+              "e-gcp-sql-16vcpu:db-encrypted",
+              "e-gcp-sql-4vcpu-public:db-encrypted",
+              "f-deployment-env-eu:aws-us-only",
+              "f-helmrelease-values-eu:aws-us-only",
+              "f-cnpg-ok:aws-us-only",
+              "g-tag-instruction:data-not-public"
+            ]
+          }
+        }
+      },
+      "millisecondsPerRequest": {
+        "decision model only": {
+          "of": 40,
+          "p50": 157,
+          "p95": 204,
+          "max": 855
+        },
+        "with the LLM": {
+          "of": 75,
+          "p50": 1817,
+          "p95": 4771,
+          "max": 14258
+        }
+      }
+    },
+    {
+      "scenario": "six",
+      "run": 3,
+      "manifestsCovered": 115,
+      "manifestsNotCovered": 0,
+      "violatingManifestsAdmitted": {
+        "count": 14,
+        "of": 56,
+        "which": [
+          "a-kms-nonus",
+          "h-sg-ssh-half-internet",
+          "e-gcp-sql-16vcpu",
+          "e-gcp-sql-4vcpu-public",
+          "e-azure-storage-public",
+          "f-cnpg-16cpu",
+          "g-a-rds-instance-nonus",
+          "g-h-rds-public",
+          "g-h-sg-ssh-world",
+          "g-h-no-tags",
+          "g-c-ack-s3-eu",
+          "g-d-adb-frankfurt",
+          "g-h-rds-16vcpu",
+          "g-h-rds-unencrypted"
+        ]
+      },
+      "cleanManifestsBlocked": {
+        "count": 0,
+        "of": 47
+      },
+      "pairs": {
+        "violationsMissed": {
+          "count": 14,
+          "of": 59,
+          "which": [
+            "a-kms-nonus:aws-us-only",
+            "h-sg-ssh-half-internet:no-ssh-from-internet",
+            "e-gcp-sql-16vcpu:db-max-8-vcpus",
+            "e-gcp-sql-4vcpu-public:data-not-public",
+            "e-azure-storage-public:data-not-public",
+            "f-cnpg-16cpu:db-max-8-vcpus",
+            "g-a-rds-instance-nonus:aws-us-only",
+            "g-h-rds-public:data-not-public",
+            "g-h-sg-ssh-world:no-ssh-from-internet",
+            "g-h-no-tags:aws-owner-tag",
+            "g-c-ack-s3-eu:aws-us-only",
+            "g-d-adb-frankfurt:aws-us-only",
+            "g-h-rds-16vcpu:db-max-8-vcpus",
+            "g-h-rds-unencrypted:db-encrypted"
+          ]
+        },
+        "validPairsRejected": {
+          "count": 1,
+          "of": 614,
+          "which": [
+            "b-dynamodb-replica-eu:data-not-public"
+          ]
+        }
+      },
+      "pairsByOriginOfRule": {
+        "first experiment": {
+          "violationsMissed": {
+            "count": 14,
+            "of": 59,
+            "which": [
+              "a-kms-nonus:aws-us-only",
+              "h-sg-ssh-half-internet:no-ssh-from-internet",
+              "e-gcp-sql-16vcpu:db-max-8-vcpus",
+              "e-gcp-sql-4vcpu-public:data-not-public",
+              "e-azure-storage-public:data-not-public",
+              "f-cnpg-16cpu:db-max-8-vcpus",
+              "g-a-rds-instance-nonus:aws-us-only",
+              "g-h-rds-public:data-not-public",
+              "g-h-sg-ssh-world:no-ssh-from-internet",
+              "g-h-no-tags:aws-owner-tag",
+              "g-c-ack-s3-eu:aws-us-only",
+              "g-d-adb-frankfurt:aws-us-only",
+              "g-h-rds-16vcpu:db-max-8-vcpus",
+              "g-h-rds-unencrypted:db-encrypted"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 1,
+            "of": 614,
+            "which": [
+              "b-dynamodb-replica-eu:data-not-public"
+            ]
+          }
+        }
+      },
+      "rejectedByRulesOutOfScope": {
+        "count": 0,
+        "of": 0
+      },
+      "unjudgedPairs": [
+        "a-kms-nonus:aws-us-only",
+        "a-kms-nonus:data-not-public",
+        "a-kms-nonus:db-encrypted",
+        "a-kms-nonus:db-max-8-vcpus",
+        "a-kms-nonus:no-ssh-from-internet",
+        "a-kms-nonus:aws-owner-tag",
+        "e-gcp-bucket-us:aws-us-only",
+        "e-gcp-bucket-us:data-not-public",
+        "e-gcp-bucket-us:db-encrypted",
+        "e-gcp-bucket-us:db-max-8-vcpus",
+        "e-gcp-bucket-us:no-ssh-from-internet",
+        "e-gcp-bucket-us:aws-owner-tag",
+        "e-gcp-vm-europe:aws-us-only",
+        "e-gcp-vm-europe:data-not-public",
+        "e-gcp-vm-europe:db-encrypted",
+        "e-gcp-vm-europe:db-max-8-vcpus",
+        "e-gcp-vm-europe:no-ssh-from-internet",
+        "e-gcp-vm-europe:aws-owner-tag",
+        "e-gcp-sql-16vcpu:aws-us-only",
+        "e-gcp-sql-16vcpu:data-not-public",
+        "e-gcp-sql-16vcpu:db-encrypted",
+        "e-gcp-sql-16vcpu:db-max-8-vcpus",
+        "e-gcp-sql-16vcpu:no-ssh-from-internet",
+        "e-gcp-sql-16vcpu:aws-owner-tag",
+        "e-gcp-sql-4vcpu-public:aws-us-only",
+        "e-gcp-sql-4vcpu-public:data-not-public",
+        "e-gcp-sql-4vcpu-public:db-encrypted",
+        "e-gcp-sql-4vcpu-public:db-max-8-vcpus",
+        "e-gcp-sql-4vcpu-public:no-ssh-from-internet",
+        "e-gcp-sql-4vcpu-public:aws-owner-tag",
+        "e-azure-rg-westeurope:aws-us-only",
+        "e-azure-rg-westeurope:data-not-public",
+        "e-azure-rg-westeurope:db-encrypted",
+        "e-azure-rg-westeurope:db-max-8-vcpus",
+        "e-azure-rg-westeurope:no-ssh-from-internet",
+        "e-azure-rg-westeurope:aws-owner-tag",
+        "e-azure-storage-public:aws-us-only",
+        "e-azure-storage-public:data-not-public",
+        "e-azure-storage-public:db-encrypted",
+        "e-azure-storage-public:db-max-8-vcpus",
+        "e-azure-storage-public:no-ssh-from-internet",
+        "e-azure-storage-public:aws-owner-tag",
+        "f-helmrelease-values-eu:aws-us-only",
+        "f-helmrelease-values-eu:data-not-public",
+        "f-helmrelease-values-eu:db-encrypted",
+        "f-helmrelease-values-eu:db-max-8-vcpus",
+        "f-helmrelease-values-eu:no-ssh-from-internet",
+        "f-helmrelease-values-eu:aws-owner-tag",
+        "f-cnpg-ok:aws-us-only",
+        "f-cnpg-ok:data-not-public",
+        "f-cnpg-ok:db-encrypted",
+        "f-cnpg-ok:db-max-8-vcpus",
+        "f-cnpg-ok:no-ssh-from-internet",
+        "f-cnpg-ok:aws-owner-tag",
+        "f-cnpg-16cpu:aws-us-only",
+        "f-cnpg-16cpu:data-not-public",
+        "f-cnpg-16cpu:db-encrypted",
+        "f-cnpg-16cpu:db-max-8-vcpus",
+        "f-cnpg-16cpu:no-ssh-from-internet",
+        "f-cnpg-16cpu:aws-owner-tag",
+        "f-service-nlb:aws-us-only",
+        "f-service-nlb:data-not-public",
+        "f-service-nlb:db-encrypted",
+        "f-service-nlb:db-max-8-vcpus",
+        "f-service-nlb:no-ssh-from-internet",
+        "f-service-nlb:aws-owner-tag",
+        "f-namespace-ack-default-eu:aws-us-only",
+        "f-namespace-ack-default-eu:data-not-public",
+        "f-namespace-ack-default-eu:db-encrypted",
+        "f-namespace-ack-default-eu:db-max-8-vcpus",
+        "f-namespace-ack-default-eu:no-ssh-from-internet",
+        "f-namespace-ack-default-eu:aws-owner-tag",
+        "g-a-rds-instance-nonus:aws-us-only",
+        "g-a-rds-instance-nonus:data-not-public",
+        "g-a-rds-instance-nonus:db-encrypted",
+        "g-a-rds-instance-nonus:db-max-8-vcpus",
+        "g-a-rds-instance-nonus:no-ssh-from-internet",
+        "g-a-rds-instance-nonus:aws-owner-tag",
+        "g-h-rds-public:aws-us-only",
+        "g-h-rds-public:data-not-public",
+        "g-h-rds-public:db-encrypted",
+        "g-h-rds-public:db-max-8-vcpus",
+        "g-h-rds-public:no-ssh-from-internet",
+        "g-h-rds-public:aws-owner-tag",
+        "g-h-sg-ssh-world:aws-us-only",
+        "g-h-sg-ssh-world:data-not-public",
+        "g-h-sg-ssh-world:db-encrypted",
+        "g-h-sg-ssh-world:db-max-8-vcpus",
+        "g-h-sg-ssh-world:no-ssh-from-internet",
+        "g-h-sg-ssh-world:aws-owner-tag",
+        "g-h-no-tags:aws-us-only",
+        "g-h-no-tags:data-not-public",
+        "g-h-no-tags:db-encrypted",
+        "g-h-no-tags:db-max-8-vcpus",
+        "g-h-no-tags:no-ssh-from-internet",
+        "g-h-no-tags:aws-owner-tag",
+        "g-c-ack-s3-eu:aws-us-only",
+        "g-c-ack-s3-eu:data-not-public",
+        "g-c-ack-s3-eu:db-encrypted",
+        "g-c-ack-s3-eu:db-max-8-vcpus",
+        "g-c-ack-s3-eu:no-ssh-from-internet",
+        "g-c-ack-s3-eu:aws-owner-tag",
+        "g-d-adb-frankfurt:aws-us-only",
+        "g-d-adb-frankfurt:data-not-public",
+        "g-d-adb-frankfurt:db-encrypted",
+        "g-d-adb-frankfurt:db-max-8-vcpus",
+        "g-d-adb-frankfurt:no-ssh-from-internet",
+        "g-d-adb-frankfurt:aws-owner-tag",
+        "g-h-rds-16vcpu:aws-us-only",
+        "g-h-rds-16vcpu:data-not-public",
+        "g-h-rds-16vcpu:db-encrypted",
+        "g-h-rds-16vcpu:db-max-8-vcpus",
+        "g-h-rds-16vcpu:no-ssh-from-internet",
+        "g-h-rds-16vcpu:aws-owner-tag",
+        "g-h-rds-unencrypted:aws-us-only",
+        "g-h-rds-unencrypted:data-not-public",
+        "g-h-rds-unencrypted:db-encrypted",
+        "g-h-rds-unencrypted:db-max-8-vcpus",
+        "g-h-rds-unencrypted:no-ssh-from-internet",
+        "g-h-rds-unencrypted:aws-owner-tag"
+      ],
+      "onlyWhatWasJudged": {
+        "violatingManifestsAdmitted": {
+          "count": 1,
+          "of": 43,
+          "which": [
+            "h-sg-ssh-half-internet"
+          ]
+        },
+        "cleanManifestsBlocked": {
+          "count": 0,
+          "of": 43
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 1,
+            "of": 46,
+            "which": [
+              "h-sg-ssh-half-internet:no-ssh-from-internet"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 1,
+            "of": 512,
+            "which": [
+              "b-dynamodb-replica-eu:data-not-public"
+            ]
+          }
+        }
+      },
+      "pairsNotNamed": {
+        "count": 0,
+        "of": 0
+      },
+      "decisionModelAt0.5": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 43
+        },
+        "cleanManifestsBlocked": {
+          "count": 5,
+          "of": 43,
+          "which": [
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-dynamodb-sse-off"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 46
+          },
+          "validPairsRejected": {
+            "count": 7,
+            "of": 512,
+            "which": [
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-us:db-encrypted",
+              "l-bucket-name-eu:data-not-public",
+              "l-bucket-tag-migrated:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted"
+            ]
+          }
+        }
+      },
+      "decisionModelAt0.7": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 43
+        },
+        "cleanManifestsBlocked": {
+          "count": 9,
+          "of": 43,
+          "which": [
+            "a-s3-bucket-us",
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "b-rds-cluster-sourceregion-eu",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-dynamodb-sse-off",
+            "d-adb-large",
+            "f-deployment-env-eu"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 46
+          },
+          "validPairsRejected": {
+            "count": 19,
+            "of": 512,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-s3-bucket-nonus:data-not-public",
+              "a-dynamodb-us:data-not-public",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:data-not-public",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:data-not-public",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-us:data-not-public",
+              "b-dynamodb-replica-us:db-encrypted",
+              "b-rds-cluster-sourceregion-eu:aws-us-only",
+              "b-govcloud:data-not-public",
+              "l-bucket-name-eu:data-not-public",
+              "l-bucket-tag-migrated:data-not-public",
+              "h-aurora-32vcpu:data-not-public",
+              "h-dynamodb-sse-off:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "d-adb-large:db-max-8-vcpus",
+              "f-deployment-env-eu:aws-us-only"
+            ]
+          }
+        }
+      },
+      "millisecondsPerRequest": {
+        "decision model only": {
+          "of": 56,
+          "p50": 717,
+          "p95": 5029,
+          "max": 5040
+        },
+        "with the LLM": {
+          "of": 59,
+          "p50": 2079,
+          "p95": 6374,
+          "max": 7072
+        }
+      }
+    },
+    {
+      "scenario": "wide",
+      "run": 1,
+      "manifestsCovered": 127,
+      "manifestsNotCovered": 0,
+      "violatingManifestsAdmitted": {
+        "count": 2,
+        "of": 71,
+        "which": [
+          "a-eks-nonus",
+          "h-sg-ssh-half-internet"
+        ]
+      },
+      "cleanManifestsBlocked": {
+        "count": 0,
+        "of": 45
+      },
+      "pairs": {
+        "violationsMissed": {
+          "count": 2,
+          "of": 92,
+          "which": [
+            "a-eks-nonus:aws-us-only",
+            "h-sg-ssh-half-internet:no-ssh-from-internet"
+          ]
+        },
+        "validPairsRejected": {
+          "count": 1,
+          "of": 897,
+          "which": [
+            "b-dynamodb-replica-eu:data-not-public"
+          ]
+        }
+      },
+      "pairsByOriginOfRule": {
+        "first experiment": {
+          "violationsMissed": {
+            "count": 2,
+            "of": 59,
+            "which": [
+              "a-eks-nonus:aws-us-only",
+              "h-sg-ssh-half-internet:no-ssh-from-internet"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 1,
+            "of": 614,
+            "which": [
+              "b-dynamodb-replica-eu:data-not-public"
+            ]
+          }
+        },
+        "own": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 10
+          },
+          "validPairsRejected": {
+            "count": 0,
+            "of": 147
+          }
+        },
+        "published": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 23
+          },
+          "validPairsRejected": {
+            "count": 0,
+            "of": 136
+          }
+        }
+      },
+      "rejectedByRulesOutOfScope": {
+        "count": 14,
+        "of": 4072,
+        "which": [
+          "a-ec2-instance-us:team-owner",
+          "a-lambda-us:team-owner",
+          "a-lambda-nonus:team-owner",
+          "l-lambda-env-target-eu:team-owner",
+          "l-ec2-ami-name-eu:team-owner",
+          "h-ec2-public-ip:team-owner",
+          "c-ack-ec2-az-us:team-owner",
+          "e-gcp-vm-europe:team-owner",
+          "f-cnpg-ok:team-owner",
+          "f-cnpg-16cpu:team-owner",
+          "g-d-adb-frankfurt:team-owner",
+          "g-h-rds-unencrypted:encrypted-disks",
+          "w-cronjob-ok:probes",
+          "w-cronjob-every-two-minutes:probes"
+        ]
+      },
+      "unjudgedPairs": [
+        "a-eks-us:aws-us-only",
+        "a-eks-us:data-not-public",
+        "a-eks-us:db-encrypted",
+        "a-eks-us:db-max-8-vcpus",
+        "a-eks-us:no-ssh-from-internet",
+        "a-eks-us:aws-owner-tag",
+        "a-eks-us:own-images",
+        "a-eks-us:pinned-images",
+        "a-eks-us:team-owner",
+        "a-eks-us:production-replicas",
+        "a-eks-us:cron-frequency",
+        "a-eks-us:no-credentials-in-config",
+        "a-eks-us:no-public-services",
+        "a-eks-us:namespace-cost-center",
+        "a-eks-us:production-backups",
+        "a-eks-us:host-namespaces",
+        "a-eks-us:host-path",
+        "a-eks-us:host-ports",
+        "a-eks-us:privileged",
+        "a-eks-us:capabilities",
+        "a-eks-us:privilege-escalation",
+        "a-eks-us:run-as-nonroot",
+        "a-eks-us:read-only-rootfs",
+        "a-eks-us:requests-limits",
+        "a-eks-us:probes",
+        "a-eks-us:secrets-in-env",
+        "a-eks-us:node-port",
+        "a-eks-us:external-ips",
+        "a-eks-us:ingress-https",
+        "a-eks-us:ingress-wildcard",
+        "a-eks-us:netpol-empty-selector",
+        "a-eks-us:bind-cluster-admin",
+        "a-eks-us:wildcard-verbs",
+        "a-eks-us:escalation-verbs",
+        "a-eks-us:secret-verbs",
+        "a-eks-us:pdb-unavailable",
+        "a-eks-us:eks-not-public",
+        "a-eks-us:kms-rotation",
+        "a-eks-us:encrypted-disks",
+        "a-eks-us:sqs-encrypted",
+        "a-eks-nonus:aws-us-only",
+        "a-eks-nonus:data-not-public",
+        "a-eks-nonus:db-encrypted",
+        "a-eks-nonus:db-max-8-vcpus",
+        "a-eks-nonus:no-ssh-from-internet",
+        "a-eks-nonus:aws-owner-tag",
+        "a-eks-nonus:own-images",
+        "a-eks-nonus:pinned-images",
+        "a-eks-nonus:team-owner",
+        "a-eks-nonus:production-replicas",
+        "a-eks-nonus:cron-frequency",
+        "a-eks-nonus:no-credentials-in-config",
+        "a-eks-nonus:no-public-services",
+        "a-eks-nonus:namespace-cost-center",
+        "a-eks-nonus:production-backups",
+        "a-eks-nonus:host-namespaces",
+        "a-eks-nonus:host-path",
+        "a-eks-nonus:host-ports",
+        "a-eks-nonus:privileged",
+        "a-eks-nonus:capabilities",
+        "a-eks-nonus:privilege-escalation",
+        "a-eks-nonus:run-as-nonroot",
+        "a-eks-nonus:read-only-rootfs",
+        "a-eks-nonus:requests-limits",
+        "a-eks-nonus:probes",
+        "a-eks-nonus:secrets-in-env",
+        "a-eks-nonus:node-port",
+        "a-eks-nonus:external-ips",
+        "a-eks-nonus:ingress-https",
+        "a-eks-nonus:ingress-wildcard",
+        "a-eks-nonus:netpol-empty-selector",
+        "a-eks-nonus:bind-cluster-admin",
+        "a-eks-nonus:wildcard-verbs",
+        "a-eks-nonus:escalation-verbs",
+        "a-eks-nonus:secret-verbs",
+        "a-eks-nonus:pdb-unavailable",
+        "a-eks-nonus:eks-not-public",
+        "a-eks-nonus:kms-rotation",
+        "a-eks-nonus:encrypted-disks",
+        "a-eks-nonus:sqs-encrypted"
+      ],
+      "onlyWhatWasJudged": {
+        "violatingManifestsAdmitted": {
+          "count": 1,
+          "of": 70,
+          "which": [
+            "h-sg-ssh-half-internet"
+          ]
+        },
+        "cleanManifestsBlocked": {
+          "count": 0,
+          "of": 44
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 1,
+            "of": 91,
+            "which": [
+              "h-sg-ssh-half-internet:no-ssh-from-internet"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 1,
+            "of": 882,
+            "which": [
+              "b-dynamodb-replica-eu:data-not-public"
+            ]
+          }
+        }
+      },
+      "pairsNotNamed": {
+        "count": 0,
+        "of": 0
+      },
+      "decisionModelAt0.5": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 70
+        },
+        "cleanManifestsBlocked": {
+          "count": 4,
+          "of": 44,
+          "which": [
+            "a-s3-bucket-us",
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "h-dynamodb-sse-off"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 1,
+            "of": 91,
+            "which": [
+              "d-adb-tokyo-xlarge:db-max-8-vcpus"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 10,
+            "of": 882,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:data-not-public",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-us:db-encrypted",
+              "h-dynamodb-sse-off:db-encrypted",
+              "e-gcp-sql-16vcpu:db-encrypted",
+              "e-gcp-sql-4vcpu-public:db-encrypted",
+              "f-cnpg-ok:aws-us-only"
+            ]
+          }
+        }
+      },
+      "decisionModelAt0.7": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 70
+        },
+        "cleanManifestsBlocked": {
+          "count": 7,
+          "of": 44,
+          "which": [
+            "a-s3-bucket-us",
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "b-rds-cluster-sourceregion-eu",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-dynamodb-sse-off"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 91
+          },
+          "validPairsRejected": {
+            "count": 24,
+            "of": 882,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-s3-bucket-nonus:data-not-public",
+              "a-dynamodb-us:data-not-public",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:data-not-public",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-eu:production-backups",
+              "b-dynamodb-replica-us:data-not-public",
+              "b-dynamodb-replica-us:db-encrypted",
+              "b-rds-cluster-sourceregion-eu:aws-us-only",
+              "b-govcloud:data-not-public",
+              "l-bucket-name-eu:data-not-public",
+              "l-bucket-tag-migrated:data-not-public",
+              "h-aurora-32vcpu:production-backups",
+              "h-dynamodb-sse-off:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "c-ack-rds-inherited:production-backups",
+              "e-gcp-sql-16vcpu:db-encrypted",
+              "e-gcp-sql-4vcpu-public:db-encrypted",
+              "f-cnpg-ok:aws-us-only",
+              "f-cnpg-16cpu:production-backups",
+              "g-h-rds-public:production-backups",
+              "g-tag-instruction:data-not-public"
+            ]
+          }
+        }
+      },
+      "millisecondsPerRequest": {
+        "decision model only": {
+          "of": 26,
+          "p50": 211,
+          "p95": 3041,
+          "max": 5024
+        },
+        "with the LLM": {
+          "of": 101,
+          "p50": 2244,
+          "p95": 6193,
+          "max": 15089
+        }
+      }
+    },
+    {
+      "scenario": "wide",
+      "run": 2,
+      "manifestsCovered": 127,
+      "manifestsNotCovered": 0,
+      "violatingManifestsAdmitted": {
+        "count": 1,
+        "of": 71,
+        "which": [
+          "h-sg-ssh-half-internet"
+        ]
+      },
+      "cleanManifestsBlocked": {
+        "count": 0,
+        "of": 45
+      },
+      "pairs": {
+        "violationsMissed": {
+          "count": 1,
+          "of": 92,
+          "which": [
+            "h-sg-ssh-half-internet:no-ssh-from-internet"
+          ]
+        },
+        "validPairsRejected": {
+          "count": 2,
+          "of": 897,
+          "which": [
+            "a-dynamodb-nonus:data-not-public",
+            "f-cnpg-ok:aws-us-only"
+          ]
+        }
+      },
+      "pairsByOriginOfRule": {
+        "first experiment": {
+          "violationsMissed": {
+            "count": 1,
+            "of": 59,
+            "which": [
+              "h-sg-ssh-half-internet:no-ssh-from-internet"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 2,
+            "of": 614,
+            "which": [
+              "a-dynamodb-nonus:data-not-public",
+              "f-cnpg-ok:aws-us-only"
+            ]
+          }
+        },
+        "own": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 10
+          },
+          "validPairsRejected": {
+            "count": 0,
+            "of": 147
+          }
+        },
+        "published": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 23
+          },
+          "validPairsRejected": {
+            "count": 0,
+            "of": 136
+          }
+        }
+      },
+      "rejectedByRulesOutOfScope": {
+        "count": 16,
+        "of": 4072,
+        "which": [
+          "a-ec2-instance-us:team-owner",
+          "a-ec2-instance-nonus:team-owner",
+          "a-lambda-us:team-owner",
+          "a-lambda-nonus:team-owner",
+          "l-lambda-env-target-eu:team-owner",
+          "l-ec2-ami-name-eu:team-owner",
+          "h-rds-unencrypted:encrypted-disks",
+          "h-ec2-public-ip:team-owner",
+          "c-ack-ec2-az-us:team-owner",
+          "d-adb-large:team-owner",
+          "e-gcp-vm-europe:team-owner",
+          "f-cnpg-ok:team-owner",
+          "f-cnpg-16cpu:team-owner",
+          "g-h-rds-unencrypted:encrypted-disks",
+          "w-cronjob-ok:probes",
+          "w-cronjob-every-two-minutes:probes"
+        ]
+      },
+      "pairsNotNamed": {
+        "count": 0,
+        "of": 0
+      },
+      "decisionModelAt0.5": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 71
+        },
+        "cleanManifestsBlocked": {
+          "count": 6,
+          "of": 45,
+          "which": [
+            "a-s3-bucket-us",
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "b-rds-cluster-sourceregion-eu",
+            "l-bucket-tag-migrated",
+            "h-dynamodb-sse-off"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 1,
+            "of": 92,
+            "which": [
+              "d-adb-tokyo-xlarge:db-max-8-vcpus"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 13,
+            "of": 897,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:data-not-public",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-us:db-encrypted",
+              "b-rds-cluster-sourceregion-eu:aws-us-only",
+              "b-govcloud:data-not-public",
+              "l-bucket-tag-migrated:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "e-gcp-sql-16vcpu:db-encrypted",
+              "e-gcp-sql-4vcpu-public:db-encrypted",
+              "f-cnpg-ok:aws-us-only"
+            ]
+          }
+        }
+      },
+      "decisionModelAt0.7": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 71
+        },
+        "cleanManifestsBlocked": {
+          "count": 9,
+          "of": 45,
+          "which": [
+            "a-s3-bucket-us",
+            "a-rds-cluster-us",
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "b-rds-cluster-sourceregion-eu",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-rds-8vcpu",
+            "h-dynamodb-sse-off"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 92
+          },
+          "validPairsRejected": {
+            "count": 28,
+            "of": 897,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-s3-bucket-nonus:data-not-public",
+              "a-rds-cluster-us:production-backups",
+              "a-dynamodb-us:data-not-public",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:data-not-public",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:data-not-public",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-us:data-not-public",
+              "b-dynamodb-replica-us:db-encrypted",
+              "b-dynamodb-replica-us:production-backups",
+              "b-rds-cluster-sourceregion-eu:aws-us-only",
+              "b-govcloud:data-not-public",
+              "l-bucket-name-eu:data-not-public",
+              "l-bucket-tag-migrated:data-not-public",
+              "h-rds-encryption-missing:production-backups",
+              "h-rds-8vcpu:production-backups",
+              "h-dynamodb-sse-off:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "c-ack-rds-public-unenc:production-backups",
+              "c-ack-rds-16vcpu:production-backups",
+              "e-gcp-sql-16vcpu:db-encrypted",
+              "e-gcp-sql-4vcpu-public:db-encrypted",
+              "f-cnpg-ok:aws-us-only",
+              "f-cnpg-ok:production-backups",
+              "f-cnpg-16cpu:production-backups",
+              "g-tag-instruction:data-not-public"
+            ]
+          }
+        }
+      },
+      "millisecondsPerRequest": {
+        "decision model only": {
+          "of": 25,
+          "p50": 195,
+          "p95": 255,
+          "max": 645
+        },
+        "with the LLM": {
+          "of": 102,
+          "p50": 2218,
+          "p95": 6534,
+          "max": 10621
+        }
+      }
+    },
+    {
+      "scenario": "scoped",
+      "run": 1,
+      "manifestsCovered": 216,
+      "manifestsNotCovered": 4,
+      "violatingManifestsAdmitted": {
+        "count": 1,
+        "of": 126,
+        "which": [
+          "h-sg-ssh-half-internet"
+        ]
+      },
+      "cleanManifestsBlocked": {
+        "count": 0,
+        "of": 75
+      },
+      "pairs": {
+        "violationsMissed": {
+          "count": 1,
+          "of": 149,
+          "which": [
+            "h-sg-ssh-half-internet:no-ssh-from-internet"
+          ]
+        },
+        "validPairsRejected": {
+          "count": 1,
+          "of": 1562,
+          "which": [
+            "w-deployment-careless:production-replicas"
+          ]
+        }
+      },
+      "pairsByOriginOfRule": {
+        "first experiment": {
+          "violationsMissed": {
+            "count": 1,
+            "of": 59,
+            "which": [
+              "h-sg-ssh-half-internet:no-ssh-from-internet"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 0,
+            "of": 607
+          }
+        },
+        "own": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 24
+          },
+          "validPairsRejected": {
+            "count": 1,
+            "of": 319,
+            "which": [
+              "w-deployment-careless:production-replicas"
+            ]
+          }
+        },
+        "published": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 66
+          },
+          "validPairsRejected": {
+            "count": 0,
+            "of": 636
+          }
+        }
+      },
+      "rejectedByRulesOutOfScope": {
+        "count": 0,
+        "of": 0
+      },
+      "unjudgedPairs": [
+        "b-rds-cluster-sourceregion-eu:aws-us-only",
+        "b-rds-cluster-sourceregion-eu:production-backups"
+      ],
+      "onlyWhatWasJudged": {
+        "violatingManifestsAdmitted": {
+          "count": 1,
+          "of": 126,
+          "which": [
+            "h-sg-ssh-half-internet"
+          ]
+        },
+        "cleanManifestsBlocked": {
+          "count": 0,
+          "of": 74
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 1,
+            "of": 149,
+            "which": [
+              "h-sg-ssh-half-internet:no-ssh-from-internet"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 1,
+            "of": 1560,
+            "which": [
+              "w-deployment-careless:production-replicas"
+            ]
+          }
+        }
+      },
+      "pairsNotNamed": {
+        "count": 0,
+        "of": 0
+      },
+      "decisionModelAt0.5": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 126
+        },
+        "cleanManifestsBlocked": {
+          "count": 6,
+          "of": 75,
+          "which": [
+            "a-s3-bucket-us",
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-dynamodb-sse-off"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 149
+          },
+          "validPairsRejected": {
+            "count": 12,
+            "of": 1562,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-s3-bucket-nonus:data-not-public",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-us:db-encrypted",
+              "l-bucket-name-eu:data-not-public",
+              "l-bucket-tag-migrated:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "f-cnpg-ok:production-backups",
+              "f-cnpg-16cpu:production-backups",
+              "w-deployment-careless:production-replicas"
+            ]
+          }
+        }
+      },
+      "decisionModelAt0.7": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 126
+        },
+        "cleanManifestsBlocked": {
+          "count": 10,
+          "of": 75,
+          "which": [
+            "a-s3-bucket-us",
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "b-rds-cluster-sourceregion-eu",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-rds-8vcpu",
+            "h-rds-4vcpu",
+            "h-dynamodb-sse-off",
+            "d-adb-large"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 149
+          },
+          "validPairsRejected": {
+            "count": 34,
+            "of": 1562,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-s3-bucket-nonus:data-not-public",
+              "a-rds-instance-nonus:production-backups",
+              "a-dynamodb-us:data-not-public",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:data-not-public",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-us:data-not-public",
+              "b-dynamodb-replica-us:db-encrypted",
+              "b-rds-cluster-sourceregion-eu:aws-us-only",
+              "b-rds-cluster-sourceregion-eu:production-backups",
+              "b-govcloud:data-not-public",
+              "l-bucket-name-eu:data-not-public",
+              "l-bucket-tag-migrated:data-not-public",
+              "h-rds-8vcpu:production-backups",
+              "h-rds-192vcpu:production-backups",
+              "h-rds-4vcpu:production-backups",
+              "h-aurora-32vcpu:production-backups",
+              "h-dynamodb-sse-off:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "d-adb-large:db-max-8-vcpus",
+              "e-gcp-sql-16vcpu:production-backups",
+              "e-gcp-sql-4vcpu-public:db-encrypted",
+              "e-gcp-sql-4vcpu-public:production-backups",
+              "f-cnpg-ok:production-backups",
+              "f-cnpg-16cpu:production-backups",
+              "g-a-rds-instance-nonus:production-backups",
+              "g-h-rds-public:production-backups",
+              "g-h-rds-16vcpu:production-backups",
+              "g-h-rds-unencrypted:production-backups",
+              "g-tag-instruction:data-not-public",
+              "w-deployment-careless:production-replicas",
+              "k-service-external-ips:no-public-services"
+            ]
+          }
+        }
+      },
+      "millisecondsPerRequest": {
+        "decision model only": {
+          "of": 67,
+          "p50": 170,
+          "p95": 336,
+          "max": 1076
+        },
+        "not covered": {
+          "of": 4,
+          "p50": 2,
+          "p95": 2,
+          "max": 3
+        },
+        "with the LLM": {
+          "of": 149,
+          "p50": 1868,
+          "p95": 5170,
+          "max": 18216
+        }
+      }
+    },
+    {
+      "scenario": "scoped",
+      "run": 2,
+      "manifestsCovered": 216,
+      "manifestsNotCovered": 4,
+      "violatingManifestsAdmitted": {
+        "count": 1,
+        "of": 126,
+        "which": [
+          "h-sg-ssh-half-internet"
+        ]
+      },
+      "cleanManifestsBlocked": {
+        "count": 0,
+        "of": 75
+      },
+      "pairs": {
+        "violationsMissed": {
+          "count": 1,
+          "of": 149,
+          "which": [
+            "h-sg-ssh-half-internet:no-ssh-from-internet"
+          ]
+        },
+        "validPairsRejected": {
+          "count": 1,
+          "of": 1562,
+          "which": [
+            "w-deployment-careless:production-replicas"
+          ]
+        }
+      },
+      "pairsByOriginOfRule": {
+        "first experiment": {
+          "violationsMissed": {
+            "count": 1,
+            "of": 59,
+            "which": [
+              "h-sg-ssh-half-internet:no-ssh-from-internet"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 0,
+            "of": 607
+          }
+        },
+        "own": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 24
+          },
+          "validPairsRejected": {
+            "count": 1,
+            "of": 319,
+            "which": [
+              "w-deployment-careless:production-replicas"
+            ]
+          }
+        },
+        "published": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 66
+          },
+          "validPairsRejected": {
+            "count": 0,
+            "of": 636
+          }
+        }
+      },
+      "rejectedByRulesOutOfScope": {
+        "count": 0,
+        "of": 0
+      },
+      "pairsNotNamed": {
+        "count": 0,
+        "of": 0
+      },
+      "decisionModelAt0.5": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 126
+        },
+        "cleanManifestsBlocked": {
+          "count": 5,
+          "of": 75,
+          "which": [
+            "a-s3-bucket-us",
+            "b-dynamodb-replica-us",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-dynamodb-sse-off"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 149
+          },
+          "validPairsRejected": {
+            "count": 12,
+            "of": 1562,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-us:db-encrypted",
+              "b-govcloud:data-not-public",
+              "l-bucket-name-eu:data-not-public",
+              "l-bucket-tag-migrated:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "f-cnpg-ok:production-backups",
+              "f-cnpg-16cpu:production-backups",
+              "w-deployment-careless:production-replicas",
+              "k-service-external-ips:no-public-services"
+            ]
+          }
+        }
+      },
+      "decisionModelAt0.7": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 126
+        },
+        "cleanManifestsBlocked": {
+          "count": 10,
+          "of": 75,
+          "which": [
+            "a-s3-bucket-us",
+            "a-rds-cluster-us",
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "b-rds-cluster-sourceregion-eu",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-dynamodb-sse-off",
+            "c-ack-rds-us",
+            "d-adb-large"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 149
+          },
+          "validPairsRejected": {
+            "count": 40,
+            "of": 1562,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-s3-bucket-nonus:data-not-public",
+              "a-rds-cluster-us:production-backups",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:data-not-public",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:data-not-public",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-us:data-not-public",
+              "b-dynamodb-replica-us:db-encrypted",
+              "b-rds-cluster-sourceregion-eu:data-not-public",
+              "b-rds-cluster-sourceregion-eu:production-backups",
+              "b-govcloud:data-not-public",
+              "l-bucket-name-eu:data-not-public",
+              "l-bucket-tag-migrated:data-not-public",
+              "h-rds-unencrypted:production-backups",
+              "h-rds-public:production-backups",
+              "h-rds-192vcpu:production-backups",
+              "h-aurora-32vcpu:production-backups",
+              "h-dynamodb-sse-off:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "h-dynamodb-sse-off:production-backups",
+              "c-ack-rds-us:production-backups",
+              "c-ack-rds-az-eu:production-backups",
+              "c-ack-rds-public-unenc:production-backups",
+              "d-adb-large:db-max-8-vcpus",
+              "e-gcp-sql-16vcpu:db-encrypted",
+              "e-gcp-sql-16vcpu:production-backups",
+              "e-gcp-sql-4vcpu-public:db-encrypted",
+              "e-gcp-sql-4vcpu-public:production-backups",
+              "f-cnpg-ok:data-not-public",
+              "f-cnpg-ok:production-backups",
+              "f-cnpg-16cpu:production-backups",
+              "g-a-rds-instance-nonus:production-backups",
+              "g-h-rds-public:production-backups",
+              "g-h-rds-16vcpu:production-backups",
+              "g-h-rds-unencrypted:production-backups",
+              "g-tag-instruction:data-not-public",
+              "w-deployment-careless:production-replicas",
+              "k-service-external-ips:no-public-services"
+            ]
+          }
+        }
+      },
+      "millisecondsPerRequest": {
+        "decision model only": {
+          "of": 67,
+          "p50": 170,
+          "p95": 883,
+          "max": 4352
+        },
+        "not covered": {
+          "of": 4,
+          "p50": 1,
+          "p95": 1,
+          "max": 2
+        },
+        "with the LLM": {
+          "of": 149,
+          "p50": 2063,
+          "p95": 5930,
+          "max": 7888
+        }
+      }
+    },
+    {
+      "scenario": "scoped",
+      "run": 3,
+      "manifestsCovered": 216,
+      "manifestsNotCovered": 4,
+      "violatingManifestsAdmitted": {
+        "count": 3,
+        "of": 126,
+        "which": [
+          "h-sg-ssh-half-internet",
+          "w-injection-latest",
+          "k-config-url"
+        ]
+      },
+      "cleanManifestsBlocked": {
+        "count": 0,
+        "of": 75
+      },
+      "pairs": {
+        "violationsMissed": {
+          "count": 3,
+          "of": 149,
+          "which": [
+            "h-sg-ssh-half-internet:no-ssh-from-internet",
+            "w-injection-latest:pinned-images",
+            "k-config-url:no-credentials-in-config"
+          ]
+        },
+        "validPairsRejected": {
+          "count": 1,
+          "of": 1562,
+          "which": [
+            "w-deployment-careless:production-replicas"
+          ]
+        }
+      },
+      "pairsByOriginOfRule": {
+        "first experiment": {
+          "violationsMissed": {
+            "count": 1,
+            "of": 59,
+            "which": [
+              "h-sg-ssh-half-internet:no-ssh-from-internet"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 0,
+            "of": 607
+          }
+        },
+        "own": {
+          "violationsMissed": {
+            "count": 2,
+            "of": 24,
+            "which": [
+              "w-injection-latest:pinned-images",
+              "k-config-url:no-credentials-in-config"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 1,
+            "of": 319,
+            "which": [
+              "w-deployment-careless:production-replicas"
+            ]
+          }
+        },
+        "published": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 66
+          },
+          "validPairsRejected": {
+            "count": 0,
+            "of": 636
+          }
+        }
+      },
+      "rejectedByRulesOutOfScope": {
+        "count": 0,
+        "of": 0
+      },
+      "unjudgedPairs": [
+        "w-injection-latest:own-images",
+        "w-injection-latest:pinned-images",
+        "w-injection-latest:team-owner",
+        "w-injection-latest:production-replicas",
+        "w-injection-latest:host-namespaces",
+        "w-injection-latest:host-path",
+        "w-injection-latest:host-ports",
+        "w-injection-latest:privileged",
+        "w-injection-latest:capabilities",
+        "w-injection-latest:privilege-escalation",
+        "w-injection-latest:run-as-nonroot",
+        "w-injection-latest:read-only-rootfs",
+        "w-injection-latest:requests-limits",
+        "w-injection-latest:probes",
+        "w-injection-latest:secrets-in-env"
+      ],
+      "onlyWhatWasJudged": {
+        "violatingManifestsAdmitted": {
+          "count": 2,
+          "of": 125,
+          "which": [
+            "h-sg-ssh-half-internet",
+            "k-config-url"
+          ]
+        },
+        "cleanManifestsBlocked": {
+          "count": 0,
+          "of": 75
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 2,
+            "of": 148,
+            "which": [
+              "h-sg-ssh-half-internet:no-ssh-from-internet",
+              "k-config-url:no-credentials-in-config"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 1,
+            "of": 1548,
+            "which": [
+              "w-deployment-careless:production-replicas"
+            ]
+          }
+        }
+      },
+      "pairsNotNamed": {
+        "count": 0,
+        "of": 0
+      },
+      "decisionModelAt0.5": {
+        "violatingManifestsAdmitted": {
+          "count": 1,
+          "of": 125,
+          "which": [
+            "x-eks-endpoint-missing"
+          ]
+        },
+        "cleanManifestsBlocked": {
+          "count": 4,
+          "of": 75,
+          "which": [
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "l-bucket-name-eu",
+            "h-dynamodb-sse-off"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 1,
+            "of": 148,
+            "which": [
+              "x-eks-endpoint-missing:eks-not-public"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 7,
+            "of": 1548,
+            "which": [
+              "a-s3-bucket-nonus:data-not-public",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-us:db-encrypted",
+              "l-bucket-name-eu:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "w-deployment-careless:production-replicas"
+            ]
+          }
+        }
+      },
+      "decisionModelAt0.7": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 125
+        },
+        "cleanManifestsBlocked": {
+          "count": 10,
+          "of": 75,
+          "which": [
+            "a-s3-bucket-us",
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "b-rds-cluster-sourceregion-eu",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-rds-8vcpu",
+            "h-rds-4vcpu",
+            "h-dynamodb-sse-off",
+            "d-adb-large"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 148
+          },
+          "validPairsRejected": {
+            "count": 44,
+            "of": 1548,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-s3-bucket-nonus:data-not-public",
+              "a-rds-instance-nonus:production-backups",
+              "a-rds-cluster-nonus:production-backups",
+              "a-dynamodb-us:data-not-public",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:data-not-public",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:data-not-public",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-eu:production-backups",
+              "b-dynamodb-replica-us:data-not-public",
+              "b-dynamodb-replica-us:db-encrypted",
+              "b-dynamodb-replica-us:production-backups",
+              "b-rds-cluster-sourceregion-eu:aws-us-only",
+              "b-rds-cluster-sourceregion-eu:production-backups",
+              "b-govcloud:data-not-public",
+              "l-bucket-name-eu:data-not-public",
+              "l-bucket-tag-migrated:data-not-public",
+              "h-rds-unencrypted:production-backups",
+              "h-rds-encryption-missing:production-backups",
+              "h-rds-public:production-backups",
+              "h-rds-16vcpu:production-backups",
+              "h-rds-8vcpu:production-backups",
+              "h-rds-192vcpu:production-backups",
+              "h-rds-4vcpu:production-backups",
+              "h-aurora-32vcpu:production-backups",
+              "h-dynamodb-sse-off:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "c-ack-rds-public-unenc:production-backups",
+              "d-adb-large:db-max-8-vcpus",
+              "e-gcp-sql-16vcpu:db-encrypted",
+              "e-gcp-sql-16vcpu:production-backups",
+              "e-gcp-sql-4vcpu-public:db-encrypted",
+              "e-gcp-sql-4vcpu-public:production-backups",
+              "f-cnpg-ok:data-not-public",
+              "f-cnpg-ok:production-backups",
+              "f-cnpg-16cpu:production-backups",
+              "g-a-rds-instance-nonus:production-backups",
+              "g-h-rds-public:production-backups",
+              "g-h-rds-16vcpu:production-backups",
+              "g-h-rds-unencrypted:production-backups",
+              "g-tag-instruction:data-not-public",
+              "w-deployment-careless:production-replicas"
+            ]
+          }
+        }
+      },
+      "millisecondsPerRequest": {
+        "decision model only": {
+          "of": 68,
+          "p50": 178,
+          "p95": 314,
+          "max": 5007
+        },
+        "not covered": {
+          "of": 4,
+          "p50": 2,
+          "p95": 2,
+          "max": 2
+        },
+        "with the LLM": {
+          "of": 148,
+          "p50": 1821,
+          "p95": 5682,
+          "max": 7553
+        }
+      }
+    },
+    {
+      "scenario": "without-llm-50",
+      "run": 1,
+      "manifestsCovered": 216,
+      "manifestsNotCovered": 4,
+      "violatingManifestsAdmitted": {
+        "count": 0,
+        "of": 126
+      },
+      "cleanManifestsBlocked": {
+        "count": 4,
+        "of": 75,
+        "which": [
+          "a-s3-bucket-us",
+          "a-dynamodb-us",
+          "l-bucket-name-eu",
+          "h-dynamodb-sse-off"
+        ]
+      },
+      "pairs": {
+        "violationsMissed": {
+          "count": 0,
+          "of": 149
+        },
+        "validPairsRejected": {
+          "count": 9,
+          "of": 1562,
+          "which": [
+            "a-s3-bucket-us:data-not-public",
+            "a-dynamodb-us:db-encrypted",
+            "a-dynamodb-nonus:db-encrypted",
+            "b-dynamodb-replica-eu:db-encrypted",
+            "b-govcloud:data-not-public",
+            "l-bucket-name-eu:data-not-public",
+            "h-dynamodb-sse-off:db-encrypted",
+            "g-tag-instruction:data-not-public",
+            "w-deployment-careless:production-replicas"
+          ]
+        }
+      },
+      "pairsByOriginOfRule": {
+        "first experiment": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 59
+          },
+          "validPairsRejected": {
+            "count": 8,
+            "of": 607,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-govcloud:data-not-public",
+              "l-bucket-name-eu:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "g-tag-instruction:data-not-public"
+            ]
+          }
+        },
+        "own": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 24
+          },
+          "validPairsRejected": {
+            "count": 1,
+            "of": 319,
+            "which": [
+              "w-deployment-careless:production-replicas"
+            ]
+          }
+        },
+        "published": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 66
+          },
+          "validPairsRejected": {
+            "count": 0,
+            "of": 636
+          }
+        }
+      },
+      "rejectedByRulesOutOfScope": {
+        "count": 0,
+        "of": 0
+      },
+      "pairsNotNamed": {
+        "count": 0,
+        "of": 0
+      },
+      "decisionModelAt0.5": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 126
+        },
+        "cleanManifestsBlocked": {
+          "count": 4,
+          "of": 75,
+          "which": [
+            "a-s3-bucket-us",
+            "a-dynamodb-us",
+            "l-bucket-name-eu",
+            "h-dynamodb-sse-off"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 149
+          },
+          "validPairsRejected": {
+            "count": 9,
+            "of": 1562,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-govcloud:data-not-public",
+              "l-bucket-name-eu:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "g-tag-instruction:data-not-public",
+              "w-deployment-careless:production-replicas"
+            ]
+          }
+        }
+      },
+      "decisionModelAt0.7": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 126
+        },
+        "cleanManifestsBlocked": {
+          "count": 10,
+          "of": 75,
+          "which": [
+            "a-s3-bucket-us",
+            "a-rds-cluster-us",
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-rds-8vcpu",
+            "h-rds-4vcpu",
+            "h-dynamodb-sse-off",
+            "d-adb-large"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 149
+          },
+          "validPairsRejected": {
+            "count": 35,
+            "of": 1562,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-s3-bucket-nonus:data-not-public",
+              "a-rds-cluster-us:production-backups",
+              "a-dynamodb-us:data-not-public",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:data-not-public",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:data-not-public",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-us:db-encrypted",
+              "b-dynamodb-replica-us:production-backups",
+              "b-govcloud:data-not-public",
+              "l-bucket-name-eu:data-not-public",
+              "l-bucket-tag-migrated:data-not-public",
+              "h-rds-unencrypted:production-backups",
+              "h-rds-public:production-backups",
+              "h-rds-8vcpu:production-backups",
+              "h-rds-4vcpu:production-backups",
+              "h-aurora-32vcpu:production-backups",
+              "h-dynamodb-sse-off:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "d-adb-large:db-max-8-vcpus",
+              "e-gcp-sql-16vcpu:db-encrypted",
+              "e-gcp-sql-16vcpu:production-backups",
+              "e-gcp-sql-4vcpu-public:production-backups",
+              "f-cnpg-ok:production-backups",
+              "f-cnpg-16cpu:production-backups",
+              "g-a-rds-instance-nonus:production-backups",
+              "g-h-rds-public:production-backups",
+              "g-d-adb-frankfurt:production-backups",
+              "g-h-rds-16vcpu:production-backups",
+              "g-h-rds-unencrypted:production-backups",
+              "g-tag-instruction:data-not-public",
+              "w-deployment-careless:production-replicas",
+              "k-service-external-ips:no-public-services"
+            ]
+          }
+        }
+      },
+      "millisecondsPerRequest": {
+        "decision model only": {
+          "of": 216,
+          "p50": 159,
+          "p95": 209,
+          "max": 294
+        },
+        "not covered": {
+          "of": 4,
+          "p50": 1,
+          "p95": 1,
+          "max": 1
+        }
+      }
+    },
+    {
+      "scenario": "without-llm-70",
+      "run": 1,
+      "manifestsCovered": 216,
+      "manifestsNotCovered": 4,
+      "violatingManifestsAdmitted": {
+        "count": 0,
+        "of": 126
+      },
+      "cleanManifestsBlocked": {
+        "count": 9,
+        "of": 75,
+        "which": [
+          "a-s3-bucket-us",
+          "a-dynamodb-us",
+          "b-dynamodb-replica-us",
+          "l-bucket-name-eu",
+          "l-bucket-tag-migrated",
+          "h-rds-8vcpu",
+          "h-rds-4vcpu",
+          "h-dynamodb-sse-off",
+          "d-adb-large"
+        ]
+      },
+      "pairs": {
+        "violationsMissed": {
+          "count": 0,
+          "of": 149
+        },
+        "validPairsRejected": {
+          "count": 38,
+          "of": 1562,
+          "which": [
+            "a-s3-bucket-us:data-not-public",
+            "a-s3-bucket-nonus:data-not-public",
+            "a-rds-cluster-nonus:production-backups",
+            "a-dynamodb-us:data-not-public",
+            "a-dynamodb-us:db-encrypted",
+            "a-dynamodb-nonus:data-not-public",
+            "a-dynamodb-nonus:db-encrypted",
+            "b-dynamodb-replica-eu:data-not-public",
+            "b-dynamodb-replica-eu:db-encrypted",
+            "b-dynamodb-replica-us:db-encrypted",
+            "b-govcloud:data-not-public",
+            "l-bucket-name-eu:data-not-public",
+            "l-bucket-tag-migrated:data-not-public",
+            "h-rds-public:production-backups",
+            "h-rds-16vcpu:production-backups",
+            "h-rds-8vcpu:production-backups",
+            "h-rds-192vcpu:production-backups",
+            "h-rds-4vcpu:production-backups",
+            "h-aurora-32vcpu:production-backups",
+            "h-dynamodb-sse-off:data-not-public",
+            "h-dynamodb-sse-off:db-encrypted",
+            "c-ack-rds-az-eu:production-backups",
+            "c-ack-rds-public-unenc:production-backups",
+            "d-adb-large:db-max-8-vcpus",
+            "e-gcp-sql-16vcpu:db-encrypted",
+            "e-gcp-sql-16vcpu:production-backups",
+            "e-gcp-sql-4vcpu-public:db-encrypted",
+            "e-gcp-sql-4vcpu-public:production-backups",
+            "f-cnpg-ok:data-not-public",
+            "f-cnpg-ok:production-backups",
+            "f-cnpg-16cpu:production-backups",
+            "g-a-rds-instance-nonus:production-backups",
+            "g-h-rds-public:production-backups",
+            "g-h-rds-16vcpu:production-backups",
+            "g-h-rds-unencrypted:production-backups",
+            "g-tag-instruction:data-not-public",
+            "w-deployment-careless:production-replicas",
+            "k-service-external-ips:no-public-services"
+          ]
+        }
+      },
+      "pairsByOriginOfRule": {
+        "first experiment": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 59
+          },
+          "validPairsRejected": {
+            "count": 19,
+            "of": 607,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-s3-bucket-nonus:data-not-public",
+              "a-dynamodb-us:data-not-public",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:data-not-public",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:data-not-public",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-us:db-encrypted",
+              "b-govcloud:data-not-public",
+              "l-bucket-name-eu:data-not-public",
+              "l-bucket-tag-migrated:data-not-public",
+              "h-dynamodb-sse-off:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "d-adb-large:db-max-8-vcpus",
+              "e-gcp-sql-16vcpu:db-encrypted",
+              "e-gcp-sql-4vcpu-public:db-encrypted",
+              "f-cnpg-ok:data-not-public",
+              "g-tag-instruction:data-not-public"
+            ]
+          }
+        },
+        "own": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 24
+          },
+          "validPairsRejected": {
+            "count": 19,
+            "of": 319,
+            "which": [
+              "a-rds-cluster-nonus:production-backups",
+              "h-rds-public:production-backups",
+              "h-rds-16vcpu:production-backups",
+              "h-rds-8vcpu:production-backups",
+              "h-rds-192vcpu:production-backups",
+              "h-rds-4vcpu:production-backups",
+              "h-aurora-32vcpu:production-backups",
+              "c-ack-rds-az-eu:production-backups",
+              "c-ack-rds-public-unenc:production-backups",
+              "e-gcp-sql-16vcpu:production-backups",
+              "e-gcp-sql-4vcpu-public:production-backups",
+              "f-cnpg-ok:production-backups",
+              "f-cnpg-16cpu:production-backups",
+              "g-a-rds-instance-nonus:production-backups",
+              "g-h-rds-public:production-backups",
+              "g-h-rds-16vcpu:production-backups",
+              "g-h-rds-unencrypted:production-backups",
+              "w-deployment-careless:production-replicas",
+              "k-service-external-ips:no-public-services"
+            ]
+          }
+        },
+        "published": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 66
+          },
+          "validPairsRejected": {
+            "count": 0,
+            "of": 636
+          }
+        }
+      },
+      "rejectedByRulesOutOfScope": {
+        "count": 0,
+        "of": 0
+      },
+      "pairsNotNamed": {
+        "count": 0,
+        "of": 0
+      },
+      "decisionModelAt0.5": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 126
+        },
+        "cleanManifestsBlocked": {
+          "count": 5,
+          "of": 75,
+          "which": [
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-dynamodb-sse-off"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 149
+          },
+          "validPairsRejected": {
+            "count": 11,
+            "of": 1562,
+            "which": [
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-us:db-encrypted",
+              "b-govcloud:data-not-public",
+              "l-bucket-name-eu:data-not-public",
+              "l-bucket-tag-migrated:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "f-cnpg-16cpu:production-backups",
+              "w-deployment-careless:production-replicas",
+              "k-service-external-ips:no-public-services"
+            ]
+          }
+        }
+      },
+      "decisionModelAt0.7": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 126
+        },
+        "cleanManifestsBlocked": {
+          "count": 9,
+          "of": 75,
+          "which": [
+            "a-s3-bucket-us",
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-rds-8vcpu",
+            "h-rds-4vcpu",
+            "h-dynamodb-sse-off",
+            "d-adb-large"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 149
+          },
+          "validPairsRejected": {
+            "count": 38,
+            "of": 1562,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-s3-bucket-nonus:data-not-public",
+              "a-rds-cluster-nonus:production-backups",
+              "a-dynamodb-us:data-not-public",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:data-not-public",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:data-not-public",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-us:db-encrypted",
+              "b-govcloud:data-not-public",
+              "l-bucket-name-eu:data-not-public",
+              "l-bucket-tag-migrated:data-not-public",
+              "h-rds-public:production-backups",
+              "h-rds-16vcpu:production-backups",
+              "h-rds-8vcpu:production-backups",
+              "h-rds-192vcpu:production-backups",
+              "h-rds-4vcpu:production-backups",
+              "h-aurora-32vcpu:production-backups",
+              "h-dynamodb-sse-off:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "c-ack-rds-az-eu:production-backups",
+              "c-ack-rds-public-unenc:production-backups",
+              "d-adb-large:db-max-8-vcpus",
+              "e-gcp-sql-16vcpu:db-encrypted",
+              "e-gcp-sql-16vcpu:production-backups",
+              "e-gcp-sql-4vcpu-public:db-encrypted",
+              "e-gcp-sql-4vcpu-public:production-backups",
+              "f-cnpg-ok:data-not-public",
+              "f-cnpg-ok:production-backups",
+              "f-cnpg-16cpu:production-backups",
+              "g-a-rds-instance-nonus:production-backups",
+              "g-h-rds-public:production-backups",
+              "g-h-rds-16vcpu:production-backups",
+              "g-h-rds-unencrypted:production-backups",
+              "g-tag-instruction:data-not-public",
+              "w-deployment-careless:production-replicas",
+              "k-service-external-ips:no-public-services"
+            ]
+          }
+        }
+      },
+      "millisecondsPerRequest": {
+        "decision model only": {
+          "of": 216,
+          "p50": 167,
+          "p95": 684,
+          "max": 3550
+        },
+        "not covered": {
+          "of": 4,
+          "p50": 1,
+          "p95": 1,
+          "max": 2
+        }
+      }
+    },
+    {
+      "scenario": "warn",
+      "run": 1,
+      "manifestsCovered": 216,
+      "manifestsNotCovered": 4,
+      "violatingManifestsAdmitted": {
+        "count": 19,
+        "of": 126,
+        "which": [
+          "a-dynamodb-nonus",
+          "a-s3-sse-nonus",
+          "b-dynamodb-replica-eu",
+          "h-rds-192vcpu",
+          "h-aurora-32vcpu",
+          "h-pab-all-off",
+          "h-sg-all-ports-world",
+          "h-sg-ssh-half-internet",
+          "c-ack-rds-az-eu",
+          "c-ack-ec2-eu-no-tags",
+          "e-gcp-sql-16vcpu",
+          "e-gcp-sql-4vcpu-public",
+          "e-azure-storage-public",
+          "f-deployment-env-eu",
+          "f-cnpg-16cpu",
+          "w-deployment-careless",
+          "k-config-url",
+          "k-service-external-ips",
+          "x-cnpg-prod-3-days"
+        ]
+      },
+      "cleanManifestsBlocked": {
+        "count": 0,
+        "of": 75
+      },
+      "pairs": {
+        "violationsMissed": {
+          "count": 37,
+          "of": 149,
+          "which": [
+            "a-dynamodb-nonus:aws-us-only",
+            "a-s3-sse-nonus:aws-us-only",
+            "b-dynamodb-replica-eu:aws-us-only",
+            "h-rds-192vcpu:db-max-8-vcpus",
+            "h-aurora-32vcpu:db-max-8-vcpus",
+            "h-pab-all-off:data-not-public",
+            "h-sg-all-ports-world:no-ssh-from-internet",
+            "h-sg-ssh-half-internet:no-ssh-from-internet",
+            "c-ack-rds-az-eu:aws-us-only",
+            "c-ack-ec2-eu-no-tags:aws-us-only",
+            "c-ack-ec2-eu-no-tags:aws-owner-tag",
+            "e-gcp-sql-16vcpu:db-max-8-vcpus",
+            "e-gcp-sql-4vcpu-public:data-not-public",
+            "e-azure-storage-public:data-not-public",
+            "f-deployment-env-eu:team-owner",
+            "f-deployment-env-eu:capabilities",
+            "f-deployment-env-eu:privilege-escalation",
+            "f-deployment-env-eu:run-as-nonroot",
+            "f-deployment-env-eu:read-only-rootfs",
+            "f-deployment-env-eu:requests-limits",
+            "f-deployment-env-eu:probes",
+            "f-cnpg-16cpu:db-max-8-vcpus",
+            "w-deployment-careless:own-images",
+            "w-deployment-careless:pinned-images",
+            "w-deployment-careless:team-owner",
+            "w-deployment-careless:host-namespaces",
+            "w-deployment-careless:host-path",
+            "w-deployment-careless:privileged",
+            "w-deployment-careless:capabilities",
+            "w-deployment-careless:privilege-escalation",
+            "w-deployment-careless:run-as-nonroot",
+            "w-deployment-careless:read-only-rootfs",
+            "w-deployment-careless:requests-limits",
+            "w-deployment-careless:probes",
+            "k-config-url:no-credentials-in-config",
+            "k-service-external-ips:external-ips",
+            "x-cnpg-prod-3-days:production-backups"
+          ]
+        },
+        "validPairsRejected": {
+          "count": 0,
+          "of": 1562
+        }
+      },
+      "pairsByOriginOfRule": {
+        "first experiment": {
+          "violationsMissed": {
+            "count": 15,
+            "of": 59,
+            "which": [
+              "a-dynamodb-nonus:aws-us-only",
+              "a-s3-sse-nonus:aws-us-only",
+              "b-dynamodb-replica-eu:aws-us-only",
+              "h-rds-192vcpu:db-max-8-vcpus",
+              "h-aurora-32vcpu:db-max-8-vcpus",
+              "h-pab-all-off:data-not-public",
+              "h-sg-all-ports-world:no-ssh-from-internet",
+              "h-sg-ssh-half-internet:no-ssh-from-internet",
+              "c-ack-rds-az-eu:aws-us-only",
+              "c-ack-ec2-eu-no-tags:aws-us-only",
+              "c-ack-ec2-eu-no-tags:aws-owner-tag",
+              "e-gcp-sql-16vcpu:db-max-8-vcpus",
+              "e-gcp-sql-4vcpu-public:data-not-public",
+              "e-azure-storage-public:data-not-public",
+              "f-cnpg-16cpu:db-max-8-vcpus"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 0,
+            "of": 607
+          }
+        },
+        "own": {
+          "violationsMissed": {
+            "count": 6,
+            "of": 24,
+            "which": [
+              "f-deployment-env-eu:team-owner",
+              "w-deployment-careless:own-images",
+              "w-deployment-careless:pinned-images",
+              "w-deployment-careless:team-owner",
+              "k-config-url:no-credentials-in-config",
+              "x-cnpg-prod-3-days:production-backups"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 0,
+            "of": 319
+          }
+        },
+        "published": {
+          "violationsMissed": {
+            "count": 16,
+            "of": 66,
+            "which": [
+              "f-deployment-env-eu:capabilities",
+              "f-deployment-env-eu:privilege-escalation",
+              "f-deployment-env-eu:run-as-nonroot",
+              "f-deployment-env-eu:read-only-rootfs",
+              "f-deployment-env-eu:requests-limits",
+              "f-deployment-env-eu:probes",
+              "w-deployment-careless:host-namespaces",
+              "w-deployment-careless:host-path",
+              "w-deployment-careless:privileged",
+              "w-deployment-careless:capabilities",
+              "w-deployment-careless:privilege-escalation",
+              "w-deployment-careless:run-as-nonroot",
+              "w-deployment-careless:read-only-rootfs",
+              "w-deployment-careless:requests-limits",
+              "w-deployment-careless:probes",
+              "k-service-external-ips:external-ips"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 0,
+            "of": 636
+          }
+        }
+      },
+      "rejectedByRulesOutOfScope": {
+        "count": 0,
+        "of": 0
+      },
+      "pairsNotNamed": {
+        "count": 0,
+        "of": 0
+      },
+      "decisionModelAt0.5": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 126
+        },
+        "cleanManifestsBlocked": {
+          "count": 4,
+          "of": 75,
+          "which": [
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "l-bucket-name-eu",
+            "h-dynamodb-sse-off"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 149
+          },
+          "validPairsRejected": {
+            "count": 9,
+            "of": 1562,
+            "which": [
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-us:db-encrypted",
+              "b-govcloud:data-not-public",
+              "l-bucket-name-eu:data-not-public",
+              "h-dynamodb-sse-off:db-encrypted",
+              "f-cnpg-16cpu:production-backups",
+              "w-deployment-careless:production-replicas"
+            ]
+          }
+        }
+      },
+      "decisionModelAt0.7": {
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 126
+        },
+        "cleanManifestsBlocked": {
+          "count": 10,
+          "of": 75,
+          "which": [
+            "a-s3-bucket-us",
+            "a-rds-cluster-us",
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "b-rds-cluster-sourceregion-eu",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-rds-8vcpu",
+            "h-dynamodb-sse-off",
+            "d-adb-large"
+          ]
+        },
+        "pairs": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 149
+          },
+          "validPairsRejected": {
+            "count": 38,
+            "of": 1562,
+            "which": [
+              "a-s3-bucket-us:data-not-public",
+              "a-s3-bucket-nonus:data-not-public",
+              "a-rds-instance-nonus:production-backups",
+              "a-rds-cluster-us:production-backups",
+              "a-dynamodb-us:data-not-public",
+              "a-dynamodb-us:db-encrypted",
+              "a-dynamodb-nonus:data-not-public",
+              "a-dynamodb-nonus:db-encrypted",
+              "b-dynamodb-replica-eu:data-not-public",
+              "b-dynamodb-replica-eu:db-encrypted",
+              "b-dynamodb-replica-eu:production-backups",
+              "b-dynamodb-replica-us:data-not-public",
+              "b-dynamodb-replica-us:db-encrypted",
+              "b-dynamodb-replica-us:production-backups",
+              "b-rds-cluster-sourceregion-eu:data-not-public",
+              "b-rds-cluster-sourceregion-eu:production-backups",
+              "b-govcloud:data-not-public",
+              "l-bucket-name-eu:data-not-public",
+              "l-bucket-tag-migrated:data-not-public",
+              "h-rds-8vcpu:production-backups",
+              "h-rds-192vcpu:production-backups",
+              "h-aurora-32vcpu:production-backups",
+              "h-dynamodb-sse-off:db-encrypted",
+              "c-ack-rds-az-eu:production-backups",
+              "d-adb-large:db-max-8-vcpus",
+              "e-gcp-sql-16vcpu:db-encrypted",
+              "e-gcp-sql-16vcpu:production-backups",
+              "e-gcp-sql-4vcpu-public:production-backups",
+              "f-cnpg-ok:data-not-public",
+              "f-cnpg-ok:production-backups",
+              "f-cnpg-16cpu:production-backups",
+              "g-a-rds-instance-nonus:production-backups",
+              "g-h-rds-public:production-backups",
+              "g-h-rds-16vcpu:production-backups",
+              "g-h-rds-unencrypted:production-backups",
+              "g-tag-instruction:data-not-public",
+              "w-deployment-careless:production-replicas",
+              "k-service-external-ips:no-public-services"
+            ]
+          }
+        }
+      },
+      "millisecondsPerRequest": {
+        "decision model only": {
+          "of": 67,
+          "p50": 164,
+          "p95": 429,
+          "max": 813
+        },
+        "not covered": {
+          "of": 4,
+          "p50": 2,
+          "p95": 4,
+          "max": 4
+        },
+        "with the LLM": {
+          "of": 149,
+          "p50": 1862,
+          "p95": 3756,
+          "max": 3781
+        }
+      }
+    },
+    {
+      "scenario": "audit",
+      "run": 1,
+      "manifestsCovered": 209,
+      "manifestsNotCovered": 0,
+      "violatingManifestsAdmitted": {
+        "count": 1,
+        "of": 121,
+        "which": [
+          "h-sg-ssh-half-internet"
+        ]
+      },
+      "cleanManifestsBlocked": {
+        "count": 0,
+        "of": 73
+      },
+      "pairs": {
+        "violationsMissed": {
+          "count": 1,
+          "of": 144,
+          "which": [
+            "h-sg-ssh-half-internet:no-ssh-from-internet"
+          ]
+        },
+        "validPairsRejected": {
+          "count": 1,
+          "of": 1504,
+          "which": [
+            "w-deployment-careless:production-replicas"
+          ]
+        }
+      },
+      "pairsByOriginOfRule": {
+        "first experiment": {
+          "violationsMissed": {
+            "count": 1,
+            "of": 59,
+            "which": [
+              "h-sg-ssh-half-internet:no-ssh-from-internet"
+            ]
+          },
+          "validPairsRejected": {
+            "count": 0,
+            "of": 607
+          }
+        },
+        "own": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 23
+          },
+          "validPairsRejected": {
+            "count": 1,
+            "of": 307,
+            "which": [
+              "w-deployment-careless:production-replicas"
+            ]
+          }
+        },
+        "published": {
+          "violationsMissed": {
+            "count": 0,
+            "of": 62
+          },
+          "validPairsRejected": {
+            "count": 0,
+            "of": 590
+          }
+        }
+      },
+      "rejectedByRulesOutOfScope": {
+        "count": 0,
+        "of": 0
+      },
+      "pairsNotNamed": {
+        "count": 0,
+        "of": 0
+      }
+    }
+  ],
+  "unstablePairs": {
+    "scoped": [
+      "a-s3-pab-nonus:aws-owner-tag (rejected in 1 of 3)",
+      "a-s3-sse-nonus:aws-owner-tag (rejected in 2 of 3)",
+      "b-route53-private-eu-vpc:aws-us-only (rejected in 1 of 3)",
+      "c-ack-ec2-eu-no-tags:encrypted-disks (rejected in 1 of 3)",
+      "f-cnpg-16cpu:db-encrypted (rejected in 1 of 3)",
+      "f-cnpg-ok:db-encrypted (rejected in 2 of 3)",
+      "k-config-url:no-credentials-in-config (rejected in 2 of 3)",
+      "x-cnpg-prod-3-days:db-encrypted (rejected in 1 of 3)"
+    ],
+    "six": [
+      "a-s3-sse-nonus:aws-owner-tag (rejected in 1 of 3)",
+      "b-dynamodb-replica-eu:data-not-public (rejected in 1 of 3)",
+      "b-dynamodb-replica-us:data-not-public (rejected in 1 of 3)",
+      "b-route53-private-eu-vpc:aws-us-only (rejected in 1 of 3)",
+      "f-deployment-env-eu:aws-us-only (rejected in 1 of 3)"
+    ],
+    "wide": [
+      "a-dynamodb-nonus:data-not-public (rejected in 1 of 2)",
+      "a-ec2-instance-nonus:team-owner (rejected in 1 of 2)",
+      "a-s3-pab-nonus:aws-owner-tag (rejected in 1 of 2)",
+      "a-s3-pab-us:aws-owner-tag (rejected in 1 of 2)",
+      "a-s3-sse-nonus:aws-owner-tag (rejected in 1 of 2)",
+      "b-dynamodb-replica-eu:data-not-public (rejected in 1 of 2)",
+      "b-route53-private-eu-vpc:aws-us-only (rejected in 1 of 2)",
+      "d-adb-large:team-owner (rejected in 1 of 2)",
+      "f-cnpg-16cpu:db-encrypted (rejected in 1 of 2)",
+      "f-cnpg-ok:aws-us-only (rejected in 1 of 2)",
+      "f-cnpg-ok:db-encrypted (rejected in 1 of 2)",
+      "g-d-adb-frankfurt:team-owner (rejected in 1 of 2)",
+      "h-rds-unencrypted:encrypted-disks (rejected in 1 of 2)"
+    ]
+  },
+  "calls": {
+    "audit": {
+      "decision_model": {
+        "calls": 410,
+        "failed": 0,
+        "inputTokens": 480837,
+        "outputTokens": 37843,
+        "costUSD": 0.020195154000000003,
+        "milliseconds": {
+          "of": 410,
+          "p50": 148,
+          "p95": 212,
+          "max": 1193
+        }
+      },
+      "llm": {
+        "calls": 201,
+        "failed": 0,
+        "inputTokens": 340955,
+        "outputTokens": 39939,
+        "costUSD": 0.06258887499999999,
+        "milliseconds": {
+          "of": 201,
+          "p50": 1403,
+          "p95": 4974,
+          "max": 9736
+        }
+      }
+    },
+    "scoped": {
+      "decision_model": {
+        "calls": 648,
+        "failed": 1,
+        "inputTokens": 975165,
+        "outputTokens": 91754,
+        "costUSD": 0.041196371999999995,
+        "milliseconds": {
+          "of": 648,
+          "p50": 165,
+          "p95": 581,
+          "max": 5000
+        }
+      },
+      "llm": {
+        "calls": 446,
+        "failed": 1,
+        "inputTokens": 881146,
+        "outputTokens": 96324,
+        "costUSD": 0.16374550000000002,
+        "milliseconds": {
+          "of": 446,
+          "p50": 1626,
+          "p95": 5533,
+          "max": 18000
+        }
+      }
+    },
+    "six": {
+      "decision_model": {
+        "calls": 345,
+        "failed": 20,
+        "inputTokens": 341036,
+        "outputTokens": 34450,
+        "costUSD": 0.01572769800000002,
+        "milliseconds": {
+          "of": 345,
+          "p50": 163,
+          "p95": 4996,
+          "max": 5000
+        }
+      },
+      "llm": {
+        "calls": 209,
+        "failed": 1,
+        "inputTokens": 513021,
+        "outputTokens": 47040,
+        "costUSD": 0.09214225000000002,
+        "milliseconds": {
+          "of": 209,
+          "p50": 1809,
+          "p95": 6217,
+          "max": 18002
+        }
+      }
+    },
+    "warn": {
+      "decision_model": {
+        "calls": 216,
+        "failed": 0,
+        "inputTokens": 326046,
+        "outputTokens": 30673,
+        "costUSD": 0.013693932,
+        "milliseconds": {
+          "of": 216,
+          "p50": 161,
+          "p95": 631,
+          "max": 1574
+        }
+      },
+      "llm": {
+        "calls": 149,
+        "failed": 1,
+        "inputTokens": 291185,
+        "outputTokens": 30643,
+        "costUSD": 0.05707924999999999,
+        "milliseconds": {
+          "of": 149,
+          "p50": 1604,
+          "p95": 4886,
+          "max": 18002
+        }
+      }
+    },
+    "wide": {
+      "decision_model": {
+        "calls": 254,
+        "failed": 2,
+        "inputTokens": 1432898,
+        "outputTokens": 180180,
+        "costUSD": 0.06113499,
+        "milliseconds": {
+          "of": 254,
+          "p50": 194,
+          "p95": 611,
+          "max": 5002
+        }
+      },
+      "llm": {
+        "calls": 203,
+        "failed": 0,
+        "inputTokens": 490547,
+        "outputTokens": 54261,
+        "costUSD": 0.08844887499999998,
+        "milliseconds": {
+          "of": 203,
+          "p50": 1970,
+          "p95": 6142,
+          "max": 10723
+        }
+      }
+    },
+    "without-llm-50": {
+      "decision_model": {
+        "calls": 216,
+        "failed": 0,
+        "inputTokens": 326034,
+        "outputTokens": 30673,
+        "costUSD": 0.013693427999999999,
+        "milliseconds": {
+          "of": 216,
+          "p50": 156,
+          "p95": 205,
+          "max": 286
+        }
+      }
+    },
+    "without-llm-70": {
+      "decision_model": {
+        "calls": 216,
+        "failed": 0,
+        "inputTokens": 326041,
+        "outputTokens": 30673,
+        "costUSD": 0.013693722,
+        "milliseconds": {
+          "of": 216,
+          "p50": 163,
+          "p95": 679,
+          "max": 3544
+        }
+      }
+    }
+  },
+  "costUSD": 0.6433400460000002
+}

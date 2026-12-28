@@ -1,0 +1,9 @@
+{
+  "date": "2026-12-28",
+  "commit": "2bd56f1edf1f3223e10d3191e3badccc3ac97ff8",
+  "uncommittedChanges": false,
+  "kubernetes": "v1.37.0",
+  "kind": "v0.33.0",
+  "realJudges": true,
+  "scenarios": "six:3,wide:2,scoped:3,without-llm-50,without-llm-70,warn,audit"
+}

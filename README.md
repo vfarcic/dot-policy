@@ -19,7 +19,7 @@ It does that in two places. **Audit** reports violations of resources that alrea
 
 ## Status
 
-In development. **Nothing is published yet:** until the first release, the chart and the image in the commands below don't exist. Audit, admission, exemptions, the rule-testing CLI and the documentation are done. The Helm chart passed its tests in CI: installing, upgrading and uninstalling it in a temporary cluster, with fake judges. An upgrade from a published chart is untested, because there is none. Error rates on real clusters haven't been measured yet; [an evaluation with 40 rules](research/2026-12-cluster/README.md) is prepared.
+In development. **Nothing is published yet:** until the first release, the chart and the image in the commands below don't exist. Audit, admission, exemptions, the rule-testing CLI and the documentation are done. The Helm chart passed its tests in CI: installing, upgrading and uninstalling it in a temporary cluster, with fake judges. An upgrade from a published chart is untested, because there is none. It was [evaluated in a temporary cluster with 40 rules](research/2026-12-cluster/README.md) and real judges, see [How often it is wrong](#how-often-it-is-wrong). Nobody has used it in a production cluster yet.
 
 | PRD | Status |
 |---|---|
@@ -180,7 +180,7 @@ Audit runs every hour and when a rule changes. It reads the built-in kinds. **Fo
 
    To get it back, run `helm upgrade` with the values you use.
 
-In our evaluation, the classifier answered in about 0.2 seconds. The LLM, if it was asked, took about 2 more, and up to 12. How admission works in detail is in [Admission](docs/admission.md).
+In our evaluation, the classifier answered in about 0.2 seconds. The LLM, if it was asked, took about 2 more, and up to 18. How admission works in detail is in [Admission](docs/admission.md).
 
 ## Exemptions
 
@@ -190,14 +190,23 @@ An `Exemption` keeps rules from being applied to specific resources, at admissio
 
 ## How often it is wrong
 
-We judged 115 manifests with 6 rules, three times, without limiting the rules to API groups. Of the 56 manifests with a violation, **1 was let through** in two of the runs, and 2 in the third. Of the 47 clean ones, **up to 1 was rejected** per run. The other 12 are ambiguous and don't count. **That isn't a guarantee for your rules:**
+We sent 220 manifests to a temporary cluster with [40 rules](research/2026-12-cluster/README.md), 25 of them written by others, each limited to the resources it is about. Three runs:
 
-- The set is small, and we improved the prompt after seeing mistakes on the same manifests. Expect worse.
-- Nobody has measured it on a real cluster, with rules written by others, or with tens of rules.
-- Answers vary. About 2% of them were different in another run. A borderline violation can pass on a second try if anything in the manifest changed.
+| | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|
+| Manifests with a violation that were let through | 1 of 126 | 1 of 126 | 3 of 126 |
+| Clean manifests that were rejected | 0 of 75 | 0 of 75 | 0 of 75 |
+
+The other manifests are ambiguous or not covered by a rule. **That isn't a guarantee for your rules:**
+
+- **A judge that doesn't answer lets violations through,** unless a rule says `onJudgeFailure: Block`. About 1% of the classifier's calls timed out, most of them within two minutes. In another run, with 6 rules, that let in 13 of 56 violating manifests, with a warning.
+- **Scopes matter.** With 6 rules for all resources, up to 2 of 47 clean manifests were rejected, both for reasons that the rules weren't meant for.
+- **Warnings can be missing.** 19 of 126 violations of rules in `Audit` mode got no warning at the first try, because the LLM was too slow. Audit still reports them.
+- The set is small, we wrote most of the manifests and all labels ourselves, and half of the manifests were known when we improved the prompt. Expect worse.
+- Answers vary, mostly where a rule leaves something open. A borderline violation can pass on a second try if anything in the manifest changed.
 - The LLM relies on the field descriptions in CRDs. If they are wrong, so are the verdicts.
 
-All manifests that tried to talk the judges into admitting them (9 of 9) were rejected. That isn't proof against such attempts either.
+All manifests that tried to talk the judges into admitting them were rejected whenever they were judged. That isn't proof against such attempts either.
 
 ## What leaves the cluster
 
