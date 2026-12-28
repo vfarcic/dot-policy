@@ -291,6 +291,35 @@ func TestAdmittedUnjudged(t *testing.T) {
 	}
 }
 
+// TestSameSum: the order of additions changes the last digits of a sum.
+func TestSameSum(t *testing.T) {
+	d, dir := loadAll(t), t.TempDir()
+	const big = 1e16
+	calls := func(costs map[string]float64) (list []call) {
+		for component, cost := range costs {
+			list = append(list, call{Component: component, Status: http.StatusOK, CostUSD: cost})
+		}
+		return list
+	}
+	for scenario, costs := range map[string]map[string]float64{
+		scenarios[0].name: {decisionModel: big}, scenarios[1].name: {decisionModel: 1, "llm": -big},
+	} {
+		if err := write(dir, scenario+"-1.jsonl", []record{{Scenario: scenario, Run: 1, ID: goodWorkload,
+			Covered: []string{probes}, Calls: calls(costs)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 20 {
+		var out strings.Builder
+		if err := summarize(d, options{out: dir}, &out); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), "Estimated cost: $0.0000\n") {
+			t.Fatalf("the sum depends on the order: %s", out.String())
+		}
+	}
+}
+
 // TestAuditNotFinished: objects without a result look as if they complied.
 func TestAuditNotFinished(t *testing.T) {
 	d := loadAll(t)

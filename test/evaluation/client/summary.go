@@ -421,8 +421,9 @@ func summarize(d *data, o options, out io.Writer) error {
 			summary.Unstable[scenario.name] = unstable(runs)
 		}
 		summary.Calls[scenario.name] = addUp(calls)
-		for _, sum := range summary.Calls[scenario.name] {
-			summary.CostUSD += sum.CostUSD
+		// In a fixed order, so that the last digits are always the same
+		for _, component := range slices.Sorted(maps.Keys(summary.Calls[scenario.name])) {
+			summary.CostUSD += summary.Calls[scenario.name][component].CostUSD
 		}
 	}
 	encoded, err := json.MarshalIndent(summary, "", "  ")

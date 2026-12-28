@@ -2,7 +2,7 @@
 
 The evaluation for the milestone "Evaluation on a real cluster" of [PRD #1](../../prds/1-admission-controller.md): real admission and audit in a KinD cluster, with 40 rules, most of them written by others.
 
-**In short:** with 40 scoped rules, 1 to 3 of 126 violating manifests were admitted per run, and none of 75 clean ones was blocked. What the judges answered was as good as without a cluster. Of the 5 admissions in these runs, 4 were wrong answers and 1 a timeout of a judge: by default, manifests that can't be judged are admitted with a warning. Over all scenarios, timeouts let in more, 16 against 9, but 13 of the 16 in one spell of about two minutes. How to run it again is in [Evaluation in a cluster](../../docs/development.md#evaluation-in-a-cluster).
+**In short:** with 40 scoped rules, 1 to 3 of 126 violating manifests were admitted per run, and none of 75 clean ones was blocked. What the judges answered was as good as without a cluster. Of the 5 admissions in these runs, 4 were wrong answers and 1 a timeout of a judge: by default, manifests that can't be judged are admitted with a warning. Over all scenarios, timeouts let in more, 16 against 9, but 12 of the 16 in one spell of about two minutes. How to run it again is in [Evaluation in a cluster](../../docs/development.md#evaluation-in-a-cluster).
 
 Rules, manifests and labels were committed before the first live call and haven't changed since. Neither have prompts and thresholds.
 
