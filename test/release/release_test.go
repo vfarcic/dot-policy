@@ -37,8 +37,6 @@ const (
 	image = "owner/image"
 	chart = "owner/chart"
 
-	pending = "hack/nothing-released-yet"
-
 	imageDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 	chartDigest = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
 )
@@ -109,7 +107,6 @@ type repository struct {
 	dir      string
 	registry *registry
 	url      string
-	first    bool // FIRST_RELEASE
 }
 
 func start(t *testing.T) *repository {
@@ -131,23 +128,8 @@ func start(t *testing.T) *repository {
 	if err := os.CopyFS(filepath.Join(r.dir, "charts/dot-policy"), os.DirFS("../../charts/dot-policy")); err != nil {
 		t.Fatal(err)
 	}
-	r.git("remote", "add", "origin", r.dir)
 	r.commit("feat: everything", "cmd/main.go")
 	return r
-}
-
-// neverReleased returns the commit that has the file.
-func (r *repository) neverReleased() string {
-	r.Helper()
-	r.write(pending, "x")
-	return r.commit("chore: nothing was released")
-}
-
-// released deletes the file on main.
-func (r *repository) released() {
-	r.Helper()
-	r.git("rm", "--quiet", pending)
-	r.commit("chore: the first release happened")
 }
 
 func (r *repository) git(arguments ...string) string {
@@ -205,8 +187,7 @@ func (r *repository) script(arguments ...string) (string, error) {
 	command := exec.Command(filepath.Join(r.dir, "hack/release.sh"), arguments...)
 	command.Dir = r.dir
 	command.Env = append(os.Environ(), "RELEASE_REGISTRY="+r.url, "RELEASE_IMAGE="+image, "RELEASE_CHART="+chart,
-		"REGISTRY_USER=somebody", "REGISTRY_PASSWORD=password",
-		fmt.Sprintf("FIRST_RELEASE=%t", r.first))
+		"REGISTRY_USER=somebody", "REGISTRY_PASSWORD=password")
 	command.Stderr = r.Output()
 	output, err := command.Output()
 	return string(output), err
@@ -275,23 +256,20 @@ func TestVersions(t *testing.T) {
 func TestRuns(t *testing.T) {
 	t.Parallel()
 	r := start(t)
-	first := r.neverReleased()
-	r.fails("an unconfirmed first release", "plan")
-	r.first = true
-	r.expect(version("0.1.0")) // from Chart.yaml
+	r.publish("0.1.0", r.git("rev-parse", "HEAD"), image, chart)
 
 	// The run failed after the image.
-	r.publish("0.1.0", first, image)
-	r.expect("publish=true\nversion=0.1.0\nimage_digest=" + imageDigest + "\n")
-	// Another merge comes before it is repeated. It must not use the image of the first.
-	second := r.commit("fix: x", "cmd/main.go")
+	second := r.commit("fix: w", "cmd/main.go")
 	r.expect(version("0.1.1"))
-	r.publish("0.1.1", second, image, chart)
+	r.publish("0.1.1", second, image)
+	r.expect("publish=true\nversion=0.1.1\nimage_digest=" + imageDigest + "\n")
+	// Another merge comes before it is repeated. It must not use the image of the other one.
+	third := r.commit("fix: x", "cmd/main.go")
+	r.expect(version("0.1.2"))
+	r.publish("0.1.2", third, image, chart)
 	// Repeated after everything was published: only what comes after the chart is done.
-	r.expect("publish=false\nversion=0.1.1\nchart_digest=" + chartDigest + "\nimage_digest=" + imageDigest + "\n")
-	r.first = false
-	r.fails("a first release that wasn't recorded", "plan")
-	r.released()
+	r.expect("publish=false\nversion=0.1.2\nchart_digest=" + chartDigest + "\nimage_digest=" + imageDigest + "\n")
+	r.commit("docs: x", "README.md")
 	r.expect(nothing)
 
 	// Two merges, one with documentation, of which only the last run happens.
@@ -300,8 +278,8 @@ func TestRuns(t *testing.T) {
 	r.expect(version("0.2.0"))
 	r.publish("0.2.0", r.git("rev-parse", "HEAD"), image, chart)
 	// The run of an older commit is repeated, because attesting failed.
-	r.git("checkout", "--quiet", second)
-	r.expect("publish=false\nversion=0.1.1\nchart_digest=" + chartDigest + "\nimage_digest=" + imageDigest + "\n")
+	r.git("checkout", "--quiet", third)
+	r.expect("publish=false\nversion=0.1.2\nchart_digest=" + chartDigest + "\nimage_digest=" + imageDigest + "\n")
 	// Another one waited until a newer commit was published.
 	r.git("checkout", "--quiet", "main~1")
 	r.expect(nothing)
@@ -333,83 +311,38 @@ func TestRuns(t *testing.T) {
 	}
 }
 
-// TestDenied: what can't be read isn't the same as what doesn't exist.
+// TestDenied: what can't be read isn't the same as what doesn't exist, so it always stops
+// a release, also when the run of an old commit is repeated.
 func TestDenied(t *testing.T) {
 	t.Parallel()
 	r := start(t)
-	r.publish("0.1.0", r.git("rev-parse", "HEAD"), image, chart)
+	first := r.git("rev-parse", "HEAD")
+	const empty = "a registry without packages"
+	r.fails(empty, "plan")
+	r.fails(empty, "check", "image", "0.1.0")
+	r.fails(empty, "check", "chart", "0.1.0")
+	r.publish("0.1.0", first, image, chart)
 	r.commit("fix: x", "cmd/main.go")
 	for _, denied := range [][]string{{image, chart}, {chart}, {image}} {
 		r.registry.denied = denied
-		r.fails(fmt.Sprintf("no access to %v", denied), "plan")
+		for _, commit := range []string{first, "main"} {
+			r.git("checkout", "--quiet", commit)
+			why := fmt.Sprintf("%s, no access to %v", commit, denied)
+			r.fails(why, "plan")
+			for _, name := range denied {
+				r.fails(why, "check", strings.TrimPrefix(name, "owner/"), "0.1.1")
+			}
+		}
 	}
 	r.registry.denied = nil
 	r.expect(version("0.1.1"))
 }
 
-// TestFirstReleaseIsOver: once the file is deleted on main, confirming a first release
-// again changes nothing, also if the run that did it is repeated with its old commit.
-// Until then, only the registry's answers protect published versions.
-func TestFirstReleaseIsOver(t *testing.T) {
-	t.Parallel()
-	r := start(t)
-	first := r.neverReleased()
-	r.first = true
-	r.succeeds("plan")
-	r.succeeds("check", "image", "0.1.0")
-	r.publish("0.1.0", first, image, chart)
-	r.released()
-	// What actions/checkout does for an old commit.
-	r.git("update-ref", "refs/remotes/origin/main", first)
-	for _, commit := range []string{"main", first} {
-		r.git("checkout", "--quiet", commit)
-		for _, denied := range [][]string{{image, chart}, {chart}, {image}} {
-			r.registry.denied = denied
-			for _, name := range denied {
-				r.fails(fmt.Sprintf("%s, no access to %v", commit, denied), "check", strings.TrimPrefix(name, "owner/"), "0.1.0")
-			}
-			if commit == "main" {
-				r.commit("fix: x", "cmd/main.go")
-			}
-			r.fails(fmt.Sprintf("%s, no access to %v", commit, denied), "plan")
-		}
-	}
-	r.registry.denied = nil
-	r.expect("publish=false\nversion=0.1.0\nchart_digest=" + chartDigest + "\nimage_digest=" + imageDigest + "\n")
-	r.git("remote", "set-url", "origin", filepath.Join(r.dir, "missing"))
-	r.fails("main can't be read", "plan")
-}
-
-// TestTagNamedMain: Git prefers a tag to a branch of the same name. One on an old commit,
-// which still has the file, must not allow another first release.
-func TestTagNamedMain(t *testing.T) {
-	t.Parallel()
-	r := start(t)
-	first := r.neverReleased()
-	r.publish("0.1.0", first, image, chart)
-	r.released()
-	r.git("tag", "main", first)
-	r.git("checkout", "--quiet", first)
-	r.first = true
-	r.registry.denied = []string{image, chart}
-	r.fails("a tag named main", "plan")
-	r.fails("a tag named main", "check", "image", "0.1.0")
-	r.fails("a tag named main", "check", "chart", "0.1.0")
-}
-
 func TestCheck(t *testing.T) {
 	t.Parallel()
 	r := start(t)
-	r.neverReleased()
-	r.fails("a first release that nobody confirmed", "check", "image", "0.1.0")
-	r.first = true
-	r.succeeds("check", "image", "0.1.0")
-	r.publish("0.1.0", "x", image)
-	r.succeeds("check", "chart", "0.1.0")
+	r.publish("0.1.0", "x", image, chart)
 	r.fails("an image that exists", "check", "image", "0.1.0")
-	r.first = false
-	r.released()
-	r.publish("0.1.0", "x", chart)
 	r.fails("a chart that exists", "check", "chart", "0.1.0")
 	r.succeeds("check", "image", "0.1.1")
 	r.succeeds("check", "chart", "0.1.1")
@@ -471,8 +404,8 @@ func TestWorkflow(t *testing.T) {
 	}
 }
 
-// TestUpgradeTest: test/chart/install.sh may only skip upgrades from the published chart
-// before the first release. Everything it could start is replaced.
+// TestUpgradeTest: test/chart/install.sh never skips upgrades from the published chart: it
+// fails if it can't read it. Everything it could start is replaced.
 func TestUpgradeTest(t *testing.T) {
 	t.Parallel()
 	scripts := map[string]string{}
@@ -486,23 +419,18 @@ func TestUpgradeTest(t *testing.T) {
 	const (
 		missing = `Error: GET "https://ghcr.io/v2/x/tags/list": response status code 404: name unknown`
 		denied  = `Error: GET "https://ghcr.io/token": response status code 403: denied: denied`
-		skipped = "Upgrades weren't tested"
 		unread  = "The published chart can't be read"
 		read    = "doesn't say which commit" // the step after reading it
 	)
 	for _, c := range []struct {
 		name, answer string
 		failures     int
-		pending      bool
 		want         string
 	}{
-		{"missing before the first release", missing, 5, true, skipped},
-		{"private before the first release", denied, 5, true, skipped},
-		{"missing after it", missing, 5, false, unread},
-		{"denied after it", denied, 5, false, unread},
-		{"denied for a moment before it", denied, 4, true, read},
-		{"denied for a moment after it", denied, 4, false, read},
-		{"another error", "Error: mkdir /x: permission denied", 5, true, unread},
+		{"missing", missing, 5, unread},
+		{"private", denied, 5, unread},
+		{"denied for a moment", denied, 4, read},
+		{"another error", "Error: mkdir /x: permission denied", 5, unread},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -510,9 +438,6 @@ func TestUpgradeTest(t *testing.T) {
 			r := &repository{T: t, dir: dir}
 			for name, script := range scripts {
 				r.write("test/chart/"+name, script)
-			}
-			if c.pending {
-				r.write(pending, "x")
 			}
 			for _, name := range []string{"kind", "kubectl", "docker"} {
 				r.write("bin/"+name, "#!/bin/sh\nexit 1\n")
@@ -529,7 +454,7 @@ exit 1
 			command.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"),
 				"GITHUB_ACTIONS=true", "RUNNER_ENVIRONMENT=github-hosted")
 			output, err := command.CombinedOutput()
-			if (err == nil) != (c.want == skipped) || !strings.Contains(string(output), c.want) {
+			if err == nil || !strings.Contains(string(output), c.want) {
 				t.Errorf("%v, want %q in\n%s", err, c.want, output)
 			}
 			if calls, _ := os.ReadFile(filepath.Join(dir, "calls")); strings.Count(string(calls), "x") != 5 {
