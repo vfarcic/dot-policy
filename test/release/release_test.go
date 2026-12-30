@@ -18,8 +18,10 @@ limitations under the License.
 package release
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -46,6 +48,7 @@ const (
 type registry struct {
 	tags   map[string]map[string]string
 	denied []string // repositories that can't be read
+	hidden string   // a tag that is listed, but whose manifest can't be read
 	broken bool
 }
 
@@ -90,6 +93,10 @@ func (g *registry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if revision, ok := revisions[strings.TrimPrefix(path, "manifests/")]; ok {
+			if strings.TrimPrefix(path, "manifests/") == g.hidden {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			digest := imageDigest
 			if repository == chart {
 				digest = chartDigest
@@ -107,6 +114,7 @@ type repository struct {
 	dir      string
 	registry *registry
 	url      string
+	stderr   bytes.Buffer // of the last script
 }
 
 func start(t *testing.T) *repository {
@@ -188,7 +196,8 @@ func (r *repository) script(arguments ...string) (string, error) {
 	command.Dir = r.dir
 	command.Env = append(os.Environ(), "RELEASE_REGISTRY="+r.url, "RELEASE_IMAGE="+image, "RELEASE_CHART="+chart,
 		"REGISTRY_USER=somebody", "REGISTRY_PASSWORD=password")
-	command.Stderr = r.Output()
+	r.stderr.Reset()
+	command.Stderr = io.MultiWriter(r.Output(), &r.stderr)
 	output, err := command.Output()
 	return string(output), err
 }
@@ -336,6 +345,18 @@ func TestDenied(t *testing.T) {
 	}
 	r.registry.denied = nil
 	r.expect(version("0.1.1"))
+	// A registry that answers, but with an empty list of tags.
+	for name, reason := range map[string]string{
+		image: "versions of the chart, but none of the image", chart: "no version of the chart",
+	} {
+		tags := r.registry.tags[name]
+		r.registry.tags[name] = map[string]string{}
+		r.fails("no tags of "+name, "plan")
+		if !strings.Contains(r.stderr.String(), reason) {
+			t.Errorf("no tags of %s: want %q in\n%s", name, reason, r.stderr.String())
+		}
+		r.registry.tags[name] = tags
+	}
 }
 
 func TestCheck(t *testing.T) {
@@ -344,6 +365,9 @@ func TestCheck(t *testing.T) {
 	r.publish("0.1.0", "x", image, chart)
 	r.fails("an image that exists", "check", "image", "0.1.0")
 	r.fails("a chart that exists", "check", "chart", "0.1.0")
+	r.registry.hidden = "0.1.0"
+	r.fails("a listed image without a readable manifest", "check", "image", "0.1.0")
+	r.registry.hidden = ""
 	r.succeeds("check", "image", "0.1.1")
 	r.succeeds("check", "chart", "0.1.1")
 	r.registry.denied = []string{chart}
