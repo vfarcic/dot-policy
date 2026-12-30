@@ -1,0 +1,68 @@
+{{- if .Values.certManager.enabled }}
+{{- if not .Values.certManager.issuerRef.name }}
+# A CA that lives long, so that a renewed certificate is trusted by the API server
+# before all replicas have it.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: dot-policy-self-signed
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "dot-policy.labels" . | nindent 4 }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: dot-policy-webhook-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "dot-policy.labels" . | nindent 4 }}
+spec:
+  isCA: true
+  commonName: dot-policy webhook CA
+  secretName: dot-policy-webhook-ca
+  duration: 87600h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    kind: Issuer
+    name: dot-policy-self-signed
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: dot-policy-webhook-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "dot-policy.labels" . | nindent 4 }}
+spec:
+  ca:
+    secretName: dot-policy-webhook-ca
+---
+{{- end }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: dot-policy-webhook
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "dot-policy.labels" . | nindent 4 }}
+spec:
+  # Not dot-policy-webhook-certificate, which the manager writes.
+  secretName: dot-policy-webhook-cert-manager
+  dnsNames:
+    - dot-policy-webhook.{{ .Release.Namespace }}.svc
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    {{- if .Values.certManager.issuerRef.name }}
+    {{- toYaml .Values.certManager.issuerRef | nindent 4 }}
+    {{- else }}
+    kind: Issuer
+    name: dot-policy-webhook-ca
+    {{- end }}
+{{- end }}

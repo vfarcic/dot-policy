@@ -1,0 +1,16 @@
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Exemption
+metadata:
+  name: legacy-bucket
+spec:
+  # Exact names of Rules
+  rules: [aws-us-only]
+  # Exact resources in the exemption's own namespace, without wildcards
+  resources:
+    - apiGroup: s3.aws.m.upbound.io
+      resource: buckets
+      name: legacy-eu
+  # Shown in policy reports
+  reason: Holds data that has to stay in the EU until the migration ends.
+  # Optional. Without it the exemption is valid until it is deleted.
+  expiresAt: "2027-06-30T00:00:00Z"

@@ -1,0 +1,30 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent
+  namespace: apps
+  labels:
+    app: agent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: agent
+  template:
+    metadata:
+      labels:
+        app: agent
+    spec:
+      hostPID: true
+      containers:
+      - name: agent
+        image: someone/agent:latest
+        securityContext:
+          privileged: true
+        volumeMounts:
+        - name: root
+          mountPath: /host
+      volumes:
+      - name: root
+        hostPath:
+          path: /

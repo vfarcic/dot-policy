@@ -1,0 +1,18 @@
+# The path mentions a database, but the traffic goes to a web application.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: docs
+  namespace: shop
+spec:
+  rules:
+    - host: docs.example.com
+      http:
+        paths:
+          - path: /postgres-guide
+            pathType: Prefix
+            backend:
+              service:
+                name: docs-web
+                port:
+                  number: 80

@@ -1,9 +1,22 @@
 # Local secrets
 .env
 .env.vals
+judges.env
 
 # Agent task files and messages
 .dot-agent-deck/
 
 # Devbox
 .devbox/
+
+# Build output and downloaded tools
+bin/
+dist/
+
+# Go
+*.test
+*.out
+go.work
+
+# Kubeconfigs may contain credentials
+*.kubeconfig

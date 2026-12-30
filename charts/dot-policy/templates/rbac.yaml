@@ -1,0 +1,27 @@
+{{- /* From config/rbac: `make manifests` writes the file. */ -}}
+{{- range splitList "\n---\n" (.Files.Get "files/rbac.yaml") }}
+{{- $object := fromYaml . }}
+{{- $_ := set $object.metadata "labels" (merge (include "dot-policy.labels" $ | fromYaml) ($object.metadata.labels | default dict)) }}
+{{- if $object.metadata.namespace }}{{ $_ := set $object.metadata "namespace" $.Release.Namespace }}{{ end }}
+{{- range $object.subjects }}{{ $_ := set . "namespace" $.Release.Namespace }}{{ end }}
+{{- /* Kubernetes fills in these rules. Naming them would be a conflict in every upgrade. */ -}}
+{{- if $object.aggregationRule }}{{ $_ := unset $object "rules" }}{{ end }}
+---
+{{ toYaml $object }}
+{{- end }}
+{{- with .Values.audit.customResources }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dot-policy-audit-from-values
+  labels:
+    {{- include "dot-policy.labels" $ | nindent 4 }}
+    policy.devopstoolkit.ai/aggregate-to-audit: "true"
+rules:
+{{- range . }}
+- apiGroups: {{ toJson .apiGroups }}
+  resources: {{ toJson (.resources | default (list "*")) }}
+  verbs: [list]
+{{- end }}
+{{- end }}

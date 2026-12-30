@@ -1,0 +1,33 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: judges
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fake-judges
+  namespace: judges
+spec:
+  selector:
+    matchLabels: {app: fake-judges}
+  template:
+    metadata:
+      labels: {app: fake-judges, judges: "true"}
+    spec:
+      containers:
+        - name: fake-judges
+          image: fake-judges:ci
+          imagePullPolicy: Never
+          readinessProbe:
+            tcpSocket: {port: 8080}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fake-judges
+  namespace: judges
+spec:
+  selector: {app: fake-judges}
+  ports:
+    - port: 8080

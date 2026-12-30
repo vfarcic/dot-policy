@@ -1,0 +1,36 @@
+name: Image
+
+on:
+  pull_request:
+  # publish.yml runs it on main.
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  image:
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: make docker-build IMG=dot-policy:ci
+
+      # Only publish.yml uses it, which doesn't run for pull requests.
+      - name: Check the installation of Helm for publishing
+        run: |
+          hack/install-helm.sh "$RUNNER_TEMP/helm"
+          "$RUNNER_TEMP/helm/helm" version
+
+      # The tests start the manager itself. This checks that it runs on the base image.
+      - name: Check that the image starts
+        run: docker run --rm --read-only dot-policy:ci --help
+
+      # Published images are also for arm64, which nothing else here builds.
+      - name: Build the image for arm64
+        run: make docker-build IMG=dot-policy:ci-arm64 PLATFORM=linux/arm64

@@ -1,0 +1,6 @@
+# Everything off that can be off.
+replicas: 1
+crds: {install: false}
+webhook: {restrictAddress: false}
+podDisruptionBudget: {enabled: false}
+resources: {}

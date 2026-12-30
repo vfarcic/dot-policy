@@ -1,0 +1,22 @@
+apiVersion: ec2.aws.m.upbound.io/v1beta1
+kind: Instance
+metadata:
+  name: orders-vm
+  namespace: apps
+spec:
+  forProvider:
+    region: us-east-1
+    instanceType: t3.medium
+    ami: ami-0c55b159cbfafe1f0
+    rootBlockDevice:
+      encrypted: true
+      volumeSize: 30
+    ebsBlockDevice:
+    - deviceName: /dev/sdf
+      volumeSize: 100
+      encrypted: false
+    tags:
+      owner: team-orders
+  providerConfigRef:
+    name: default
+    kind: ProviderConfig

@@ -1,0 +1,18 @@
+{{- /* In templates and not in crds/, because Helm never upgrades what is there. */ -}}
+{{- $keep := dict "helm.sh/resource-policy" "keep" "argocd.argoproj.io/sync-options" "Prune=false" }}
+{{- $files := list }}
+{{- if .Values.crds.install }}{{ $files = append $files "files/crds.yaml" }}{{ end }}
+{{- if .Values.policyReports.installCRDs }}{{ $files = append $files "files/policy-report-crds.yaml" }}{{ end }}
+{{- range $file := $files }}
+{{- range splitList "\n---\n" ($.Files.Get $file) }}
+{{- $crd := fromYaml . }}
+{{- /* What isn't an object is the comment at the start of a file. */ -}}
+{{- if not $crd }}{{ continue }}{{ end }}
+{{- if or (eq $file "files/crds.yaml") (include "dot-policy.mayInstallCRD" (dict "root" $ "name" $crd.metadata.name)) }}
+{{- $_ := set $crd.metadata "annotations" (merge (dict) $keep ($crd.metadata.annotations | default dict)) }}
+{{- $_ := set $crd.metadata "labels" (include "dot-policy.labels" $ | fromYaml) }}
+---
+{{ toYaml $crd }}
+{{- end }}
+{{- end }}
+{{- end }}

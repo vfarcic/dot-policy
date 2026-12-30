@@ -1,0 +1,144 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dot-policy-controller-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    control-plane: controller-manager
+    {{- include "dot-policy.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      {{- include "dot-policy.selector" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        {{- merge (dict "kubectl.kubernetes.io/default-container" "manager") .Values.podAnnotations | toYaml | nindent 8 }}
+      labels:
+        {{- merge (include "dot-policy.selector" . | fromYaml) .Values.podLabels | toYaml | nindent 8 }}
+    spec:
+      serviceAccountName: dot-policy-controller-manager
+      # Otherwise Kubernetes sets variables for every Service in the namespace, such as
+      # DOT_POLICY_WEBHOOK_PORT, which look like those of the manager's flags.
+      enableServiceLinks: false
+      # Requests being judged can take 30 seconds.
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: {{ .Values.spreadOverNodes }}
+          labelSelector:
+            matchLabels:
+              {{- include "dot-policy.selector" . | nindent 14 }}
+          # Without this, the Pods of the old version count too during an upgrade.
+          matchLabelKeys: [pod-template-hash]
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: manager
+          image: {{ include "dot-policy.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [/manager]
+          args:
+            {{- include "dot-policy.args" . | nindent 12 }}
+          env:
+            {{- $keys := list "TYPESAFE_API_KEY" }}
+            {{- if not .Values.judges.withoutLLM }}{{ $keys = append $keys "OPENAI_API_KEY" }}{{ end }}
+            {{- range $keys }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.judges.existingSecret }}
+                  key: {{ . }}
+                  optional: true
+            {{- end }}
+            {{- with include "dot-policy.goMemoryLimit" . }}
+            - name: GOMEMLIMIT
+              value: {{ . }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - containerPort: 8081
+              name: health
+              protocol: TCP
+            - containerPort: 9443
+              name: webhook
+              protocol: TCP
+          # Until the API server has noticed that this Pod is stopping, it still gets
+          # requests.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          {{- if .Values.certManager.enabled }}
+          volumeMounts:
+            - name: webhook-certificate
+              mountPath: /etc/dot-policy/webhook-certificate
+              readOnly: true
+          {{- end }}
+      {{- if .Values.certManager.enabled }}
+      volumes:
+        - name: webhook-certificate
+          secret:
+            secretName: dot-policy-webhook-cert-manager
+      {{- end }}
+{{- if and .Values.podDisruptionBudget.enabled (gt (int .Values.replicas) 1) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: dot-policy-controller-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "dot-policy.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  # Pods that aren't ready must not keep a node from being drained.
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "dot-policy.selector" . | nindent 6 }}
+{{- end }}

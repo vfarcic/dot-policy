@@ -1,0 +1,10 @@
+# The manager fills in the webhooks from the rules and keeps them up to date. It can't
+# create this object: deleting it switches the webhook off until somebody creates it
+# again.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  labels:
+    app.kubernetes.io/name: dot-policy
+    app.kubernetes.io/managed-by: kustomize
+  name: webhook

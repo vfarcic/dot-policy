@@ -1,0 +1,44 @@
+name: Chart
+
+on:
+  pull_request:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  # `devbox run lint` and `devbox run test` check the chart too. This runs it.
+  install:
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [pull-request, published, cert-manager]
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # For the values of the published chart
+          fetch-depth: 0
+
+      - name: Set up devbox
+        uses: ./.github/actions/devbox
+
+      - name: Build the image
+        run: make docker-build IMG=dot-policy:ci
+
+      # Its own image, so that it can't end up in the one that is published.
+      - name: Build the fake judges
+        run: |
+          CGO_ENABLED=0 devbox run -- go build -o "$RUNNER_TEMP/fake-judges/fakejudges" ./test/fakejudges
+          printf 'FROM scratch\nCOPY fakejudges /\nUSER 65532\nENTRYPOINT ["/fakejudges"]\n' |
+            docker build --tag fake-judges:ci --file - "$RUNNER_TEMP/fake-judges"
+
+      - name: Install, upgrade and uninstall the chart in KinD
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: devbox run -- test/chart/install.sh "$SCENARIO"

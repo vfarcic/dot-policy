@@ -1,0 +1,10 @@
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: databases-stay-internal
+spec:
+  rule: Databases and caches must not be reachable from outside the cluster.
+  severity: high
+  match:
+    apiGroups: ["", "networking.k8s.io"]
+    resources: ["services", "ingresses"]

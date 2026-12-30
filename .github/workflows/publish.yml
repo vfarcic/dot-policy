@@ -1,0 +1,157 @@
+name: Publish
+
+# The checks of pull requests run again, because two of them can break each other. Then
+# hack/release.sh decides whether the image or the chart changed since the last version.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      first_release:
+        description: Nothing was ever published. Has no effect once hack/nothing-released-yet is deleted.
+        type: boolean
+        default: false
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash # with pipefail
+
+jobs:
+  lint:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lint.yml
+  test:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test.yml
+  image:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/image.yml
+  chart:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/chart.yml
+
+  publish:
+    needs: [lint, test, image, chart]
+    if: github.repository == 'vfarcic/dot-policy' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # One at a time, so that two can't take the same version. All of them wait, in the
+    # order in which their checks finished. With the default, that would cancel a newer
+    # commit for an older one. An older one that runs after a newer one publishes nothing.
+    concurrency:
+      group: publish
+      queue: max
+    # The only job that may write anything. So it doesn't use devbox, whose installers
+    # aren't pinned: apart from the pinned actions, everything comes with GitHub's runner
+    # or is checked by its checksum.
+    permissions:
+      contents: read
+      packages: write
+      # For the signed statement about where the image and the chart come from
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ghcr.io/vfarcic/dot-policy
+      CHARTS: ghcr.io/vfarcic/charts
+      FIRST_RELEASE: ${{ inputs.first_release }}
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install Helm
+        run: |
+          hack/install-helm.sh "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+
+      - name: Decide what to publish
+        id: plan
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ github.token }}
+        run: |
+          hack/release.sh plan >"$RUNNER_TEMP/plan"
+          tee -a "$GITHUB_OUTPUT" <"$RUNNER_TEMP/plan"
+
+      - name: Set up Buildx
+        if: steps.plan.outputs.publish == 'true' && steps.plan.outputs.image_digest == ''
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+
+      # Building takes minutes. What it builds stays in the builder's cache.
+      - name: Build the image
+        if: steps.plan.outputs.publish == 'true' && steps.plan.outputs.image_digest == ''
+        run: docker buildx build . --output type=cacheonly --platform linux/amd64,linux/arm64
+
+      # This leaves the token on disk, so it comes after everything that doesn't need it.
+      - name: Log in to ghcr.io
+        if: steps.plan.outputs.publish == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Publish the image
+        id: image
+        if: steps.plan.outputs.publish == 'true' && steps.plan.outputs.image_digest == ''
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ github.token }}
+        run: |
+          hack/release.sh check image "$VERSION"
+          source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          docker buildx build . --push --tag "$IMAGE:$VERSION" \
+            --platform linux/amd64,linux/arm64 \
+            --provenance=mode=max \
+            --label "org.opencontainers.image.source=$source" \
+            --annotation "index:org.opencontainers.image.source=$source" \
+            --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
+            --annotation "index:org.opencontainers.image.version=$VERSION" \
+            --annotation "index:org.opencontainers.image.description=Kubernetes policies written in plain English" \
+            --metadata-file "$RUNNER_TEMP/image.json"
+          echo "digest=$(jq --exit-status --raw-output '."containerimage.digest"' "$RUNNER_TEMP/image.json")" >>"$GITHUB_OUTPUT"
+
+      # The chart comes last: its version is the record that everything was published.
+      - name: Publish the chart
+        id: chart
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          DIGEST: ${{ steps.plan.outputs.image_digest || steps.image.outputs.digest }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ github.token }}
+        run: |
+          hack/release.sh package "$VERSION" "$DIGEST" "$RUNNER_TEMP"
+          hack/release.sh check chart "$VERSION"
+          helm push "$RUNNER_TEMP/dot-policy-$VERSION.tgz" "oci://$CHARTS" 2>&1 | tee "$RUNNER_TEMP/push"
+          digest=$(sed -nE 's/^Digest: (sha256:[0-9a-f]{64})$/\1/p' "$RUNNER_TEMP/push")
+          [[ -n $digest ]]
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+
+      # If one of these fails, repeating the run does them again.
+      - name: Attest the image
+        if: steps.plan.outputs.image_digest || steps.image.outputs.digest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.plan.outputs.image_digest || steps.image.outputs.digest }}
+          create-storage-record: false
+
+      - name: Attest the chart
+        if: steps.plan.outputs.chart_digest || steps.chart.outputs.digest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.CHARTS }}/dot-policy
+          subject-digest: ${{ steps.plan.outputs.chart_digest || steps.chart.outputs.digest }}
+          create-storage-record: false

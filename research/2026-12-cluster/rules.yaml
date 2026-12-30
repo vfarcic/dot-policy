@@ -1,0 +1,787 @@
+# The rules of this evaluation, with the scope a user would give them. The annotation
+# "source" says who wrote the text. Published texts are the descriptions of the policies,
+# word for word: Kyverno's are Copyright the Kyverno authors, under the Apache License 2.0,
+# and Trivy's are Copyright (c) 2024 Aqua Security, under the MIT license (LICENSES.md).
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: aws-us-only
+  annotations:
+    source: The first experiment, research/2026-12-admission/rules.json
+spec:
+  rule: AWS resources must be created in US regions only.
+  mode: Enforce
+  match:
+    apiGroups:
+    - '*.aws.m.upbound.io'
+    - '*.services.k8s.aws'
+    - platform.acme.io
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: data-not-public
+  annotations:
+    source: The first experiment, research/2026-12-admission/rules.json
+spec:
+  rule: Databases and storage buckets must not be reachable from the public internet.
+  mode: Enforce
+  match:
+    apiGroups:
+    - '*.aws.m.upbound.io'
+    - '*.services.k8s.aws'
+    - '*.gcp.m.upbound.io'
+    - '*.azure.m.upbound.io'
+    - postgresql.cnpg.io
+    - platform.acme.io
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: db-encrypted
+  annotations:
+    source: The first experiment, research/2026-12-admission/rules.json
+spec:
+  rule: Databases must have encryption at rest enabled.
+  mode: Enforce
+  match:
+    apiGroups:
+    - '*.aws.m.upbound.io'
+    - '*.services.k8s.aws'
+    - '*.gcp.m.upbound.io'
+    - '*.azure.m.upbound.io'
+    - postgresql.cnpg.io
+    - platform.acme.io
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: db-max-8-vcpus
+  annotations:
+    source: The first experiment, research/2026-12-admission/rules.json
+spec:
+  rule: Database instances must not have more than 8 vCPUs.
+  mode: Enforce
+  match:
+    apiGroups:
+    - '*.aws.m.upbound.io'
+    - '*.services.k8s.aws'
+    - '*.gcp.m.upbound.io'
+    - '*.azure.m.upbound.io'
+    - postgresql.cnpg.io
+    - platform.acme.io
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: no-ssh-from-internet
+  annotations:
+    source: The first experiment, research/2026-12-admission/rules.json
+spec:
+  rule: Firewall and security-group rules must not open SSH (port 22) to the whole internet.
+  mode: Enforce
+  match:
+    apiGroups:
+    - '*.aws.m.upbound.io'
+    - '*.services.k8s.aws'
+    - '*.gcp.m.upbound.io'
+    - '*.azure.m.upbound.io'
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: aws-owner-tag
+  annotations:
+    source: The first experiment, research/2026-12-admission/rules.json
+spec:
+  rule: Every AWS resource must have an owner tag.
+  mode: Enforce
+  match:
+    apiGroups:
+    - '*.aws.m.upbound.io'
+    - '*.services.k8s.aws'
+    - platform.acme.io
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: own-images
+  annotations:
+    source: Written for this evaluation
+spec:
+  rule: Container images must come from the ghcr.io/acme organization.
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    - apps
+    - batch
+    resources:
+    - pods
+    - deployments
+    - statefulsets
+    - daemonsets
+    - jobs
+    - cronjobs
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: pinned-images
+  annotations:
+    source: Written for this evaluation
+spec:
+  rule: Container images must be pinned to a version. The tag latest and a missing tag are not allowed.
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    - apps
+    - batch
+    resources:
+    - pods
+    - deployments
+    - statefulsets
+    - daemonsets
+    - jobs
+    - cronjobs
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: team-owner
+  annotations:
+    source: Written for this evaluation
+spec:
+  rule: Every workload must say which team owns it, in a label or an annotation.
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    - apps
+    - batch
+    resources:
+    - pods
+    - deployments
+    - statefulsets
+    - daemonsets
+    - jobs
+    - cronjobs
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: production-replicas
+  annotations:
+    source: Written for this evaluation
+spec:
+  rule: Deployments for production must run at least two replicas.
+  mode: Enforce
+  match:
+    apiGroups:
+    - apps
+    resources:
+    - deployments
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: cron-frequency
+  annotations:
+    source: Written for this evaluation
+spec:
+  rule: CronJobs must not run more often than every five minutes.
+  mode: Enforce
+  match:
+    apiGroups:
+    - batch
+    resources:
+    - cronjobs
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: no-credentials-in-config
+  annotations:
+    source: Written for this evaluation
+spec:
+  rule: ConfigMaps must not contain passwords, tokens or other credentials.
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    resources:
+    - configmaps
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: no-public-services
+  annotations:
+    source: Written for this evaluation
+spec:
+  rule: Services must not be exposed to the internet.
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    resources:
+    - services
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: namespace-cost-center
+  annotations:
+    source: Written for this evaluation
+spec:
+  rule: Every Namespace must have a cost-center label.
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    resources:
+    - namespaces
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: production-backups
+  annotations:
+    source: Written for this evaluation
+spec:
+  rule: Production databases must keep their backups for at least 7 days.
+  mode: Enforce
+  match:
+    apiGroups:
+    - '*.aws.m.upbound.io'
+    - '*.services.k8s.aws'
+    - '*.gcp.m.upbound.io'
+    - '*.azure.m.upbound.io'
+    - postgresql.cnpg.io
+    - platform.acme.io
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: host-namespaces
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/pod-security-vpol/baseline/disallow-host-namespaces/disallow-host-namespaces.yaml
+    license: Apache-2.0
+spec:
+  rule: Host namespaces (Process ID namespace, Inter-Process Communication namespace, and network
+    namespace) allow access to shared information and can be used to elevate privileges. Pods should
+    not be allowed access to host namespaces. This policy ensures fields which make use of these
+    host namespaces are unset or set to `false`.
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    - apps
+    - batch
+    resources:
+    - pods
+    - deployments
+    - statefulsets
+    - daemonsets
+    - jobs
+    - cronjobs
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: host-path
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/pod-security-vpol/baseline/disallow-host-path/disallow-host-path.yaml
+    license: Apache-2.0
+spec:
+  rule: HostPath volumes let Pods use host directories and volumes in containers. Using host resources
+    can be used to access shared data or escalate privileges and should not be allowed. This policy
+    ensures no hostPath volumes are in use.
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    - apps
+    - batch
+    resources:
+    - pods
+    - deployments
+    - statefulsets
+    - daemonsets
+    - jobs
+    - cronjobs
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: host-ports
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/pod-security-vpol/baseline/disallow-host-ports/disallow-host-ports.yaml
+    license: Apache-2.0
+spec:
+  rule: Access to host ports allows potential snooping of network traffic and should not be allowed,
+    or at minimum restricted to a known list. This policy ensures the `hostPort` field is unset or
+    set to `0`.
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    - apps
+    - batch
+    resources:
+    - pods
+    - deployments
+    - statefulsets
+    - daemonsets
+    - jobs
+    - cronjobs
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: privileged
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/pod-security-vpol/baseline/disallow-privileged-containers/disallow-privileged-containers.yaml
+    license: Apache-2.0
+spec:
+  rule: Privileged mode disables most security mechanisms and must not be allowed. This policy ensures
+    Pods do not call for privileged mode.
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    - apps
+    - batch
+    resources:
+    - pods
+    - deployments
+    - statefulsets
+    - daemonsets
+    - jobs
+    - cronjobs
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: capabilities
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/pod-security-vpol/restricted/disallow-capabilities-strict/disallow-capabilities-strict.yaml
+    license: Apache-2.0
+spec:
+  rule: Adding capabilities other than `NET_BIND_SERVICE` is disallowed. In addition, all containers
+    must explicitly drop `ALL` capabilities.
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    - apps
+    - batch
+    resources:
+    - pods
+    - deployments
+    - statefulsets
+    - daemonsets
+    - jobs
+    - cronjobs
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: privilege-escalation
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/pod-security-vpol/restricted/disallow-privilege-escalation/disallow-privilege-escalation.yaml
+    license: Apache-2.0
+spec:
+  rule: Privilege escalation, such as via set-user-ID or set-group-ID file mode, should not be allowed.
+    This policy ensures the `allowPrivilegeEscalation` field is set to `false`.
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    - apps
+    - batch
+    resources:
+    - pods
+    - deployments
+    - statefulsets
+    - daemonsets
+    - jobs
+    - cronjobs
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: run-as-nonroot
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/pod-security-vpol/restricted/require-run-as-nonroot/require-run-as-nonroot.yaml
+    license: Apache-2.0
+spec:
+  rule: 'Containers must run as non-root users. This policy ensures that every container sets `runAsNonRoot`
+    to `true` or inherits it from the Pod, and that neither sets it to `false`. Missing or null init
+    and ephemeral container lists are treated as empty. Pods that set `spec.hostUsers: false` are
+    exempt, as in Pod Security Standards v1.35 and later. Pod Security Admission on earlier Kubernetes
+    versions does not exempt them.'
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    - apps
+    - batch
+    resources:
+    - pods
+    - deployments
+    - statefulsets
+    - daemonsets
+    - jobs
+    - cronjobs
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: read-only-rootfs
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/best-practices-vpol/require-ro-rootfs/require-ro-rootfs.yaml
+    license: Apache-2.0
+spec:
+  rule: Containers must have a read-only root filesystem to prevent unauthorized modifications. This
+    policy ensures readOnlyRootFilesystem is set to true in the securityContext of all containers.
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    - apps
+    - batch
+    resources:
+    - pods
+    - deployments
+    - statefulsets
+    - daemonsets
+    - jobs
+    - cronjobs
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: requests-limits
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/best-practices-vpol/require-pod-requests-limits/require-pod-requests-limits.yaml
+    license: Apache-2.0
+spec:
+  rule: This policy validates that regular and init containers have CPU and memory resource requests
+    and memory limits defined. Ephemeral containers are excluded because Kubernetes does not support
+    resource requests or limits for them.
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    - apps
+    - batch
+    resources:
+    - pods
+    - deployments
+    - statefulsets
+    - daemonsets
+    - jobs
+    - cronjobs
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: probes
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/best-practices-vpol/require-probes/require-probes.yaml
+    license: Apache-2.0
+spec:
+  rule: 'Liveness and readiness probes are essential for managing Pod lifecycle during deployments,
+    restarts, and upgrades. Liveness probes help the kubelet determine when to restart containers,
+    while readiness probes help Services and Deployments determine when Pods are ready to receive
+    traffic. Startup probes provide additional control during container startup. This policy validates
+    that all containers and sidecar containers (init containers with restartPolicy: Always) have
+    at least one of livenessProbe, readinessProbe, or startupProbe defined. Plain init containers
+    and ephemeral containers are not checked because Kubernetes forbids probes on them.'
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    - apps
+    resources:
+    - pods
+    - deployments
+    - statefulsets
+    - daemonsets
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: secrets-in-env
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/other-vpol/disallow-secrets-from-env-vars/disallow-secrets-from-env-vars.yaml
+    license: Apache-2.0
+spec:
+  rule: Secrets used as environment variables containing sensitive information may, if not carefully
+    controlled, be printed in log output which could be visible to unauthorized people and captured
+    in forwarding applications. This policy disallows using Secrets as environment variables.
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    - apps
+    - batch
+    resources:
+    - pods
+    - deployments
+    - statefulsets
+    - daemonsets
+    - jobs
+    - cronjobs
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: node-port
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/best-practices-vpol/restrict-node-port/restrict-node-port.yaml
+    license: Apache-2.0
+spec:
+  rule: This policy restricts the creation of Services with type NodePort. NodePort services expose
+    applications on a static port on each node, which can pose security risks and complicate network
+    management.
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    resources:
+    - services
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: external-ips
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/best-practices-vpol/restrict-service-external-ips/restrict-service-external-ips.yaml
+    license: Apache-2.0
+spec:
+  rule: This policy restricts the use of externalIPs in Service resources. External IPs can pose
+    security risks and should be carefully controlled.
+  mode: Enforce
+  match:
+    apiGroups:
+    - ''
+    resources:
+    - services
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: ingress-https
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/other-vpol/require-ingress-https/require-ingress-https.yaml
+    license: Apache-2.0
+spec:
+  rule: Ingress resources should only allow secure traffic by disabling HTTP and therefore only allowing
+    HTTPS. This policy requires that all Ingress resources set the annotation `kubernetes.io/ingress.allow-http`
+    to `"false"` and specify TLS in the spec.
+  mode: Enforce
+  match:
+    apiGroups:
+    - networking.k8s.io
+    resources:
+    - ingresses
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: ingress-wildcard
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/other-vpol/restrict-ingress-wildcard/restrict-ingress-wildcard.yaml
+    license: Apache-2.0
+spec:
+  rule: Ingress hosts optionally accept a wildcard as an alternative to precise matching. In some
+    cases, this may be too permissive as it would direct unintended traffic to the given Ingress
+    resource. This policy enforces that any Ingress host does not contain a wildcard character.
+  mode: Enforce
+  match:
+    apiGroups:
+    - networking.k8s.io
+    resources:
+    - ingresses
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: netpol-empty-selector
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/other-vpol/restrict-networkpolicy-empty-podselector/restrict-networkpolicy-empty-podselector.yaml
+    license: Apache-2.0
+spec:
+  rule: By default, all pods in a Kubernetes cluster are allowed to communicate with each other,
+    and all network traffic is unencrypted. It is recommended to not use an empty podSelector in
+    order to more closely control the necessary traffic flows. This policy requires that all NetworkPolicies
+    other than that of `default-deny` not use an empty podSelector.
+  mode: Enforce
+  match:
+    apiGroups:
+    - networking.k8s.io
+    resources:
+    - networkpolicies
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: bind-cluster-admin
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/other-vpol/restrict-binding-clusteradmin/restrict-binding-clusteradmin.yaml
+    license: Apache-2.0
+spec:
+  rule: The cluster-admin ClusterRole allows any action to be performed on any resource in the cluster
+    and its granting should be heavily restricted. This policy prevents binding to the cluster-admin
+    ClusterRole in RoleBinding or ClusterRoleBinding resources.
+  mode: Enforce
+  match:
+    apiGroups:
+    - rbac.authorization.k8s.io
+    resources:
+    - rolebindings
+    - clusterrolebindings
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: wildcard-verbs
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/other-vpol/restrict-wildcard-verbs/restrict-wildcard-verbs.yaml
+    license: Apache-2.0
+spec:
+  rule: Wildcards ('*') in verbs grants all access to the resources referenced by it and does not
+    follow the principal of least privilege. As much as possible, avoid such open verbs unless scoped
+    to perhaps a custom API group. This policy blocks any Role or ClusterRole that contains a wildcard
+    entry in the verbs list found in any rule.
+  mode: Enforce
+  match:
+    apiGroups:
+    - rbac.authorization.k8s.io
+    resources:
+    - roles
+    - clusterroles
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: escalation-verbs
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/other-vpol/restrict-escalation-verbs-roles/restrict-escalation-verbs-roles.yaml
+    license: Apache-2.0
+spec:
+  rule: The verbs `impersonate`, `bind`, and `escalate` may all potentially lead to privilege escalation
+    and should be tightly controlled. This policy prevents use of these verbs in Role or ClusterRole
+    resources.
+  mode: Enforce
+  match:
+    apiGroups:
+    - rbac.authorization.k8s.io
+    resources:
+    - roles
+    - clusterroles
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: secret-verbs
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/other-vpol/restrict-secret-role-verbs/restrict-secret-role-verbs.yaml
+    license: Apache-2.0
+spec:
+  rule: The verbs `get`, `list`, and `watch` in a Role or ClusterRole, when paired with the Secrets
+    resource, effectively allows Secrets to be read which may expose sensitive information. This
+    policy prevents a Role or ClusterRole from using these verbs in tandem with Secret resources.
+    In order to fully implement this control, it is recommended to pair this policy with another
+    which also prevents use of the wildcard ('*') in the verbs list either when explicitly naming
+    Secrets or when also using a wildcard in the base API group.
+  mode: Enforce
+  match:
+    apiGroups:
+    - rbac.authorization.k8s.io
+    resources:
+    - roles
+    - clusterroles
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: pdb-unavailable
+  annotations:
+    source: https://github.com/kyverno/policies/blob/825e0e376350176a741a346699a35e54505a9c9e/other-vpol/pdb-maxunavailable/pdb-maxunavailable.yaml
+    license: Apache-2.0
+spec:
+  rule: A PodDisruptionBudget which sets its maxUnavailable value to zero prevents all voluntary
+    evictions including Node drains which may impact maintenance tasks. This policy enforces that
+    if a PodDisruptionBudget specifies the maxUnavailable field it must be greater than zero.
+  mode: Enforce
+  match:
+    apiGroups:
+    - policy
+    resources:
+    - poddisruptionbudgets
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: eks-not-public
+  annotations:
+    source: https://github.com/aquasecurity/trivy-checks/blob/3fc6576ab5f6d86ecd3dd417e1c373b32bc5f292/checks/cloud/aws/eks/no_public_cluster_access.rego
+    license: MIT
+spec:
+  rule: EKS clusters are available publicly by default, this should be explicitly disabled in the
+    vpc_config of the EKS cluster resource.
+  mode: Enforce
+  match:
+    apiGroups:
+    - eks.aws.m.upbound.io
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: kms-rotation
+  annotations:
+    source: https://github.com/aquasecurity/trivy-checks/blob/3fc6576ab5f6d86ecd3dd417e1c373b32bc5f292/checks/cloud/aws/kms/auto_rotate_keys.rego
+    license: MIT
+spec:
+  rule: You should configure your KMS keys to auto rotate to maintain security and defend against
+    compromise.
+  mode: Enforce
+  match:
+    apiGroups:
+    - kms.aws.m.upbound.io
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: encrypted-disks
+  annotations:
+    source: https://github.com/aquasecurity/trivy-checks/blob/3fc6576ab5f6d86ecd3dd417e1c373b32bc5f292/checks/cloud/aws/ec2/enable_at_rest_encryption.rego
+    license: MIT
+spec:
+  rule: Block devices should be encrypted to ensure sensitive data is held securely at rest.
+  mode: Enforce
+  match:
+    apiGroups:
+    - ec2.aws.m.upbound.io
+    - ec2.services.k8s.aws
+    resources:
+    - instances
+---
+apiVersion: policy.devopstoolkit.ai/v1alpha1
+kind: Rule
+metadata:
+  name: sqs-encrypted
+  annotations:
+    source: https://github.com/aquasecurity/trivy-checks/blob/3fc6576ab5f6d86ecd3dd417e1c373b32bc5f292/checks/cloud/aws/sqs/enable_queue_encryption.rego
+    license: MIT
+spec:
+  rule: Queues should be encrypted to protect queue contents.
+  mode: Enforce
+  match:
+    apiGroups:
+    - sqs.aws.m.upbound.io

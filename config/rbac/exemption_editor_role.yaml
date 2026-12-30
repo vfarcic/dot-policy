@@ -1,0 +1,31 @@
+# dot-policy itself doesn't use this role.
+# It is provided to allow the cluster admin to help manage permissions for users.
+#
+# Grants permissions to create, update, and delete resources within the policy.devopstoolkit.ai.
+# This role is intended for users who need to manage these resources
+# but should not control RBAC or manage permissions for others.
+#
+# Whoever can write exemptions decides what the rules don't apply to. Bind it with a
+# RoleBinding, in the namespaces they are responsible for, and not to those who deploy
+# there. The default admin and edit ClusterRoles don't include exemptions.
+
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: dot-policy
+    app.kubernetes.io/managed-by: kustomize
+  name: exemption-editor-role
+rules:
+- apiGroups:
+  - policy.devopstoolkit.ai
+  resources:
+  - exemptions
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch

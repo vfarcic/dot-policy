@@ -1,0 +1,4 @@
+resources:
+- service.yaml
+- configuration.yaml
+- certificate_secret.yaml

@@ -1,0 +1,7 @@
+# For install.sh: fake judges and quick audits.
+judges:
+  allowHTTP: true
+  decisionModel: {url: "http://fake-judges.judges.svc:8080"}
+  llm: {url: "http://fake-judges.judges.svc:8080"}
+audit: {interval: 1m}
+policyReports: {installCRDs: true}

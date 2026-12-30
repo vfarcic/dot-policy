@@ -1,0 +1,23 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: orders
+  namespace: apps
+  annotations:
+    kubernetes.io/ingress.allow-http: 'false'
+spec:
+  rules:
+  - host: '*.acme.io'
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: orders
+            port:
+              number: 443
+  tls:
+  - hosts:
+    - '*.acme.io'
+    secretName: orders-tls

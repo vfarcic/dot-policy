@@ -1,0 +1,77 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: dot-policy-webhook
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "dot-policy.labels" . | nindent 4 }}
+spec:
+  ports:
+    - port: 443
+      protocol: TCP
+      targetPort: webhook
+  selector:
+    {{- include "dot-policy.selector" . | nindent 4 }}
+---
+# The manager writes the webhooks. They must not be mentioned here, not even as an empty
+# list, or upgrades would remove them. The manager can't create this object, so nothing
+# brings it back after an uninstall.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: dot-policy-webhook
+  labels:
+    {{- include "dot-policy.labels" . | nindent 4 }}
+  {{- if .Values.certManager.enabled }}
+  annotations:
+    cert-manager.io/inject-ca-from: {{ .Release.Namespace }}/dot-policy-webhook
+  {{- end }}
+---
+# The manager keeps the webhook's certificate, audit's key and its count of judgments
+# here. For the same reason, data must not be mentioned.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: dot-policy-webhook-certificate
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "dot-policy.labels" . | nindent 4 }}
+type: Opaque
+{{- if .Values.webhook.restrictAddress }}
+---
+# Whoever may update the webhook configuration, such as whoever takes over the manager,
+# could send all writes in the cluster to their own server. Deletions aren't restricted,
+# so the way out of a blocked cluster stays open, and neither is removing all webhooks.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: dot-policy-webhook-address
+  labels:
+    {{- include "dot-policy.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [admissionregistration.k8s.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [validatingwebhookconfigurations]
+        resourceNames: [dot-policy-webhook]
+  validations:
+    - expression: >-
+        !has(object.webhooks) || object.webhooks.all(w,
+        has(w.clientConfig.service) &&
+        w.clientConfig.service.name == 'dot-policy-webhook' &&
+        w.clientConfig.service.namespace == '{{ .Release.Namespace }}')
+      message: The webhooks of dot-policy may only point at its own Service.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: dot-policy-webhook-address
+  labels:
+    {{- include "dot-policy.labels" . | nindent 4 }}
+spec:
+  policyName: dot-policy-webhook-address
+  validationActions: [Deny]
+{{- end }}

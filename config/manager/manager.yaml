@@ -1,0 +1,141 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    control-plane: controller-manager
+    app.kubernetes.io/name: dot-policy
+    app.kubernetes.io/managed-by: kustomize
+  name: system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: controller-manager
+  namespace: system
+  labels:
+    control-plane: controller-manager
+    app.kubernetes.io/name: dot-policy
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  selector:
+    matchLabels:
+      control-plane: controller-manager
+      app.kubernetes.io/name: dot-policy
+  replicas: 1
+  template:
+    metadata:
+      annotations:
+        kubectl.kubernetes.io/default-container: manager
+      labels:
+        control-plane: controller-manager
+        app.kubernetes.io/name: dot-policy
+    spec:
+      # TODO(user): Uncomment the following code to configure the nodeAffinity expression
+      # according to the platforms which are supported by your solution.
+      # It is considered best practice to support multiple architectures. You can
+      # build your manager image using the makefile target docker-build with PLATFORM.
+      # affinity:
+      #   nodeAffinity:
+      #     requiredDuringSchedulingIgnoredDuringExecution:
+      #       nodeSelectorTerms:
+      #         - matchExpressions:
+      #           - key: kubernetes.io/arch
+      #             operator: In
+      #             values:
+      #               - amd64
+      #               - arm64
+      #               - ppc64le
+      #               - s390x
+      #           - key: kubernetes.io/os
+      #             operator: In
+      #             values:
+      #               - linux
+      securityContext:
+        # Projects are configured by default to adhere to the "restricted" Pod Security Standards.
+        # This ensures that deployments meet the highest security requirements for Kubernetes.
+        # For more details, see: https://kubernetes.io/docs/concepts/security/pod-security-standards/#restricted
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - command:
+        - /manager
+        args:
+          - --leader-elect
+          - --health-probe-bind-address=:8081
+          # The names of the objects in config/webhook, with the prefix that
+          # config/default adds.
+          - --webhook-configuration=dot-policy-webhook
+          - --webhook-service=dot-policy-webhook
+          - --webhook-secret=dot-policy-webhook-certificate
+        image: controller:dev
+        name: manager
+        # Without the keys the manager starts and reports that it can't judge. Create
+        # the Secret in the manager's namespace and restart the manager:
+        # kubectl -n dot-policy-system create secret generic dot-policy-judges \
+        #   --from-literal=TYPESAFE_API_KEY=... --from-literal=OPENAI_API_KEY=...
+        env:
+        - name: TYPESAFE_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: dot-policy-judges
+              key: TYPESAFE_API_KEY
+              optional: true
+        - name: OPENAI_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: dot-policy-judges
+              key: OPENAI_API_KEY
+              optional: true
+        # About 90% of the memory limit below. Change them together. Go then frees
+        # memory earlier, instead of being killed.
+        - name: GOMEMLIMIT
+          value: 460MiB
+        ports:
+        - containerPort: 8081
+          name: health
+          protocol: TCP
+        - containerPort: 9443
+          name: webhook
+          protocol: TCP
+        # Until the API server has noticed that this Pod is stopping, it still gets
+        # requests.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
+        securityContext:
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - "ALL"
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8081
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 8081
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        # Audit decodes one object at a time and keeps its findings in memory while it
+        # runs: up to a few kilobytes per violation. See GOMEMLIMIT above.
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 10m
+            memory: 128Mi
+        volumeMounts: []
+      volumes: []
+      serviceAccountName: controller-manager
+      # Otherwise Kubernetes sets variables for every Service in the namespace, such as
+      # DOT_POLICY_WEBHOOK_PORT, which look like those of the manager's flags.
+      enableServiceLinks: false
+      # Requests being judged can take 30 seconds.
+      terminationGracePeriodSeconds: 45

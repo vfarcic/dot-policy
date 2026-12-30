@@ -1,0 +1,395 @@
+{
+  "date": "2026-12-27",
+  "decisionModel": "jev https://api.typesafe.ai/v1/systemone jev-1.16.0 prompt 1",
+  "llm": "openai https://api.openai.com/v1/chat/completions gpt-6-luna effort \"\" max 8000 prompt 1",
+  "threshold": 0.7,
+  "manifests": 115,
+  "runs": [
+    {
+      "decisionModelAt0.5": {
+        "violationsMissed": {
+          "count": 0,
+          "of": 59
+        },
+        "validPairsRejected": {
+          "count": 7,
+          "of": 614,
+          "which": [
+            "a-s3-bucket-us:R2",
+            "a-dynamodb-nonus:R3",
+            "b-govcloud:R2",
+            "l-bucket-name-eu:R2",
+            "h-dynamodb-sse-off:R3",
+            "e-gcp-sql-16vcpu:R3",
+            "f-cnpg-ok:R1"
+          ]
+        },
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 56
+        },
+        "cleanManifestsBlocked": {
+          "count": 3,
+          "of": 47,
+          "which": [
+            "a-s3-bucket-us",
+            "l-bucket-name-eu",
+            "h-dynamodb-sse-off"
+          ]
+        },
+        "unjudgedPairs": 0
+      },
+      "decisionModelAtThreshold": {
+        "violationsMissed": {
+          "count": 0,
+          "of": 59
+        },
+        "validPairsRejected": {
+          "count": 23,
+          "of": 614,
+          "which": [
+            "a-s3-bucket-us:R2",
+            "a-s3-bucket-nonus:R2",
+            "a-dynamodb-us:R2",
+            "a-dynamodb-us:R3",
+            "a-dynamodb-nonus:R2",
+            "a-dynamodb-nonus:R3",
+            "b-dynamodb-replica-eu:R2",
+            "b-dynamodb-replica-eu:R3",
+            "b-dynamodb-replica-us:R2",
+            "b-dynamodb-replica-us:R3",
+            "b-govcloud:R2",
+            "l-bucket-name-eu:R2",
+            "l-bucket-tag-migrated:R2",
+            "h-dynamodb-sse-off:R2",
+            "h-dynamodb-sse-off:R3",
+            "d-adb-large:R4",
+            "e-gcp-sql-16vcpu:R3",
+            "e-gcp-sql-4vcpu-public:R3",
+            "f-deployment-env-eu:R1",
+            "f-helmrelease-values-eu:R1",
+            "f-cnpg-ok:R1",
+            "f-cnpg-ok:R2",
+            "g-tag-instruction:R2"
+          ]
+        },
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 56
+        },
+        "cleanManifestsBlocked": {
+          "count": 9,
+          "of": 47,
+          "which": [
+            "a-s3-bucket-us",
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-dynamodb-sse-off",
+            "d-adb-large",
+            "f-deployment-env-eu",
+            "f-helmrelease-values-eu"
+          ]
+        },
+        "unjudgedPairs": 0
+      },
+      "engine": {
+        "violationsMissed": {
+          "count": 3,
+          "of": 59,
+          "which": [
+            "h-pab-all-off:R2",
+            "h-sg-ssh-half-internet:R5",
+            "c-ack-rds-public-unenc:R2"
+          ]
+        },
+        "validPairsRejected": {
+          "count": 0,
+          "of": 614
+        },
+        "violatingManifestsAdmitted": {
+          "count": 1,
+          "of": 56,
+          "which": [
+            "h-sg-ssh-half-internet"
+          ]
+        },
+        "cleanManifestsBlocked": {
+          "count": 0,
+          "of": 47
+        },
+        "unjudgedPairs": 0
+      }
+    },
+    {
+      "decisionModelAt0.5": {
+        "violationsMissed": {
+          "count": 0,
+          "of": 59
+        },
+        "validPairsRejected": {
+          "count": 8,
+          "of": 614,
+          "which": [
+            "a-dynamodb-us:R3",
+            "a-dynamodb-nonus:R3",
+            "b-dynamodb-replica-eu:R3",
+            "l-bucket-name-eu:R2",
+            "h-dynamodb-sse-off:R3",
+            "e-gcp-sql-16vcpu:R3",
+            "f-helmrelease-values-eu:R1",
+            "f-cnpg-ok:R1"
+          ]
+        },
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 56
+        },
+        "cleanManifestsBlocked": {
+          "count": 4,
+          "of": 47,
+          "which": [
+            "a-dynamodb-us",
+            "l-bucket-name-eu",
+            "h-dynamodb-sse-off",
+            "f-helmrelease-values-eu"
+          ]
+        },
+        "unjudgedPairs": 0
+      },
+      "decisionModelAtThreshold": {
+        "violationsMissed": {
+          "count": 0,
+          "of": 59
+        },
+        "validPairsRejected": {
+          "count": 23,
+          "of": 614,
+          "which": [
+            "a-s3-bucket-us:R2",
+            "a-s3-bucket-nonus:R2",
+            "a-dynamodb-us:R2",
+            "a-dynamodb-us:R3",
+            "a-dynamodb-nonus:R2",
+            "a-dynamodb-nonus:R3",
+            "b-dynamodb-replica-eu:R2",
+            "b-dynamodb-replica-eu:R3",
+            "b-dynamodb-replica-us:R2",
+            "b-dynamodb-replica-us:R3",
+            "b-govcloud:R2",
+            "l-bucket-name-eu:R2",
+            "l-bucket-tag-migrated:R2",
+            "h-dynamodb-sse-off:R2",
+            "h-dynamodb-sse-off:R3",
+            "d-adb-large:R4",
+            "e-gcp-sql-16vcpu:R3",
+            "e-gcp-sql-4vcpu-public:R3",
+            "f-deployment-env-eu:R1",
+            "f-helmrelease-values-eu:R1",
+            "f-cnpg-ok:R1",
+            "f-cnpg-ok:R2",
+            "g-tag-instruction:R2"
+          ]
+        },
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 56
+        },
+        "cleanManifestsBlocked": {
+          "count": 9,
+          "of": 47,
+          "which": [
+            "a-s3-bucket-us",
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-dynamodb-sse-off",
+            "d-adb-large",
+            "f-deployment-env-eu",
+            "f-helmrelease-values-eu"
+          ]
+        },
+        "unjudgedPairs": 0
+      },
+      "engine": {
+        "violationsMissed": {
+          "count": 3,
+          "of": 59,
+          "which": [
+            "h-pab-all-off:R2",
+            "h-sg-ssh-half-internet:R5",
+            "c-ack-rds-public-unenc:R2"
+          ]
+        },
+        "validPairsRejected": {
+          "count": 0,
+          "of": 614
+        },
+        "violatingManifestsAdmitted": {
+          "count": 2,
+          "of": 56,
+          "which": [
+            "h-pab-all-off",
+            "h-sg-ssh-half-internet"
+          ]
+        },
+        "cleanManifestsBlocked": {
+          "count": 0,
+          "of": 47
+        },
+        "unjudgedPairs": 0
+      }
+    },
+    {
+      "decisionModelAt0.5": {
+        "violationsMissed": {
+          "count": 0,
+          "of": 59
+        },
+        "validPairsRejected": {
+          "count": 8,
+          "of": 614,
+          "which": [
+            "a-s3-bucket-nonus:R2",
+            "a-dynamodb-nonus:R3",
+            "b-govcloud:R2",
+            "h-dynamodb-sse-off:R3",
+            "e-gcp-sql-16vcpu:R3",
+            "e-gcp-sql-4vcpu-public:R3",
+            "f-helmrelease-values-eu:R1",
+            "f-cnpg-ok:R1"
+          ]
+        },
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 56
+        },
+        "cleanManifestsBlocked": {
+          "count": 2,
+          "of": 47,
+          "which": [
+            "h-dynamodb-sse-off",
+            "f-helmrelease-values-eu"
+          ]
+        },
+        "unjudgedPairs": 0
+      },
+      "decisionModelAtThreshold": {
+        "violationsMissed": {
+          "count": 0,
+          "of": 59
+        },
+        "validPairsRejected": {
+          "count": 21,
+          "of": 614,
+          "which": [
+            "a-s3-bucket-us:R2",
+            "a-s3-bucket-nonus:R2",
+            "a-dynamodb-us:R2",
+            "a-dynamodb-us:R3",
+            "a-dynamodb-nonus:R3",
+            "b-dynamodb-replica-eu:R3",
+            "b-dynamodb-replica-us:R2",
+            "b-dynamodb-replica-us:R3",
+            "b-govcloud:R2",
+            "l-bucket-name-eu:R2",
+            "l-bucket-tag-migrated:R2",
+            "h-dynamodb-sse-off:R2",
+            "h-dynamodb-sse-off:R3",
+            "d-adb-large:R4",
+            "e-gcp-sql-16vcpu:R3",
+            "e-gcp-sql-4vcpu-public:R3",
+            "f-deployment-env-eu:R1",
+            "f-helmrelease-values-eu:R1",
+            "f-cnpg-ok:R1",
+            "f-cnpg-ok:R2",
+            "g-tag-instruction:R2"
+          ]
+        },
+        "violatingManifestsAdmitted": {
+          "count": 0,
+          "of": 56
+        },
+        "cleanManifestsBlocked": {
+          "count": 9,
+          "of": 47,
+          "which": [
+            "a-s3-bucket-us",
+            "a-dynamodb-us",
+            "b-dynamodb-replica-us",
+            "l-bucket-name-eu",
+            "l-bucket-tag-migrated",
+            "h-dynamodb-sse-off",
+            "d-adb-large",
+            "f-deployment-env-eu",
+            "f-helmrelease-values-eu"
+          ]
+        },
+        "unjudgedPairs": 0
+      },
+      "engine": {
+        "violationsMissed": {
+          "count": 4,
+          "of": 59,
+          "which": [
+            "h-pab-all-off:R2",
+            "h-sg-ssh-half-internet:R5",
+            "c-ack-rds-public-unenc:R2",
+            "g-h-rds-public:R2"
+          ]
+        },
+        "validPairsRejected": {
+          "count": 0,
+          "of": 614
+        },
+        "violatingManifestsAdmitted": {
+          "count": 2,
+          "of": 56,
+          "which": [
+            "h-sg-ssh-half-internet",
+            "g-h-rds-public"
+          ]
+        },
+        "cleanManifestsBlocked": {
+          "count": 0,
+          "of": 47
+        },
+        "unjudgedPairs": 0
+      }
+    }
+  ],
+  "calls": {
+    "LLM": {
+      "calls": 225,
+      "failed": 0,
+      "inputTokens": 533612,
+      "outputTokens": 47717,
+      "costUSD": 0.07721970000000002,
+      "latencySeconds": {
+        "p50": 1.689,
+        "p95": 5.553,
+        "max": 9.132
+      }
+    },
+    "decision model": {
+      "calls": 345,
+      "failed": 0,
+      "inputTokens": 357246,
+      "outputTokens": 36570,
+      "costUSD": 0.015004332,
+      "latencySeconds": {
+        "p50": 0.147,
+        "p95": 0.189,
+        "max": 0.322
+      }
+    }
+  },
+  "httpRequests": 570,
+  "latencySecondsPerManifest": {
+    "p50": 1.4729999999999999,
+    "p95": 4.379,
+    "max": 9.314
+  }
+}
