@@ -19,11 +19,15 @@ It does that in two places. **Audit** reports violations of resources that alrea
 
 ## Status
 
-In development. **Nothing is published yet:** until the first release, the chart and the image in the commands below don't exist. Audit, admission, exemptions, the rule-testing CLI and the documentation are done. The Helm chart passed its tests in CI: installing, upgrading and uninstalling it in a temporary cluster, with fake judges. An upgrade from a published chart is untested, because there is none. It was [evaluated in a temporary cluster with 40 rules](research/2026-12-cluster/README.md) and real judges, see [How often it is wrong](#how-often-it-is-wrong). Nobody has used it in a production cluster yet.
+**An early version.** Audit, admission, exemptions, the rule-testing CLI, the Helm chart and the documentation are done, and anything may still change before 1.0.0. The chart and the image are published on `ghcr.io`: [Try it](#try-it) installs the latest version, and `--version` a certain one.
+
+- **Rules only report and warn by default** (`mode: Audit`). Start with that.
+- **Nothing shows yet that `mode: Enforce` is reliable in production.** Nobody has used dot-policy in a production cluster. It was [evaluated in a temporary cluster with 40 rules](research/2026-12-cluster/README.md) and real judges, where some violations got through, see [How often it is wrong](#how-often-it-is-wrong).
+- CI installs, upgrades and uninstalls the chart in a temporary cluster, also upgrading from the latest published version, but with fake judges.
 
 | PRD | Status |
 |---|---|
-| [#1 Admission controller](prds/1-admission-controller.md) | In progress |
+| [#1 Admission controller](prds/1-admission-controller.md) | Done |
 | [#2 Scanner](prds/2-scanner.md) | Placeholder, after #1 |
 
 ## Try it

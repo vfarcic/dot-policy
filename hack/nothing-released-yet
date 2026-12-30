@@ -1,7 +1,0 @@
-As long as this file is on main, nothing was ever published:
-
-- hack/release.sh publishes only if somebody confirms the first release.
-- test/chart/install.sh skips the upgrade test if the published chart can't be read.
-
-Delete it right after the first release (docs/development.md, "Releases"). Until then,
-every other run that publishes fails.

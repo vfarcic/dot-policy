@@ -6,11 +6,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      first_release:
-        description: Nothing was ever published. Has no effect once hack/nothing-released-yet is deleted.
-        type: boolean
-        default: false
 
 permissions: {}
 
@@ -59,7 +54,6 @@ jobs:
     env:
       IMAGE: ghcr.io/vfarcic/dot-policy
       CHARTS: ghcr.io/vfarcic/charts
-      FIRST_RELEASE: ${{ inputs.first_release }}
     steps:
       - name: Clone the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

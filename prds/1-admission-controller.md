@@ -1,24 +1,22 @@
 # PRD #1: Admission controller for plain-English policies
 
 **Issue**: [#1](https://github.com/vfarcic/dot-policy/issues/1)
-**Status**: In progress
+**Status**: Done: all milestones are reached. What the user can still decide is in the list below
 **Priority**: High
 **Created**: 2026-12-26
 
 ## To be confirmed by the user
 
-This is the only list of open choices. **The first table needs you:** the first release and the milestone of the evaluation wait for it. Choices 1 to 48 are built and in use, so nothing waits for an answer there. The sections below have the reasons. Missing numbers are choices that the user has made since; they are under [Decided by the user](#decided-by-the-user).
+This is the only list of open choices. **The first table needs you,** but no milestone waits for it. Choices 1 to 48 are built and in use, so nothing waits for an answer there. The sections below have the reasons. Missing numbers are choices that the user has made since; they are under [Decided by the user](#decided-by-the-user).
 
 **Needs you, because nobody else can do or decide it:**
 
 | What | Until then | Recommendation |
 |---|---|---|
-| The first release: merging to `main` publishes nothing until it is confirmed by hand | Nothing is published, and the publishing job fails for every merge | The three steps in [Releases](../docs/development.md#releases): confirm it, make both packages public, delete `hack/nothing-released-yet` |
 | Renovate merges updates by itself, and every merge that changes the image or the chart is published. No check on a PR notices a malicious or broken update of what only `publish.yml` uses (login, Buildx, BuildKit, attest). A malicious Go module or base image gets into the image | It stays that way (`renovate.json`) | No automatic merge for what only `publish.yml` uses, and a waiting period (`minimumReleaseAge`) of some days for the rest |
 | Anyone who can push to `main` can publish: the branch isn't protected | It stays that way | A ruleset in GitHub's settings that requires pull requests and their checks |
 | Which rate limits your accounts at OpenAI and Jev have, and whether Jev counts requests that it refuses | One user may be able to keep the rules from being judged for minutes, for everybody | Compare them with [the numbers in the documentation](../docs/admission.md#rate-limits-of-the-providers) |
-| Whether [the evaluation in a cluster](../research/2026-12-cluster/README.md) is enough for its milestone. It ran on 2026-12-28 with real judges, for $0.65: with 40 scoped rules, 1 to 3 of 126 violating manifests were admitted per run, and 0 of 75 clean ones blocked. 4 of these 5 admissions were wrong answers and 1 a timeout of a judge. In all scenarios together, timeouts let in more, 16 against 9, but 12 of the 16 in one spell of about two minutes | The milestone isn't ticked | Yes for a first release, with `Audit` as the default mode. For `Enforce`, watch how often the judges don't answer |
-| Whether the milestone also needs a cluster with Crossplane | KinD has no operators, so the limits for service accounts (choice 12) stay untested with real ones | Yes, but later, in `Audit` mode |
+| Whether to evaluate it in a cluster with Crossplane too. The milestone doesn't wait for it | KinD has no operators, so the limits for service accounts (choice 12) stay untested with real ones | Yes, but later, in `Audit` mode |
 
 **Judging and admission** ([When something can't be judged](#when-something-cant-be-judged), [Webhook](#webhook)):
 
@@ -93,6 +91,13 @@ On 2026-12-27. These aren't open any more, and they replace the earlier principl
 | **Rules in `Audit` mode warn at admission,** with the rule's name and the LLM's explanation. They never reject | [Webhook](#webhook) |
 | **An option judges without the LLM** (`-without-llm`, `judges.withoutLLM`). It is off by default. A score below the threshold is then a violation, and the default threshold is 0.5 | [Judges](#judges) |
 | Audit's limits, 5,000 judgments a day and 1,000 per audit, stay on by default | [Audit](#audit) |
+
+On 2026-12-30:
+
+| Decision | Details |
+|---|---|
+| **[The evaluation in a cluster](../research/2026-12-cluster/README.md) is enough for its milestone** | It ran on 2026-12-28 with real judges, for $0.65: with 40 scoped rules, 1 to 3 of 126 violating manifests were admitted per run, and 0 of 75 clean ones blocked. 4 of these 5 admissions were wrong answers and 1 a timeout of a judge. In all scenarios together, timeouts let in more, 16 against 9, but 12 of the 16 in one spell of about two minutes. That is enough for a first release with `Audit` as the default mode. It doesn't show that `Enforce` is reliable in production: whoever uses it should watch how often the judges don't answer |
+| **The first release was confirmed** and started by hand | [Helm chart and releases](#helm-chart-and-releases) |
 
 ## Problem
 
@@ -342,7 +347,7 @@ Uninstalling the chart leaves the reports behind.
   - Upgrading the chart must not empty what the manager wrote. The install test in CI checks it.
 - Uninstalling the chart must not delete the user's Rules, and upgrading the chart must upgrade the CRDs. Helm does only one of them by itself: it never upgrades CRDs in `crds/`, and uninstalling deletes CRDs in templates, with every Rule.
 - With cert-manager enabled, the manager and cert-manager must not overwrite each other's CA in the webhook configuration.
-- The install test in CI uses fake judges, because pull requests from forks have no keys. It passed in KinD for `76a269c`: install, admission, audit, upgrade, uninstall and cert-manager. An upgrade from a published chart is untested, because there is none.
+- The install test in CI uses fake judges, because pull requests from forks have no keys. It covers install, admission, audit, upgrade, uninstall and cert-manager in KinD, and upgrades from the latest published chart. If that chart can't be read, the test fails.
 - Only the publishing job on `main` may write packages.
 - **Two replicas by default,** with a PodDisruptionBudget and spread over nodes if possible. Any author of a rule can choose `Block`, without a change of the installation, and with one replica a drained node means that manifests are admitted unjudged, or blocked. The cost: separate caches and limits, so some manifests are judged twice, and one user can cause twice as many judgments. The priority class isn't set, because some clusters reject `system-cluster-critical` outside `kube-system`. Whoever uses `Block` should set it. `config/` has none of this.
 - **Names don't depend on the release.** Rules are cluster-wide, so a second dot-policy would fight with the first one.
@@ -353,7 +358,7 @@ Uninstalling the chart leaves the reports behind.
 - **A ValidatingAdmissionPolicy lets dot-policy's webhook configuration point only at its own Service.** It limits what is written, not who writes: a list of users would have to know Helm, Argo CD, cert-manager and administrators. It ignores deletions, so it can't lock anybody out.
 - **The version is counted up from the latest published chart.** `feat` raises the minor version, a breaking change the major one, or the minor one before 1.0.0. 1.0.0 is a decision: the `version` in `Chart.yaml` is the lowest one that is published next.
 - **The chart is pushed after the image,** so it marks a release as complete. A run that failed in between can be repeated. If another merge comes first, that one takes the next version and the image stays without a chart.
-- **Somebody confirms the first release by hand.** ghcr.io gives the same answer for a package that doesn't exist and one that can't be read. Counting that as "nothing published" could overwrite versions, so it stops the publishing. The file `hack/nothing-released-yet` limits this to the first release: nothing else is published until it is deleted, and then the confirmation has no effect.
+- **A registry that can't be read always stops a release.** ghcr.io gives the same answer for a package that doesn't exist and one that can't be read. Counting that as "nothing published" could overwrite versions. Only the first release needed an exception, confirmed by hand, and that is gone.
 - **Whoever moves from `config/` to Helm needs `--force-conflicts` for every upgrade,** because `kubectl` stays an owner of the fields. Nobody has moved yet, so nothing more was built.
 - **The publishing job doesn't use devbox,** because devbox's installers aren't pinned. It installs only Helm, by checksum. The price: Renovate can't update that one.
 - **Only the subjects of commits decide the version.** `BREAKING CHANGE:` in the text doesn't count, because it can be a quote from a dependency's release notes.
@@ -453,7 +458,7 @@ A simulation on 2026-12-26: 6 plain-English rules, 115 manifests valid against r
 - [x] Audit mode: existing resources checked against rules, violations reported with explanations
 - [x] Rule-testing workflow: example manifests per rule, run before a rule is enabled
 - [x] Validating webhook in enforce mode, with exemptions, timeouts and failure policy
-- [ ] Helm chart that sets everything up, validated by CI on PRs and published with the image to `ghcr.io` by CI on `main`
-- [ ] Evaluation on a real cluster: wrong-block and miss rates with tens of rules, some written by others
+- [x] Helm chart that sets everything up, validated by CI on PRs and published with the image to `ghcr.io` by CI on `main`
+- [x] Evaluation on a real cluster: wrong-block and miss rates with tens of rules, some written by others
 - [x] Tests passing for the engine and the webhook
 - [x] Documentation: installing, writing rules, reading verdicts, exemptions

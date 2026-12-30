@@ -5,7 +5,7 @@
 #
 #   install.sh pull-request   installs the chart, upgrades it to itself with other values
 #                             and uninstalls it while dot-policy is down
-#   install.sh published      upgrades from the latest published chart, if there is one
+#   install.sh published      upgrades from the latest published chart
 #   install.sh cert-manager   installs it with cert-manager and a ServiceMonitor
 set -Eeuo pipefail
 cd "$(dirname "$0")/../.."
@@ -215,11 +215,7 @@ case $scenario in
       cat "$work/error"
       if ((attempt == 5)); then
         # Without a login, the registry doesn't say whether a chart is private or missing.
-        if [[ -e hack/nothing-released-yet ]] && grep -qE 'status code 40[134]' "$work/error"; then
-          echo "::warning::Upgrades weren't tested: there is no published chart yet, or it isn't public."
-          exit 0
-        fi
-        fail "The published chart can't be read. If this is about a new package, it has to be made public."
+        fail "The published chart can't be read. It has to exist and be public."
       fi
       sleep $((attempt * 10))
     done
